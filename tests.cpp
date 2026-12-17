@@ -1,0 +1,192 @@
+// Pure-helper tests: no registry, no disk, no elevation needed.
+#include "smbios.hpp"
+#include "util.hpp"
+
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+using namespace spectre;
+
+static int gFailures = 0;
+static int gChecks = 0;
+
+#define CHECK(cond) do { ++gChecks; if (!(cond)) { ++gFailures; \
+    std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond); } } while (0)
+
+static void appendString(std::vector<uint8_t>& blob, const std::string& text)
+{
+    blob.insert(blob.end(), text.begin(), text.end());
+    blob.push_back(0);
+}
+
+// Builds a minimal RawSMBIOSData blob with type 1, type 2 and an end marker.
+static std::vector<uint8_t> makeBlob()
+{
+    std::vector<uint8_t> blob(8, 0);
+    blob[1] = 3;
+    blob[2] = 4;
+
+    // Type 1, length 0x1B, strings: 1 manufacturer, 2 product, 3 version, 4 serial, 5 sku, 6 family.
+    std::vector<uint8_t> t1(0x1B, 0);
+    t1[0] = 1;
+    t1[1] = 0x1B;
+    t1[0x04] = 1;
+    t1[0x05] = 2;
+    t1[0x06] = 3;
+    t1[0x07] = 4;
+    for (int i = 0; i < 16; ++i) t1[0x08 + i] = 0xFF; // sentinel UUID that must be replaced
+    t1[0x18] = 3;
+    t1[0x19] = 5;
+    t1[0x1A] = 6;
+    blob.insert(blob.end(), t1.begin(), t1.end());
+    appendString(blob, "Dell Inc.");
+    appendString(blob, "OptiPlex 7090");
+    appendString(blob, "1.0");
+    appendString(blob, "ABC1234");
+    appendString(blob, "SKU-01");
+    appendString(blob, "OptiPlex");
+    blob.push_back(0);
+
+    // Type 2, length 0x0F, strings: 1 manufacturer, 2 product, 3 version, 4 serial, 5 asset.
+    std::vector<uint8_t> t2(0x0F, 0);
+    t2[0] = 2;
+    t2[1] = 0x0F;
+    t2[0x05] = 2;
+    t2[0x06] = 3;
+    t2[0x07] = 4;
+    t2[0x08] = 5;
+    blob.insert(blob.end(), t2.begin(), t2.end());
+    appendString(blob, "Dell Inc.");
+    appendString(blob, "0K3CM5");
+    appendString(blob, "A00");
+    appendString(blob, "BASE567");
+    appendString(blob, "ASSET01");
+    blob.push_back(0);
+
+    // End of table.
+    blob.push_back(127);
+    blob.push_back(4);
+    blob.push_back(0);
+    blob.push_back(0);
+    blob.push_back(0);
+    blob.push_back(0);
+
+    const uint32_t length = static_cast<uint32_t>(blob.size() - 8);
+    std::memcpy(blob.data() + 4, &length, sizeof(length));
+    return blob;
+}
+
+static std::string stringAt(const std::vector<uint8_t>& blob, size_t stringsStart, int index)
+{
+    size_t pos = stringsStart;
+    int current = 1;
+    while (pos < blob.size() && blob[pos] != 0) {
+        size_t stop = pos;
+        while (blob[stop] != 0) ++stop;
+        if (current == index) return std::string(blob.begin() + static_cast<long long>(pos), blob.begin() + static_cast<long long>(stop));
+        ++current;
+        pos = stop + 1;
+    }
+    return {};
+}
+
+int main()
+{
+    // ---- SMBIOS -----------------------------------------------------------------
+    std::vector<uint8_t> blob = makeBlob();
+    const size_t originalSize = blob.size();
+    SmbiosPatchResult result;
+    std::string message;
+    CHECK(patchSmbiosTable(blob, result, message));
+    CHECK(blob.size() == originalSize);
+    CHECK(result.structures == 2);
+    CHECK(result.uuidPatched == 1);
+    CHECK(result.serialsPatched == 3); // type1 serial, type2 serial + asset
+
+    // Structure lengths and string offsets must not move.
+    CHECK(blob[8] == 1 && blob[9] == 0x1B);
+    CHECK(blob[8 + 0x1B + 0x00] == 'D'); // "Dell Inc." left untouched
+    CHECK(blob[8 + 0x1B + 0x08] == '.');
+
+    // UUID: replaced, version 4 and RFC 4122 variant, in place.
+    const uint8_t* uuid = blob.data() + 8 + 0x08;
+    CHECK((uuid[7] & 0xF0) == 0x40);
+    CHECK((uuid[8] & 0xC0) == 0x80);
+    bool allFF = true;
+    for (int i = 0; i < 16; ++i) if (uuid[i] != 0xFF) allFF = false;
+    CHECK(!allFF);
+
+    // Serial strings keep their length, change their content, stay printable.
+    const std::string serial1 = stringAt(blob, 8 + 0x1B, 4);
+    CHECK(serial1.size() == 7);
+    CHECK(serial1 != "ABC1234");
+    CHECK(serial1[0] >= 'A' && serial1[0] <= 'Z');
+    // Walk to type 2 properly.
+    size_t pos = 8;
+    size_t type2Strings = 0;
+    while (pos + 4 <= blob.size()) {
+        const uint8_t type = blob[pos];
+        const uint8_t len = blob[pos + 1];
+        if (type == 2) { type2Strings = pos + len; break; }
+        if (len < 4) break;
+        size_t scan = pos + len;
+        while (!(blob[scan] == 0 && blob[scan + 1] == 0)) ++scan;
+        pos = scan + 2;
+    }
+    CHECK(type2Strings != 0);
+    if (type2Strings != 0) {
+        const std::string baseSerial = stringAt(blob, type2Strings, 4);
+        const std::string asset = stringAt(blob, type2Strings, 5);
+        CHECK(baseSerial.size() == 7 && baseSerial != "BASE567");
+        CHECK(asset.size() == 7 && asset != "ASSET01");
+    }
+
+    // A second patch must keep producing different values.
+    std::vector<uint8_t> first = blob;
+    CHECK(patchSmbiosTable(blob, result, message));
+    CHECK(blob != first);
+
+    // Garbage input is rejected, not crashed on.
+    std::vector<uint8_t> tiny(4, 0);
+    CHECK(!patchSmbiosTable(tiny, result, message));
+    std::vector<uint8_t> noStructs = { 0, 3, 4, 0, 4, 0, 0, 0, 127, 4, 0, 0, 0, 0 };
+    CHECK(!patchSmbiosTable(noStructs, result, message));
+
+    // ---- randomness -------------------------------------------------------------
+    const std::string guid = randomGuid();
+    CHECK(guid.size() == 38);
+    CHECK(guid.front() == '{' && guid.back() == '}');
+    CHECK(guid[15] == '4');
+    CHECK(guid[20] == '8' || guid[20] == '9' || guid[20] == 'a' || guid[20] == 'b');
+    CHECK(randomGuid() != guid);
+
+    auto hexValue = [](char c) { return c <= '9' ? c - '0' : c - 'A' + 10; };
+    for (int i = 0; i < 64; ++i) {
+        const std::string mac = randomMac(false);
+        CHECK(mac.size() == 12);
+        const int firstOctet = (hexValue(mac[0]) << 4) | hexValue(mac[1]);
+        CHECK((firstOctet & 1) == 0);  // unicast
+        CHECK((firstOctet & 2) == 2);  // locally administered
+        CHECK(randomMac(true).size() == 17);
+    }
+
+    const std::string pid = randomProductId();
+    CHECK(pid.size() == 23);
+    CHECK(pid[5] == '-' && pid[11] == '-' && pid[17] == '-');
+
+    const std::string serial = randomSerial(12);
+    CHECK(serial.size() == 12);
+    for (char c : serial) CHECK((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'));
+    CHECK(randomSerial(0).empty());
+
+    // ---- hex --------------------------------------------------------------------
+    const std::vector<uint8_t> data = { 0x00, 0x5A, 0xFF, 0x10 };
+    CHECK(hexEncode(data) == "005aff10");
+    CHECK(hexDecode("005aff10") == data);
+    CHECK(hexDecode("zz").empty());
+    CHECK(hexDecode("abc").empty());
+
+    std::printf("\n%d checks, %d failures\n", gChecks, gFailures);
+    return gFailures == 0 ? 0 : 1;
+}

@@ -1,0 +1,369 @@
+#include "util.hpp"
+
+#include <bcrypt.h>
+#include <shellapi.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <vector>
+
+namespace spectre {
+
+std::wstring widen(const std::string& text)
+{
+    if (text.empty()) return {};
+    const int needed = MultiByteToWideChar(CP_UTF8, 0, text.data(),
+        static_cast<int>(text.size()), nullptr, 0);
+    if (needed <= 0) return {};
+    std::wstring out(static_cast<size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+        out.data(), needed);
+    return out;
+}
+
+std::string utf8(const std::wstring& text)
+{
+    if (text.empty()) return {};
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, text.data(),
+        static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) return {};
+    std::string out(static_cast<size_t>(needed), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+        out.data(), needed, nullptr, nullptr);
+    return out;
+}
+
+bool isAdmin()
+{
+    BOOL admin = FALSE;
+    SID_IDENTIFIER_AUTHORITY authority = SECURITY_NT_AUTHORITY;
+    PSID group = nullptr;
+    if (!AllocateAndInitializeSid(&authority, 2, SECURITY_BUILTIN_DOMAIN_RID,
+            DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &group))
+        return false;
+    CheckTokenMembership(nullptr, group, &admin);
+    FreeSid(group);
+    return admin != FALSE;
+}
+
+bool enablePrivilege(const wchar_t* name)
+{
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token))
+        return false;
+
+    LUID luid{};
+    bool ok = false;
+    if (LookupPrivilegeValueW(nullptr, name, &luid)) {
+        TOKEN_PRIVILEGES tp{};
+        tp.PrivilegeCount = 1;
+        tp.Privileges[0].Luid = luid;
+        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        ok = AdjustTokenPrivileges(token, FALSE, &tp, sizeof(tp), nullptr, nullptr)
+            && GetLastError() == ERROR_SUCCESS;
+    }
+    CloseHandle(token);
+    return ok;
+}
+
+bool relaunchElevated(const std::wstring& args)
+{
+    wchar_t exe[MAX_PATH]{};
+    if (!GetModuleFileNameW(nullptr, exe, MAX_PATH)) return false;
+    const HINSTANCE result = ShellExecuteW(nullptr, L"runas", exe, args.c_str(), nullptr, SW_SHOWNORMAL);
+    return reinterpret_cast<INT_PTR>(result) > 32;
+}
+
+std::string winError(DWORD code)
+{
+    char buffer[512]{};
+    const DWORD flags = FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS;
+    const DWORD n = FormatMessageA(flags, nullptr, code, 0, buffer, sizeof(buffer), nullptr);
+    std::string text = n ? std::string(buffer, n) : ("error " + std::to_string(code));
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ' || text.back() == '.'))
+        text.pop_back();
+    return text + " (" + std::to_string(code) + ")";
+}
+
+// ---- randomness -------------------------------------------------------------
+
+bool randomBytes(uint8_t* out, size_t count)
+{
+    return BCryptGenRandom(nullptr, out, static_cast<ULONG>(count),
+               BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
+}
+
+static uint32_t randomU32()
+{
+    uint32_t value = 0;
+    if (!randomBytes(reinterpret_cast<uint8_t*>(&value), sizeof(value))) value = GetTickCount();
+    return value;
+}
+
+std::string randomHex(size_t count)
+{
+    static const char digits[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(count);
+    for (size_t i = 0; i < count; ++i) out.push_back(digits[randomU32() & 0xF]);
+    return out;
+}
+
+std::string randomAlnum(size_t length)
+{
+    static const char charset[] = "ABCDEFGHJKLMNPQRSTUVWXYZ0123456789";
+    std::string out;
+    out.reserve(length);
+    for (size_t i = 0; i < length; ++i) out.push_back(charset[randomU32() % (sizeof(charset) - 1)]);
+    return out;
+}
+
+// Serial-like: leading letter, then uppercase alphanumerics. OEM serials are
+// printable ASCII and space padded; keeping the same shape avoids anomaly rules.
+std::string randomSerial(size_t length)
+{
+    if (length == 0) return {};
+    static const char letters[] = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+    static const char rest[] = "ABCDEFGHJKLMNPQRSTUVWXYZ0123456789";
+    std::string out;
+    out.reserve(length);
+    out.push_back(letters[randomU32() % (sizeof(letters) - 1)]);
+    for (size_t i = 1; i < length; ++i) out.push_back(rest[randomU32() % (sizeof(rest) - 1)]);
+    return out;
+}
+
+std::string randomGuid()
+{
+    uint8_t b[16]{};
+    randomBytes(b, sizeof(b));
+    b[6] = static_cast<uint8_t>((b[6] & 0x0F) | 0x40); // version 4
+    b[8] = static_cast<uint8_t>((b[8] & 0x3F) | 0x80); // RFC 4122 variant
+    char out[40]{};
+    std::snprintf(out, sizeof(out),
+        "{%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x}",
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+    return out;
+}
+
+std::string randomMac(bool colon)
+{
+    uint8_t b[6]{};
+    randomBytes(b, sizeof(b));
+    b[0] = static_cast<uint8_t>((b[0] & 0xFC) | 0x02); // locally administered, unicast
+    char out[32]{};
+    if (colon)
+        std::snprintf(out, sizeof(out), "%02X:%02X:%02X:%02X:%02X:%02X", b[0], b[1], b[2], b[3], b[4], b[5]);
+    else
+        std::snprintf(out, sizeof(out), "%02X%02X%02X%02X%02X%02X", b[0], b[1], b[2], b[3], b[4], b[5]);
+    return out;
+}
+
+// Same shape as a retail product id: 00330-80000-00000-AA123
+std::string randomProductId()
+{
+    char out[48]{};
+    auto group = [](int digits) {
+        std::string s;
+        for (int i = 0; i < digits; ++i) s.push_back(static_cast<char>('0' + randomU32() % 10));
+        return s;
+    };
+    const int first = 10000 + static_cast<int>(randomU32() % 90000);
+    std::snprintf(out, sizeof(out), "%05d-%s-%s-AA%03d", first, group(5).c_str(), group(5).c_str(),
+        static_cast<int>(randomU32() % 1000));
+    return out;
+}
+
+std::string hexEncode(const std::vector<uint8_t>& data)
+{
+    static const char digits[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(data.size() * 2);
+    for (uint8_t byte : data) {
+        out.push_back(digits[byte >> 4]);
+        out.push_back(digits[byte & 0xF]);
+    }
+    return out;
+}
+
+static int nibble(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+std::vector<uint8_t> hexDecode(const std::string& text)
+{
+    std::vector<uint8_t> out;
+    if (text.size() % 2 != 0) return out;
+    out.reserve(text.size() / 2);
+    for (size_t i = 0; i + 1 < text.size(); i += 2) {
+        const int hi = nibble(text[i]);
+        const int lo = nibble(text[i + 1]);
+        if (hi < 0 || lo < 0) return {};
+        out.push_back(static_cast<uint8_t>((hi << 4) | lo));
+    }
+    return out;
+}
+
+// ---- registry ---------------------------------------------------------------
+
+bool regRead(HKEY root, const std::wstring& subkey, const std::wstring& value,
+    DWORD& type, std::vector<uint8_t>& data)
+{
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(root, subkey.c_str(), 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &key) != ERROR_SUCCESS)
+        return false;
+
+    DWORD size = 0;
+    DWORD actualType = 0;
+    LONG status = RegQueryValueExW(key, value.c_str(), nullptr, &actualType, nullptr, &size);
+    if (status != ERROR_SUCCESS && status != ERROR_MORE_DATA) {
+        RegCloseKey(key);
+        return false;
+    }
+
+    data.resize(size + 2, 0); // room for a string terminator that may not be counted
+    status = RegQueryValueExW(key, value.c_str(), nullptr, &actualType, data.data(), &size);
+    RegCloseKey(key);
+    if (status != ERROR_SUCCESS) return false;
+    data.resize(size);
+    type = actualType;
+    return true;
+}
+
+bool regWrite(HKEY root, const std::wstring& subkey, const std::wstring& value,
+    DWORD type, const std::vector<uint8_t>& data)
+{
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(root, subkey.c_str(), 0, nullptr, 0, KEY_SET_VALUE | KEY_WOW64_64KEY,
+            nullptr, &key, nullptr) != ERROR_SUCCESS)
+        return false;
+    const LONG status = RegSetValueExW(key, value.c_str(), 0, type, data.data(),
+        static_cast<DWORD>(data.size()));
+    RegCloseKey(key);
+    return status == ERROR_SUCCESS;
+}
+
+bool regDelete(HKEY root, const std::wstring& subkey, const std::wstring& value)
+{
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(root, subkey.c_str(), 0, KEY_SET_VALUE | KEY_WOW64_64KEY, &key) != ERROR_SUCCESS)
+        return false;
+    const LONG status = RegDeleteValueW(key, value.c_str());
+    RegCloseKey(key);
+    return status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND;
+}
+
+bool regReadString(HKEY root, const std::wstring& subkey, const std::wstring& value,
+    std::wstring& out)
+{
+    DWORD type = 0;
+    std::vector<uint8_t> data;
+    if (!regRead(root, subkey, value, type, data)) return false;
+    if (type != REG_SZ && type != REG_EXPAND_SZ) return false;
+    const size_t chars = data.size() / sizeof(wchar_t);
+    out.assign(reinterpret_cast<const wchar_t*>(data.data()), chars);
+    while (!out.empty() && out.back() == L'\0') out.pop_back();
+    return true;
+}
+
+bool regWriteString(HKEY root, const std::wstring& subkey, const std::wstring& value,
+    const std::wstring& text)
+{
+    std::vector<uint8_t> bytes((text.size() + 1) * sizeof(wchar_t), 0);
+    memcpy(bytes.data(), text.c_str(), text.size() * sizeof(wchar_t));
+    return regWrite(root, subkey, value, REG_SZ, bytes);
+}
+
+std::vector<std::wstring> regSubkeys(HKEY root, const std::wstring& subkey)
+{
+    std::vector<std::wstring> names;
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(root, subkey.c_str(), 0, KEY_ENUMERATE_SUB_KEYS | KEY_WOW64_64KEY, &key)
+        != ERROR_SUCCESS)
+        return names;
+
+    for (DWORD index = 0;; ++index) {
+        wchar_t name[512]{};
+        DWORD length = 512;
+        const LONG status = RegEnumKeyExW(key, index, name, &length, nullptr, nullptr, nullptr, nullptr);
+        if (status != ERROR_SUCCESS) break;
+        names.emplace_back(name, length);
+    }
+    RegCloseKey(key);
+    return names;
+}
+
+std::wstring rootName(HKEY root)
+{
+    if (root == HKEY_LOCAL_MACHINE) return L"HKLM";
+    if (root == HKEY_CURRENT_USER) return L"HKCU";
+    if (root == HKEY_CLASSES_ROOT) return L"HKCR";
+    return L"HKLM";
+}
+
+HKEY rootFromName(const std::wstring& name)
+{
+    if (name == L"HKCU") return HKEY_CURRENT_USER;
+    if (name == L"HKCR") return HKEY_CLASSES_ROOT;
+    return HKEY_LOCAL_MACHINE;
+}
+
+// ---- paths ------------------------------------------------------------------
+
+std::string exeDir()
+{
+    wchar_t path[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, path, MAX_PATH);
+    std::wstring wide(path);
+    const size_t slash = wide.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) return ".";
+    return utf8(wide.substr(0, slash));
+}
+
+std::string dataDir()
+{
+    wchar_t buffer[MAX_PATH]{};
+    const DWORD n = GetEnvironmentVariableW(L"ProgramData", buffer, MAX_PATH);
+    std::wstring base = n ? std::wstring(buffer, n) : L"C:\\ProgramData";
+    return utf8(base + L"\\Spectre");
+}
+
+bool ensureDir(const std::string& path)
+{
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(widen(path)), ec);
+    return !ec;
+}
+
+std::string timestamp()
+{
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    char out[32]{};
+    std::snprintf(out, sizeof(out), "%04d%02d%02d-%02d%02d%02d", st.wYear, st.wMonth, st.wDay,
+        st.wHour, st.wMinute, st.wSecond);
+    return out;
+}
+
+bool runHidden(const std::wstring& commandLine)
+{
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    std::wstring mutableCmd = commandLine;
+    if (!CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE,
+            CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
+        return false;
+    WaitForSingleObject(pi.hProcess, 15000);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
+} // namespace spectre

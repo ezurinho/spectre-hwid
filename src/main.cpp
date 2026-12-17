@@ -1,0 +1,254 @@
+#include "spoofer.hpp"
+#include "util.hpp"
+
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+using namespace spectre;
+
+namespace {
+
+void usage()
+{
+    std::printf(
+        "spectre - HWID spoofer (user mode)\n"
+        "\n"
+        "  spectre --list                 show the identifiers a fingerprinter reads\n"
+        "  spectre --spoof [options]      randomize IDs (backup is written first)\n"
+        "      --only <list>              comma list: registry,smbios,mac,volume,hostname\n"
+        "      --hostname                 also rename the computer\n"
+        "      --traces                   also clean local traces after spoofing\n"
+        "      --dry-run                  report what would change, write nothing\n"
+        "  spectre --restore              put back everything from the backup\n"
+        "  spectre --clean                clear temp, prefetch, DNS/ARP, RDP history\n"
+        "  spectre                        interactive menu\n"
+        "\n"
+        "Needs an elevated prompt. Backup file: %%ProgramData%%\\Spectre\\backup.json\n");
+}
+
+std::string banner()
+{
+    return "spectre 1.0  -  HWID spoofer\n";
+}
+
+void printReport(const std::string& title, const SpoofReport& report)
+{
+    std::printf("\n[%s]\n", title.c_str());
+    for (const std::string& line : report.applied) std::printf("  + %s\n", line.c_str());
+    for (const std::string& line : report.skipped) std::printf("  . %s\n", line.c_str());
+    for (const std::string& line : report.failed) std::printf("  ! %s\n", line.c_str());
+}
+
+// Re-runs the same command line from an elevated prompt when needed.
+bool requireAdmin(int argc, char** argv)
+{
+    if (isAdmin()) return true;
+    std::printf("[!] this needs an elevated prompt - asking Windows for one...\n");
+    std::wstring args;
+    for (int i = 1; i < argc; ++i) {
+        if (i > 1) args += L" ";
+        args += widen(argv[i]);
+    }
+    if (relaunchElevated(args)) {
+        std::printf("[i] elevated copy started\n");
+        return false;
+    }
+    std::printf("[!] elevation was refused. Right-click the exe and pick \"Run as administrator\".\n");
+    return false;
+}
+
+SpoofOptions parseOnly(const std::string& list, bool& valid)
+{
+    valid = true;
+    SpoofOptions opt;
+    opt.registry = opt.smbios = opt.mac = opt.volume = false;
+    size_t start = 0;
+    while (start <= list.size()) {
+        const size_t comma = list.find(',', start);
+        const std::string token = list.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+        if (token == "registry") opt.registry = true;
+        else if (token == "smbios") opt.smbios = true;
+        else if (token == "mac") opt.mac = true;
+        else if (token == "volume") opt.volume = true;
+        else if (token == "hostname") opt.hostname = true;
+        else if (!token.empty()) { valid = false; return opt; }
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    return opt;
+}
+
+bool doSpoof(const SpoofOptions& opt)
+{
+    Backup backup;
+    backup.loadOrCreate();
+    const SpoofReport report = runSpoof(opt, backup);
+    printReport(opt.dryRun ? "dry run" : "spoof", report);
+    if (!opt.dryRun && report.ok()) {
+        std::printf("\n[i] original values saved to %s\n", backup.path().c_str());
+        std::printf("[i] reboot for SMBIOS / hostname / volume serial to show everywhere.\n");
+    }
+    return report.ok();
+}
+
+bool doRestore()
+{
+    Backup backup;
+    if (!backup.exists()) {
+        std::printf("[!] no backup at %s - nothing to restore\n", backup.path().c_str());
+        return false;
+    }
+    const SpoofReport report = runRestore(backup);
+    printReport("restore", report);
+    if (report.ok()) {
+        std::printf("\n[i] original values are back. Reboot to finish.\n");
+        return true;
+    }
+    return false;
+}
+
+bool doClean()
+{
+    std::vector<std::string> notes;
+    const int removed = cleanTraces(notes);
+    std::printf("\n[clean]\n  + removed %d files\n", removed);
+    for (const std::string& note : notes) std::printf("  + %s\n", note.c_str());
+    return true;
+}
+
+int interactive()
+{
+    for (;;) {
+        std::printf("\n============================================================\n");
+        std::printf(" %s", banner().c_str());
+        std::printf("============================================================\n");
+        printIdentifiers();
+        std::printf("\n  1) Spoof all          (registry, SMBIOS, MAC, volume)\n");
+        std::printf("  2) Registry + SMBIOS\n");
+        std::printf("  3) Volume serial only\n");
+        std::printf("  4) MAC only\n");
+        std::printf("  5) Hostname + traces\n");
+        std::printf("  6) Clean traces only\n");
+        std::printf("  7) Restore backup\n");
+        std::printf("  8) Dry run (spoof all, write nothing)\n");
+        std::printf("  0) Exit\n");
+        std::printf("choice: ");
+        std::fflush(stdout);
+
+        char line[32]{};
+        if (!std::fgets(line, sizeof(line), stdin)) break;
+        const int choice = std::atoi(line);
+
+        SpoofOptions opt;
+        switch (choice) {
+        case 1:
+            opt.traces = true;
+            doSpoof(opt);
+            break;
+        case 2:
+            opt.mac = opt.volume = false;
+            doSpoof(opt);
+            break;
+        case 3:
+            opt.registry = opt.smbios = opt.mac = false;
+            doSpoof(opt);
+            break;
+        case 4:
+            opt.registry = opt.smbios = opt.volume = false;
+            doSpoof(opt);
+            break;
+        case 5:
+            opt.registry = opt.smbios = opt.mac = opt.volume = false;
+            opt.hostname = true;
+            opt.traces = true;
+            doSpoof(opt);
+            break;
+        case 6:
+            doClean();
+            break;
+        case 7:
+            doRestore();
+            break;
+        case 8:
+            opt.dryRun = true;
+            doSpoof(opt);
+            break;
+        case 0:
+            return 0;
+        default:
+            std::printf("[!] choose 0-8\n");
+            break;
+        }
+        std::printf("\npress Enter to continue...");
+        std::fflush(stdout);
+        std::fgets(line, sizeof(line), stdin);
+    }
+    return 0;
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    SetConsoleOutputCP(CP_UTF8);
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+
+    std::string mode;
+    SpoofOptions opt;
+    bool hasOnly = false;
+    std::string onlyList;
+
+    for (int i = 1; i < argc; ++i) {
+        const char* arg = argv[i];
+        if (std::strcmp(arg, "--list") == 0) mode = "list";
+        else if (std::strcmp(arg, "--spoof") == 0) mode = "spoof";
+        else if (std::strcmp(arg, "--restore") == 0) mode = "restore";
+        else if (std::strcmp(arg, "--clean") == 0) mode = "clean";
+        else if (std::strcmp(arg, "--help") == 0 || std::strcmp(arg, "-h") == 0) { usage(); return 0; }
+        else if (std::strcmp(arg, "--hostname") == 0) opt.hostname = true;
+        else if (std::strcmp(arg, "--traces") == 0) opt.traces = true;
+        else if (std::strcmp(arg, "--dry-run") == 0) opt.dryRun = true;
+        else if (std::strcmp(arg, "--only") == 0) {
+            if (i + 1 >= argc) { std::printf("[!] --only needs a list\n"); return 1; }
+            hasOnly = true;
+            onlyList = argv[++i];
+        } else {
+            std::printf("[!] unknown argument: %s\n\n", arg);
+            usage();
+            return 1;
+        }
+    }
+
+    if (hasOnly) {
+        bool valid = false;
+        const SpoofOptions parsed = parseOnly(onlyList, valid);
+        if (!valid) {
+            std::printf("[!] bad --only list: %s\n", onlyList.c_str());
+            return 1;
+        }
+        opt.registry = parsed.registry;
+        opt.smbios = parsed.smbios;
+        opt.mac = parsed.mac;
+        opt.volume = parsed.volume;
+        opt.hostname = opt.hostname || parsed.hostname;
+    }
+
+    if (mode == "list") {
+        std::printf("%s", banner().c_str());
+        printIdentifiers();
+        return 0;
+    }
+
+    if (mode.empty()) {
+        if (!requireAdmin(argc, argv)) return isAdmin() ? 1 : 0;
+        return interactive();
+    }
+
+    if (!requireAdmin(argc, argv)) return isAdmin() ? 1 : 0;
+
+    if (mode == "spoof") return doSpoof(opt) ? 0 : 1;
+    if (mode == "restore") return doRestore() ? 0 : 1;
+    if (mode == "clean") return doClean() ? 0 : 1;
+    return 0;
+}
