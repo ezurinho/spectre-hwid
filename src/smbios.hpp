@@ -10,6 +10,7 @@ struct SmbiosPatchResult {
     int structures = 0;
     int uuidPatched = 0;
     int serialsPatched = 0;
+    int processorIdsPatched = 0;
 };
 
 // Patches a raw SMBIOS table (the SMBiosData registry blob: the 8 byte

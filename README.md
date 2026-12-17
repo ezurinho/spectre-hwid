@@ -6,10 +6,16 @@ Every value it changes is backed up first, and `--restore` puts the machine back
 ```
 spectre --list                 show the identifiers a fingerprinter reads
 spectre --spoof                randomize all supported identifiers
+spectre --spoof --profile full     registry + SMBIOS + volume + MAC + hostname + traces
+spectre --spoof --profile quick    registry + MAC + volume (no SMBIOS, no traces)
+spectre --spoof --profile stealth  registry + SMBIOS + volume + MAC + traces, keeps hostname
 spectre --restore              revert everything from the backup
-spectre --clean                clear temp, prefetch, DNS/ARP caches, RDP history
+spectre --clean                clear local traces
 spectre                        interactive menu
 ```
+
+`--profile` sets the option set; `--only` takes precedence when both are given. `--hostname`,
+`--traces` and `--dry-run` can still be added on top of a profile.
 
 ## What it changes
 
@@ -18,16 +24,22 @@ spectre                        interactive menu
 | `MachineGuid` | `HKLM\SOFTWARE\Microsoft\Cryptography` | new random v4 GUID |
 | `HwProfileGuid` | `HKLM\SYSTEM\CurrentControlSet\Control\IDConfigDB\Hardware Profiles\0001` | new random v4 GUID |
 | `ProductId` | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` | new value shaped like a retail id (`00330-80000-00000-AA123`) |
+| `Setup\Pid` | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Setup` | new retail-shaped id when the value exists |
+| `ProductId` (32-bit view) | `HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion` | new retail-shaped id when the value exists |
+| `DigitalProductId` | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` | 15 random bytes (backed up), only when the value exists; can affect product activation |
 | `SQMClient\MachineId` | `HKLM\SOFTWARE\Microsoft\SQMClient` | new random GUID |
 | `SusClientId` / `SusClientIdValidation` | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate` | new GUID when the value exists |
 | SMBIOS UUID | `HKLM\SYSTEM\CurrentControlSet\Services\mssmbios\Data\SMBiosData` | 16-byte version-4 UUID in place, SMBIOS byte order |
 | SMBIOS serials | same blob, types 1 / 2 / 3 | system serial, baseboard serial + asset tag, chassis serial + asset tag; same length, printable, same string index |
+| SMBIOS processor ID | same blob, type 4 offset `0x08..0x0F` | 8 random bytes (never all 0x00 / all 0xFF); the 8-byte CPUID field, visible after reboot |
 | Volume serial | NTFS boot sector, offset `0x48` | new 32-bit serial, verified by re-reading the sector |
 | MAC address | `NetworkAddress` on every NIC class entry | new locally administered unicast MAC (`02:xx:...`) |
 | Hostname (opt-in, `--hostname`) | `SetComputerNameExW` | `DESKTOP-XXXXXXX` |
-| Traces (`--traces`) | `%TEMP%`, `%LOCALAPPDATA%\Temp`, `C:\Windows\Temp`, `Prefetch`, `Recent`, DNS, ARP, RDP MRU | best-effort delete + cache flush |
+| Traces (`--traces`) | `%TEMP%`, `%LOCALAPPDATA%\Temp`, `C:\Windows\Temp`, `Prefetch`, `%LOCALAPPDATA%\D3DSCache`, `CrashDumps`, WER report archive/queue, `Recent`, DNS, ARP, RDP MRU | best-effort delete + cache flush |
+| Registry traces | `RunMRU`, `RecentDocs`, `UserAssist`, `MountPoints2`, `bam\State\UserSettings\*` | values / keys removed (backup not needed, they are usage history) |
+| Event logs | Application, System | `ClearEventLog` best effort (Security is skipped; it needs extra rights) |
 
-Options: `--only registry,smbios,mac,volume,hostname`, `--dry-run`, `--traces`.
+Options: `--profile full,quick,stealth`, `--only registry,smbios,mac,volume,hostname`, `--dry-run`, `--traces`.
 
 ## Safety
 
@@ -65,6 +77,7 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Tests: `tests.bat` covers SMBIOS table patching, UUID shape, serial/MAC/product-id generators
-  and hex encoding. They do not touch the registry or disk.
+- Tests: `tests.bat` covers SMBIOS table patching (types 1/2/3 and the type 4 processor
+  ID), UUID shape, serial/MAC/product-id generators and hex encoding. They do not touch the
+  registry or disk.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.

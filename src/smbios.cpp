@@ -159,6 +159,26 @@ bool patchSmbiosTable(std::vector<uint8_t>& blob, SmbiosPatchResult& result, std
                 patchSerial(0x08);
                 ++result.structures;
             }
+        } else if (type == 4) {
+            // Processor Information: 08..0F Processor ID (8 byte raw CPUID).
+            if (length >= 0x1A) {
+                uint8_t id[8]{};
+                bool ok = false;
+                for (int attempt = 0; attempt < 8 && !ok; ++attempt) {
+                    if (!randomBytes(id, sizeof(id))) break;
+                    bool allZero = true, allFF = true;
+                    for (uint8_t b : id) {
+                        if (b != 0) allZero = false;
+                        if (b != 0xFF) allFF = false;
+                    }
+                    ok = !allZero && !allFF;
+                }
+                if (ok) {
+                    std::memcpy(blob.data() + pos + 0x08, id, sizeof(id));
+                    ++result.processorIdsPatched;
+                    ++result.structures;
+                }
+            }
         }
 
         if (type == 127) break; // end-of-table marker
@@ -166,12 +186,13 @@ bool patchSmbiosTable(std::vector<uint8_t>& blob, SmbiosPatchResult& result, std
     }
 
     if (result.structures == 0) {
-        message = "no SMBIOS type 1/2/3 structure found";
+        message = "no SMBIOS type 1/2/3/4 structure found";
         return false;
     }
     message = "structures " + std::to_string(result.structures)
         + ", uuid " + std::to_string(result.uuidPatched)
-        + ", serials " + std::to_string(result.serialsPatched);
+        + ", serials " + std::to_string(result.serialsPatched)
+        + ", processor ids " + std::to_string(result.processorIdsPatched);
     return true;
 }
 

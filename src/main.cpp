@@ -16,12 +16,22 @@ void usage()
         "\n"
         "  spectre --list                 show the identifiers a fingerprinter reads\n"
         "  spectre --spoof [options]      randomize IDs (backup is written first)\n"
+        "      --profile <name>           full | quick | stealth (ignored when --only is given)\n"
+        "                                   full    registry, smbios, volume, mac, hostname, traces\n"
+        "                                   quick   registry, mac, volume\n"
+        "                                   stealth registry, smbios, volume, mac, traces (keeps hostname)\n"
         "      --only <list>              comma list: registry,smbios,mac,volume,hostname\n"
         "      --hostname                 also rename the computer\n"
         "      --traces                   also clean local traces after spoofing\n"
         "      --dry-run                  report what would change, write nothing\n"
         "  spectre --restore              put back everything from the backup\n"
-        "  spectre --clean                clear temp, prefetch, DNS/ARP, RDP history\n"
+        "  spectre --clean                clear temp, prefetch, D3DSCache, crash dumps/WER, DNS/ARP,\n"
+        "                                 event logs and RDP / RunMRU / RecentDocs / UserAssist /\n"
+        "                                 MountPoints2 / BAM registry traces\n"
+        "\n"
+        "Registry IDs: MachineGuid, HwProfileGuid, ProductId, Setup\\Pid, SQM MachineId,\n"
+        "SusClientId(+Validation), DigitalProductId (only when present).\n"
+        "SMBIOS: type 1 UUID, type 1/2/3 serials, type 4 processor ID.\n"
         "  spectre                        interactive menu\n"
         "\n"
         "Needs an elevated prompt. Backup file: %%ProgramData%%\\Spectre\\backup.json\n");
@@ -55,6 +65,28 @@ bool requireAdmin(int argc, char** argv)
         return false;
     }
     std::printf("[!] elevation was refused. Right-click the exe and pick \"Run as administrator\".\n");
+    return false;
+}
+
+bool applyProfile(const std::string& name, SpoofOptions& opt)
+{
+    if (name == "full") {
+        opt.registry = opt.smbios = opt.mac = opt.volume = true;
+        opt.hostname = true;
+        opt.traces = true;
+        return true;
+    }
+    if (name == "quick") {
+        opt.registry = opt.mac = opt.volume = true;
+        opt.smbios = opt.hostname = opt.traces = false;
+        return true;
+    }
+    if (name == "stealth") {
+        opt.registry = opt.smbios = opt.mac = opt.volume = true;
+        opt.hostname = false;
+        opt.traces = true;
+        return true;
+    }
     return false;
 }
 
@@ -132,6 +164,7 @@ int interactive()
         std::printf("  6) Clean traces only\n");
         std::printf("  7) Restore backup\n");
         std::printf("  8) Dry run (spoof all, write nothing)\n");
+        std::printf("  9) Stealth profile (all IDs + traces, keep hostname)\n");
         std::printf("  0) Exit\n");
         std::printf("choice: ");
         std::fflush(stdout);
@@ -174,10 +207,14 @@ int interactive()
             opt.dryRun = true;
             doSpoof(opt);
             break;
+        case 9:
+            opt.traces = true;
+            doSpoof(opt);
+            break;
         case 0:
             return 0;
         default:
-            std::printf("[!] choose 0-8\n");
+            std::printf("[!] choose 0-9\n");
             break;
         }
         std::printf("\npress Enter to continue...");
@@ -198,6 +235,10 @@ int main(int argc, char** argv)
     SpoofOptions opt;
     bool hasOnly = false;
     std::string onlyList;
+    std::string profile;
+    bool flagHostname = false;
+    bool flagTraces = false;
+    bool flagDryRun = false;
 
     for (int i = 1; i < argc; ++i) {
         const char* arg = argv[i];
@@ -206,9 +247,13 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--restore") == 0) mode = "restore";
         else if (std::strcmp(arg, "--clean") == 0) mode = "clean";
         else if (std::strcmp(arg, "--help") == 0 || std::strcmp(arg, "-h") == 0) { usage(); return 0; }
-        else if (std::strcmp(arg, "--hostname") == 0) opt.hostname = true;
-        else if (std::strcmp(arg, "--traces") == 0) opt.traces = true;
-        else if (std::strcmp(arg, "--dry-run") == 0) opt.dryRun = true;
+        else if (std::strcmp(arg, "--hostname") == 0) flagHostname = true;
+        else if (std::strcmp(arg, "--traces") == 0) flagTraces = true;
+        else if (std::strcmp(arg, "--dry-run") == 0) flagDryRun = true;
+        else if (std::strcmp(arg, "--profile") == 0) {
+            if (i + 1 >= argc) { std::printf("[!] --profile needs a name (full, quick, stealth)\n"); return 1; }
+            profile = argv[++i];
+        }
         else if (std::strcmp(arg, "--only") == 0) {
             if (i + 1 >= argc) { std::printf("[!] --only needs a list\n"); return 1; }
             hasOnly = true;
@@ -231,7 +276,21 @@ int main(int argc, char** argv)
         opt.smbios = parsed.smbios;
         opt.mac = parsed.mac;
         opt.volume = parsed.volume;
-        opt.hostname = opt.hostname || parsed.hostname;
+        opt.hostname = flagHostname || parsed.hostname;
+        opt.traces = flagTraces;
+        opt.dryRun = flagDryRun;
+    } else if (!profile.empty()) {
+        if (!applyProfile(profile, opt)) {
+            std::printf("[!] unknown profile: %s (use full, quick or stealth)\n", profile.c_str());
+            return 1;
+        }
+        opt.hostname = opt.hostname || flagHostname;
+        opt.traces = opt.traces || flagTraces;
+        opt.dryRun = flagDryRun;
+    } else {
+        opt.hostname = flagHostname;
+        opt.traces = flagTraces;
+        opt.dryRun = flagDryRun;
     }
 
     if (mode == "list") {

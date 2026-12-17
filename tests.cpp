@@ -91,6 +91,97 @@ static std::string stringAt(const std::vector<uint8_t>& blob, size_t stringsStar
     return {};
 }
 
+// Builds a blob with type 1, type 2, a type 4 processor (processor ID at 0x08)
+// and the end marker.
+static std::vector<uint8_t> makeProcessorBlob()
+{
+    std::vector<uint8_t> blob(8, 0);
+    blob[1] = 3;
+    blob[2] = 4;
+
+    std::vector<uint8_t> t1(0x1B, 0);
+    t1[0] = 1;
+    t1[1] = 0x1B;
+    t1[0x07] = 1;
+    blob.insert(blob.end(), t1.begin(), t1.end());
+    appendString(blob, "SER1234");
+    blob.push_back(0);
+
+    std::vector<uint8_t> t2(0x0F, 0);
+    t2[0] = 2;
+    t2[1] = 0x0F;
+    t2[0x07] = 1;
+    blob.insert(blob.end(), t2.begin(), t2.end());
+    appendString(blob, "BASE999");
+    blob.push_back(0);
+
+    // Type 4, length 0x20: string index at 0x07, 8 byte processor ID at 0x08.
+    std::vector<uint8_t> t4(0x20, 0);
+    t4[0] = 4;
+    t4[1] = 0x20;
+    t4[0x04] = 3; // socket type
+    t4[0x07] = 1; // socket designation string index
+    const uint8_t knownId[8] = { 0xAA, 0xBB, 0xCC, 0xDD, 0x11, 0x22, 0x33, 0x44 };
+    for (int i = 0; i < 8; ++i) t4[0x08 + i] = knownId[i];
+    blob.insert(blob.end(), t4.begin(), t4.end());
+    appendString(blob, "CPU0");
+    blob.push_back(0);
+
+    blob.push_back(127);
+    blob.push_back(4);
+    blob.push_back(0);
+    blob.push_back(0);
+    blob.push_back(0);
+    blob.push_back(0);
+
+    const uint32_t length = static_cast<uint32_t>(blob.size() - 8);
+    std::memcpy(blob.data() + 4, &length, sizeof(length));
+    return blob;
+}
+
+static void testProcessorId()
+{
+    std::vector<uint8_t> blob = makeProcessorBlob();
+    const size_t originalSize = blob.size();
+    // Locate the type 4 structure and its processor ID bytes before patching.
+    size_t t4 = 0;
+    for (size_t pos = 8; pos + 4 <= blob.size();) {
+        const uint8_t type = blob[pos];
+        const uint8_t len = blob[pos + 1];
+        if (len < 4) break;
+        if (type == 4) { t4 = pos; break; }
+        size_t scan = pos + len;
+        while (scan + 1 < blob.size() && !(blob[scan] == 0 && blob[scan + 1] == 0)) ++scan;
+        pos = scan + 2;
+    }
+    CHECK(t4 != 0);
+    std::vector<uint8_t> before;
+    if (t4 != 0) before.assign(blob.begin() + static_cast<long long>(t4 + 0x08),
+        blob.begin() + static_cast<long long>(t4 + 0x10));
+
+    SmbiosPatchResult result;
+    std::string message;
+    CHECK(patchSmbiosTable(blob, result, message));
+    CHECK(blob.size() == originalSize);
+    CHECK(result.structures == 3);
+    CHECK(result.uuidPatched == 1);
+    CHECK(result.serialsPatched == 2);
+    CHECK(result.processorIdsPatched == 1);
+    if (t4 != 0) {
+        std::vector<uint8_t> after(blob.begin() + static_cast<long long>(t4 + 0x08),
+            blob.begin() + static_cast<long long>(t4 + 0x10));
+        CHECK(after != before);
+        bool allZero = true, allFF = true;
+        for (uint8_t b : after) {
+            if (b != 0x00) allZero = false;
+            if (b != 0xFF) allFF = false;
+        }
+        CHECK(!allZero && !allFF);
+        CHECK(blob[t4] == 4 && blob[t4 + 1] == 0x20); // layout untouched
+        CHECK(message.find("processor ids 1") != std::string::npos);
+    }
+}
+
 int main()
 {
     // ---- SMBIOS -----------------------------------------------------------------
@@ -152,6 +243,9 @@ int main()
     CHECK(!patchSmbiosTable(tiny, result, message));
     std::vector<uint8_t> noStructs = { 0, 3, 4, 0, 4, 0, 0, 0, 127, 4, 0, 0, 0, 0 };
     CHECK(!patchSmbiosTable(noStructs, result, message));
+
+    // ---- SMBIOS type 4 processor ID ---------------------------------------------
+    testProcessorId();
 
     // ---- randomness -------------------------------------------------------------
     const std::string guid = randomGuid();

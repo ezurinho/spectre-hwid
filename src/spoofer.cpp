@@ -53,17 +53,32 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
     struct Entry {
         const wchar_t* path;
         const wchar_t* name;
-        std::string value;
+        DWORD type;
+        std::vector<uint8_t> data;
+        std::string display;
         bool onlyIfExists;
     };
 
-    const Entry entries[] = {
-        { kCryptography, L"MachineGuid", randomGuid(), false },
-        { kHwProfiles, L"HwProfileGuid", randomGuid(), false },
-        { kCurrentVersion, L"ProductId", randomProductId(), false },
-        { kSqmClient, L"MachineId", randomGuid(), false },
-        { kWindowsUpdate, L"SusClientId", randomGuid(), true },
-        { kWindowsUpdate, L"SusClientIdValidation", randomGuid(), true },
+    auto textEntry = [](const wchar_t* path, const wchar_t* name, const std::string& value, bool onlyIfExists) {
+        return Entry{ path, name, REG_SZ, stringBytes(widen(value)), value, onlyIfExists };
+    };
+
+    // DigitalProductId is a 15 byte binary blob (the raw product key). It is
+    // only replaced when it already exists, and the bytes are never printed.
+    std::vector<uint8_t> digitalKey(15, 0);
+    randomBytes(digitalKey.data(), digitalKey.size());
+
+    const std::vector<Entry> entries = {
+        textEntry(kCryptography, L"MachineGuid", randomGuid(), false),
+        textEntry(kHwProfiles, L"HwProfileGuid", randomGuid(), false),
+        textEntry(kCurrentVersion, L"ProductId", randomProductId(), false),
+        textEntry(kSqmClient, L"MachineId", randomGuid(), false),
+        textEntry(kWindowsUpdate, L"SusClientId", randomGuid(), true),
+        textEntry(kWindowsUpdate, L"SusClientIdValidation", randomGuid(), true),
+        textEntry(L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Setup", L"Pid", randomProductId(), true),
+        textEntry(L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows NT\\CurrentVersion", L"ProductId", randomProductId(), true),
+        Entry{ kCurrentVersion, L"DigitalProductId", REG_BINARY, digitalKey,
+            "randomized (" + std::to_string(digitalKey.size()) + " bytes)", true },
     };
 
     for (const Entry& e : entries) {
@@ -75,9 +90,8 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
                 continue;
             }
         }
-        const std::wstring text = widen(e.value);
-        if (writeRegValue(backup, HKEY_LOCAL_MACHINE, e.path, e.name, REG_SZ, stringBytes(text), opt.dryRun))
-            report.applied.push_back(std::string("registry ") + utf8(e.name) + " -> " + e.value);
+        if (writeRegValue(backup, HKEY_LOCAL_MACHINE, e.path, e.name, e.type, e.data, opt.dryRun))
+            report.applied.push_back(std::string("registry ") + utf8(e.name) + " -> " + e.display);
         else
             report.failed.push_back(std::string("registry ") + utf8(e.name) + ": " + winError());
     }
@@ -437,6 +451,10 @@ void printSmbiosSummary()
         } else if (stype == 3 && slen >= 0x0D) {
             std::string serial = smbiosString(blob, stringsStart, next, blob[pos + 0x07]);
             std::printf("  Chassis serial      : %s\n", serial.empty() ? "(empty)" : serial.c_str());
+        } else if (stype == 4 && slen >= 0x1A) {
+            uint64_t processorId = 0;
+            std::memcpy(&processorId, blob.data() + pos + 0x08, sizeof(processorId));
+            std::printf("  Processor ID        : %016llX\n", static_cast<unsigned long long>(processorId));
         }
         if (stype == 127) break;
         pos = next;
@@ -526,8 +544,17 @@ void printIdentifiers()
     printValue("MachineGuid", HKEY_LOCAL_MACHINE, kCryptography, L"MachineGuid");
     printValue("HwProfileGuid", HKEY_LOCAL_MACHINE, kHwProfiles, L"HwProfileGuid");
     printValue("ProductId", HKEY_LOCAL_MACHINE, kCurrentVersion, L"ProductId");
+    printValue("Setup Pid", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Setup", L"Pid");
     printValue("SQM MachineId", HKEY_LOCAL_MACHINE, kSqmClient, L"MachineId");
     printValue("WU SusClientId", HKEY_LOCAL_MACHINE, kWindowsUpdate, L"SusClientId");
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> key;
+        if (regRead(HKEY_LOCAL_MACHINE, kCurrentVersion, L"DigitalProductId", type, key) && !key.empty())
+            std::printf("  %-20s: present (%zu bytes)\n", "DigitalProductId", key.size());
+        else
+            std::printf("  %-20s: (not set)\n", "DigitalProductId");
+    }
 
     wchar_t host[MAX_COMPUTERNAME_LENGTH + 1]{};
     DWORD size = MAX_COMPUTERNAME_LENGTH + 1;
@@ -538,6 +565,66 @@ void printIdentifiers()
     printVolumeSerials();
     printMacs();
 }
+
+namespace {
+
+// Deletes a key and every child key below it, best effort. Returns the number
+// of keys removed.
+int deleteKeyTree(HKEY parent, const std::wstring& path)
+{
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(parent, path.c_str(), 0, KEY_ALL_ACCESS, &key) != ERROR_SUCCESS) return 0;
+    int removed = 0;
+    for (;;) {
+        wchar_t name[512]{};
+        DWORD length = 512;
+        if (RegEnumKeyExW(key, 0, name, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+        removed += deleteKeyTree(key, name);
+    }
+    RegCloseKey(key);
+    if (RegDeleteKeyExW(parent, path.c_str(), KEY_WOW64_64KEY, 0) == ERROR_SUCCESS) ++removed;
+    return removed;
+}
+
+// Deletes every value under a key except the MRU list headers.
+int clearMruValues(HKEY root, const std::wstring& path)
+{
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(root, path.c_str(), 0, KEY_ALL_ACCESS, &key) != ERROR_SUCCESS) return 0;
+    std::vector<std::wstring> names;
+    for (DWORD index = 0;; ++index) {
+        wchar_t name[512]{};
+        DWORD length = 512;
+        if (RegEnumValueW(key, index, name, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+        if (_wcsicmp(name, L"MRUList") == 0 || _wcsicmp(name, L"MRUListEx") == 0) continue;
+        names.emplace_back(name);
+    }
+    int deleted = 0;
+    for (const std::wstring& name : names)
+        if (RegDeleteValueW(key, name.c_str()) == ERROR_SUCCESS) ++deleted;
+    RegCloseKey(key);
+    return deleted;
+}
+
+int clearAllValues(HKEY root, const std::wstring& path)
+{
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(root, path.c_str(), 0, KEY_ALL_ACCESS, &key) != ERROR_SUCCESS) return 0;
+    std::vector<std::wstring> names;
+    for (DWORD index = 0;; ++index) {
+        wchar_t name[512]{};
+        DWORD length = 512;
+        if (RegEnumValueW(key, index, name, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+        names.emplace_back(name);
+    }
+    int deleted = 0;
+    for (const std::wstring& name : names)
+        if (RegDeleteValueW(key, name.c_str()) == ERROR_SUCCESS) ++deleted;
+    RegCloseKey(key);
+    return deleted;
+}
+
+} // namespace
 
 int cleanTraces(std::vector<std::string>& notes)
 {
@@ -554,6 +641,13 @@ int cleanTraces(std::vector<std::string>& notes)
     dirs.push_back("C:\\Windows\\Prefetch");
     const std::string recent = envPath(L"APPDATA") + "\\Microsoft\\Windows\\Recent";
     if (!recent.empty() && recent.size() > 30) dirs.push_back(recent);
+    const std::string local = envPath(L"LOCALAPPDATA");
+    if (!local.empty() && local.size() > 10) {
+        dirs.push_back(local + "\\D3DSCache");
+        dirs.push_back(local + "\\CrashDumps");
+        dirs.push_back(local + "\\Microsoft\\Windows\\WER\\ReportArchive");
+        dirs.push_back(local + "\\Microsoft\\Windows\\WER\\ReportQueue");
+    }
 
     int removed = 0;
     for (const std::string& dir : dirs) {
@@ -575,21 +669,63 @@ int cleanTraces(std::vector<std::string>& notes)
     if (runHidden(L"ipconfig /flushdns")) notes.push_back("DNS cache flushed");
     if (runHidden(L"netsh interface ip delete arpcache")) notes.push_back("ARP cache cleared");
 
-    // RDP connection history.
-    const std::wstring rdpKey = L"Software\\Microsoft\\Terminal Server Client\\Default";
-    HKEY key = nullptr;
-    int mru = 0;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, rdpKey.c_str(), 0, KEY_ALL_ACCESS, &key) == ERROR_SUCCESS) {
-        for (DWORD index = 0;; ++index) {
-            wchar_t name[256]{};
-            DWORD nameLength = 256;
-            const LONG status = RegEnumValueW(key, index, name, &nameLength, nullptr, nullptr, nullptr, nullptr);
-            if (status != ERROR_SUCCESS) break;
-            if (wcsncmp(name, L"MRU", 3) == 0 && RegDeleteValueW(key, name) == ERROR_SUCCESS) ++mru;
-        }
-        RegCloseKey(key);
+    // Explorer / shell history.
+    struct MruTarget { const char* label; const wchar_t* path; };
+    const MruTarget mruTargets[] = {
+        { "RDP history", L"Software\\Microsoft\\Terminal Server Client\\Default" },
+        { "Run dialog history", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RunMRU" },
+        { "RecentDocs history", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RecentDocs" },
+    };
+    for (const MruTarget& target : mruTargets) {
+        const int entries = clearMruValues(HKEY_CURRENT_USER, target.path);
+        if (entries > 0) notes.push_back(std::string(target.label) + ": " + std::to_string(entries) + " entries");
     }
-    if (mru > 0) notes.push_back("RDP history: " + std::to_string(mru) + " entries");
+
+    // MountPoints2: one key per drive / share the user opened.
+    {
+        const std::wstring path = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MountPoints2";
+        HKEY key = nullptr;
+        int entries = 0;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, KEY_ALL_ACCESS, &key) == ERROR_SUCCESS) {
+            std::vector<std::wstring> subs;
+            for (DWORD index = 0;; ++index) {
+                wchar_t name[512]{};
+                DWORD length = 512;
+                if (RegEnumKeyExW(key, index, name, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+                subs.emplace_back(name);
+            }
+            for (const std::wstring& sub : subs)
+                if (deleteKeyTree(key, sub) > 0) ++entries;
+            RegCloseKey(key);
+        }
+        if (entries > 0) notes.push_back("MountPoints2: " + std::to_string(entries) + " entries");
+    }
+
+    // UserAssist: ROT13-encoded list of launched programs (each child key holds a
+    // Count subkey with the run data).
+    {
+        const std::wstring path = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\UserAssist";
+        const int entries = deleteKeyTree(HKEY_CURRENT_USER, path) > 0 ? 1 : 0;
+        if (entries > 0) notes.push_back("UserAssist history cleared");
+    }
+
+    // BAM (Background Activity Moderator): last-executed binaries per user SID.
+    {
+        const std::wstring path = L"SYSTEM\\CurrentControlSet\\Services\\bam\\State\\UserSettings";
+        int entries = 0;
+        for (const std::wstring& sid : regSubkeys(HKEY_LOCAL_MACHINE, path))
+            entries += clearAllValues(HKEY_LOCAL_MACHINE, path + L"\\" + sid);
+        if (entries > 0) notes.push_back("BAM history: " + std::to_string(entries) + " entries");
+    }
+
+    // Event logs: Application and System only. Security is left alone.
+    for (const wchar_t* log : { L"Application", L"System" }) {
+        HANDLE handle = OpenEventLogW(nullptr, log);
+        if (!handle) continue;
+        if (ClearEventLogW(handle, nullptr))
+            notes.push_back(std::string("event log ") + utf8(log) + " cleared");
+        CloseEventLog(handle);
+    }
     return removed;
 }
 
