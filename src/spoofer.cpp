@@ -21,6 +21,7 @@ const wchar_t* kSqmClient = L"SOFTWARE\\Microsoft\\SQMClient";
 const wchar_t* kWindowsUpdate = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate";
 const wchar_t* kMssmbios = L"SYSTEM\\CurrentControlSet\\Services\\mssmbios\\Data";
 const wchar_t* kNetClass = L"SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e972-e325-11ce-bfc1-08002be10318}";
+const wchar_t* kSystemInformation = L"SYSTEM\\CurrentControlSet\\Control\\SystemInformation";
 
 std::vector<uint8_t> stringBytes(const std::wstring& text)
 {
@@ -124,6 +125,41 @@ void spoofSmbios(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
         return;
     }
     report.applied.push_back("smbios " + message + " (visible after reboot)");
+}
+
+// ComputerHardwareIds is derived from the SMBIOS table. When the SMBIOS spoof
+// runs, regenerate it so the cached list matches the patched table. Only
+// written when the value already exists; it is a REG_MULTI_SZ of GUIDs.
+void spoofChid(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
+{
+    DWORD type = 0;
+    std::vector<uint8_t> current;
+    if (!regRead(HKEY_LOCAL_MACHINE, kSystemInformation, L"ComputerHardwareIds", type, current)) {
+        report.skipped.push_back("registry ComputerHardwareIds: not present");
+        return;
+    }
+
+    uint8_t pick = 0;
+    randomBytes(&pick, 1);
+    const int count = 2 + static_cast<int>(pick % 3); // 2..4 entries
+    std::wstring multi;
+    std::string first;
+    for (int i = 0; i < count; ++i) {
+        const std::string chid = randomChid();
+        if (i == 0) first = chid;
+        multi += widen(chid);
+        multi.push_back(L'\0');
+    }
+    multi.push_back(L'\0'); // double NUL terminator for REG_MULTI_SZ
+    std::vector<uint8_t> bytes(multi.size() * sizeof(wchar_t), 0);
+    std::memcpy(bytes.data(), multi.data(), multi.size() * sizeof(wchar_t));
+
+    if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kSystemInformation, L"ComputerHardwareIds",
+            REG_MULTI_SZ, bytes, opt.dryRun))
+        report.applied.push_back("registry ComputerHardwareIds -> " + std::to_string(count)
+            + " CHIDs (" + first + ", ...)");
+    else
+        report.failed.push_back("registry ComputerHardwareIds: " + winError());
 }
 
 void spoofMac(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
@@ -507,7 +543,10 @@ SpoofReport runSpoof(const SpoofOptions& options, Backup& backup)
 {
     SpoofReport report;
     if (options.registry) spoofRegistryIds(backup, options, report);
-    if (options.smbios) spoofSmbios(backup, options, report);
+    if (options.smbios) {
+        spoofSmbios(backup, options, report);
+        spoofChid(backup, options, report);
+    }
     if (options.mac) spoofMac(backup, options, report);
     if (options.volume) spoofVolume(backup, options, report);
     if (options.hostname) spoofHostname(backup, options, report);
@@ -554,6 +593,32 @@ void printIdentifiers()
             std::printf("  %-20s: present (%zu bytes)\n", "DigitalProductId", key.size());
         else
             std::printf("  %-20s: (not set)\n", "DigitalProductId");
+    }
+
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> chids;
+        if (regRead(HKEY_LOCAL_MACHINE, kSystemInformation, L"ComputerHardwareIds", type, chids) && !chids.empty()) {
+            const size_t chars = chids.size() / sizeof(wchar_t);
+            const wchar_t* text = reinterpret_cast<const wchar_t*>(chids.data());
+            int count = 0;
+            std::wstring first;
+            size_t pos = 0;
+            while (pos < chars && text[pos] != L'\0') {
+                size_t stop = pos;
+                while (stop < chars && text[stop] != L'\0') ++stop;
+                if (count == 0) first.assign(text + pos, stop - pos);
+                ++count;
+                pos = stop + 1;
+            }
+            if (count > 0)
+                std::printf("  %-20s: %d entries (%s%s)\n", "ComputerHardwareIds", count,
+                    utf8(first).c_str(), count > 1 ? ", ..." : "");
+            else
+                std::printf("  %-20s: (empty)\n", "ComputerHardwareIds");
+        } else {
+            std::printf("  %-20s: (not set)\n", "ComputerHardwareIds");
+        }
     }
 
     wchar_t host[MAX_COMPUTERNAME_LENGTH + 1]{};
@@ -666,6 +731,26 @@ int cleanTraces(std::vector<std::string>& notes)
         removed += inDir;
     }
 
+    // Explorer thumbnail / icon cache: only the cache files, not the directory.
+    if (!local.empty() && local.size() > 10) {
+        const std::filesystem::path explorerDir = std::filesystem::path(widen(local)) / L"Microsoft" / L"Windows" / L"Explorer";
+        std::error_code ec;
+        if (std::filesystem::exists(explorerDir, ec)) {
+            int inDir = 0;
+            for (const auto& entry : std::filesystem::directory_iterator(explorerDir,
+                    std::filesystem::directory_options::skip_permission_denied, ec)) {
+                const std::wstring name = entry.path().filename().wstring();
+                const bool cache = (name.rfind(L"thumbcache_", 0) == 0 || name.rfind(L"iconcache_", 0) == 0)
+                    && entry.path().extension() == L".db";
+                if (!cache) continue;
+                std::error_code removeEc;
+                if (std::filesystem::remove(entry.path(), removeEc)) ++inDir;
+            }
+            if (inDir > 0) notes.push_back("thumbnail cache: " + std::to_string(inDir) + " files");
+            removed += inDir;
+        }
+    }
+
     if (runHidden(L"ipconfig /flushdns")) notes.push_back("DNS cache flushed");
     if (runHidden(L"netsh interface ip delete arpcache")) notes.push_back("ARP cache cleared");
 
@@ -716,6 +801,35 @@ int cleanTraces(std::vector<std::string>& notes)
         for (const std::wstring& sid : regSubkeys(HKEY_LOCAL_MACHINE, path))
             entries += clearAllValues(HKEY_LOCAL_MACHINE, path + L"\\" + sid);
         if (entries > 0) notes.push_back("BAM history: " + std::to_string(entries) + " entries");
+    }
+
+    // NetworkList: one key per network profile / signature seen by the machine
+    // (SSID, gateway MAC, first/last connected timestamps). Usage history only.
+    {
+        struct NetTarget { const char* label; const wchar_t* path; };
+        const NetTarget netTargets[] = {
+            { "NetworkList profiles", L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\NetworkList\\Profiles" },
+            { "NetworkList signatures (unmanaged)", L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\NetworkList\\Signatures\\Unmanaged" },
+            { "NetworkList signatures (managed)", L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\NetworkList\\Signatures\\Managed" },
+        };
+        for (const NetTarget& target : netTargets) {
+            HKEY key = nullptr;
+            int entries = 0;
+            if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, target.path, 0, KEY_ALL_ACCESS, &key) == ERROR_SUCCESS) {
+                std::vector<std::wstring> subs;
+                for (DWORD index = 0;; ++index) {
+                    wchar_t name[512]{};
+                    DWORD length = 512;
+                    if (RegEnumKeyExW(key, index, name, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+                    subs.emplace_back(name);
+                }
+                for (const std::wstring& sub : subs)
+                    if (deleteKeyTree(key, sub) > 0) ++entries;
+                RegCloseKey(key);
+            }
+            if (entries > 0)
+                notes.push_back(std::string(target.label) + ": " + std::to_string(entries) + " entries");
+        }
     }
 
     // Event logs: Application and System only. Security is left alone.

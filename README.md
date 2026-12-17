@@ -32,11 +32,13 @@ spectre                        interactive menu
 | SMBIOS UUID | `HKLM\SYSTEM\CurrentControlSet\Services\mssmbios\Data\SMBiosData` | 16-byte version-4 UUID in place, SMBIOS byte order |
 | SMBIOS serials | same blob, types 1 / 2 / 3 | system serial, baseboard serial + asset tag, chassis serial + asset tag; same length, printable, same string index |
 | SMBIOS processor ID | same blob, type 4 offset `0x08..0x0F` | 8 random bytes (never all 0x00 / all 0xFF); the 8-byte CPUID field, visible after reboot |
+| `ComputerHardwareIds` | `HKLM\SYSTEM\CurrentControlSet\Control\SystemInformation` | written with the SMBIOS spoof: 2-4 new random CHID GUIDs (`{XXXXXXXX-XXXX-4XXX-YXXX-XXXXXXXXXXXX}`, uppercase, REG_MULTI_SZ), only when the value already exists; backed up |
 | Volume serial | NTFS boot sector, offset `0x48` | new 32-bit serial, verified by re-reading the sector |
 | MAC address | `NetworkAddress` on every NIC class entry | new locally administered unicast MAC (`02:xx:...`) |
 | Hostname (opt-in, `--hostname`) | `SetComputerNameExW` | `DESKTOP-XXXXXXX` |
-| Traces (`--traces`) | `%TEMP%`, `%LOCALAPPDATA%\Temp`, `C:\Windows\Temp`, `Prefetch`, `%LOCALAPPDATA%\D3DSCache`, `CrashDumps`, WER report archive/queue, `Recent`, DNS, ARP, RDP MRU | best-effort delete + cache flush |
+| Traces (`--traces`) | `%TEMP%`, `%LOCALAPPDATA%\Temp`, `C:\Windows\Temp`, `Prefetch`, `%LOCALAPPDATA%\D3DSCache`, `CrashDumps`, WER report archive/queue, `Recent`, `%LOCALAPPDATA%\Microsoft\Windows\Explorer\thumbcache_*.db` + `iconcache_*.db`, DNS, ARP, RDP MRU | best-effort delete + cache flush |
 | Registry traces | `RunMRU`, `RecentDocs`, `UserAssist`, `MountPoints2`, `bam\State\UserSettings\*` | values / keys removed (backup not needed, they are usage history) |
+| Network history | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkList\Profiles`, `Signatures\Unmanaged`, `Signatures\Managed` | subkeys removed (SSID / gateway MAC / timestamps); the machine reconnects as a new network profile. Not restored by `--restore` |
 | Event logs | Application, System | `ClearEventLog` best effort (Security is skipped; it needs extra rights) |
 
 Options: `--profile full,quick,stealth`, `--only registry,smbios,mac,volume,hostname`, `--dry-run`, `--traces`.

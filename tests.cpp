@@ -269,6 +269,21 @@ int main()
     CHECK(pid.size() == 23);
     CHECK(pid[5] == '-' && pid[11] == '-' && pid[17] == '-');
 
+    const std::string chid = randomChid();
+    CHECK(chid.size() == 38);
+    CHECK(chid.front() == '{' && chid.back() == '}');
+    CHECK(chid[9] == '-' && chid[14] == '-' && chid[19] == '-' && chid[24] == '-');
+    CHECK(chid[15] == '4'); // version 4
+    CHECK(chid[20] == '8' || chid[20] == '9' || chid[20] == 'A' || chid[20] == 'B'); // RFC 4122 variant
+    bool chidShapeOk = true;
+    for (size_t i = 1; i + 1 < chid.size(); ++i) {
+        const char c = chid[i];
+        if (i == 9 || i == 14 || i == 19 || i == 24) continue;
+        if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'))) chidShapeOk = false;
+    }
+    CHECK(chidShapeOk);
+    CHECK(randomChid() != chid);
+
     const std::string serial = randomSerial(12);
     CHECK(serial.size() == 12);
     for (char c : serial) CHECK((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'));
