@@ -1,5 +1,7 @@
 #include "gui.hpp"
 
+#include "selfupdate.hpp"
+
 #include <commctrl.h>
 #include <shellapi.h>
 #include <windowsx.h>
@@ -23,6 +25,7 @@ constexpr int kIdExit = 107;
 constexpr int kIdLog = 108;
 constexpr int kIdSummary = 109;
 constexpr int kIdAdmin = 110;
+constexpr int kIdUpdate = 111;
 
 struct GuiState {
     HWND profile = nullptr;
@@ -116,13 +119,16 @@ void updateSummaryAndControls(HWND hwnd, GuiState& state)
 void runAction(HWND hwnd, GuiState& state, const std::string& kind)
 {
     const ProfileEntry* entry = selectedProfile(state.profile);
-    if (!entry && kind != "restore" && kind != "clean") {
+    if (!entry && kind != "restore" && kind != "clean" && kind != "update-check" && kind != "update-apply") {
         appendLog(state.log, "[!] pick a profile first");
         return;
     }
     if (kind == "spoof" || kind == "dry") {
         SpoofOptions opt = entry->options;
-        opt.dryRun = (kind == "dry");
+        // 1.3: "Preview (dry run)" always previews; "Spoof now" honours the
+        // Dry run checkbox (research P0: previously it was ignored).
+        const bool dryChecked = state.dryRun && SendMessageW(state.dryRun, BM_GETCHECK, 0, 0) == BST_CHECKED;
+        opt.dryRun = (kind == "dry") || dryChecked;
         Backup backup;
         backup.loadOrCreate();
         const SpoofReport report = runSpoof(opt, backup);
@@ -147,6 +153,24 @@ void runAction(HWND hwnd, GuiState& state, const std::string& kind)
             for (const std::string& line : report.failed) appendLog(state.log, "  ! " + line);
             if (report.ok()) appendLog(state.log, "[i] original values are back. Reboot to finish.");
         }
+    } else if (kind == "update-check") {
+        appendLog(state.log, "[update] checking GitHub releases...");
+        const UpdateInfo info = checkForUpdate();
+        if (!info.checked) {
+            appendLog(state.log, "[update] check failed: " + info.error);
+        } else if (!info.available) {
+            appendLog(state.log, "[update] up to date (" + info.current + ", latest " + info.latest + ")");
+        } else {
+            appendLog(state.log, "[update] " + info.latest + " available (current " + info.current + ")");
+            if (!info.notes.empty()) appendLog(state.log, "[update] notes: " + info.notes);
+            appendLog(state.log, "[update] press Download and update to install it");
+        }
+    } else if (kind == "update-apply") {
+        appendLog(state.log, "[update] downloading...");
+        const UpdateInfo info = checkForUpdate();
+        std::string message;
+        if (!applyUpdate(info, message)) appendLog(state.log, "[update] " + message);
+        else appendLog(state.log, "[update] " + message + " - restart spectre to use it");
     }
     updateSummaryAndControls(hwnd, state);
 }
@@ -175,6 +199,8 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         make(L"BUTTON", L"Clean traces", BS_PUSHBUTTON, 280, 160, 116, 30, kIdClean);
         make(L"BUTTON", L"Restore backup", BS_PUSHBUTTON, 404, 160, 124, 30, kIdRestore);
         make(L"BUTTON", L"Refresh profiles", BS_PUSHBUTTON, 16, 198, 136, 28, kIdRefresh);
+        make(L"BUTTON", L"Check for updates", BS_PUSHBUTTON, 160, 198, 150, 28, kIdUpdate);
+        make(L"BUTTON", L"Download and update", BS_PUSHBUTTON, 318, 198, 142, 28, kIdUpdate + 1);
         make(L"BUTTON", L"Close", BS_PUSHBUTTON, 468, 198, 60, 28, kIdExit);
         state->log = make(L"EDIT", L"", ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL, 16, 236, 512, 268, kIdLog);
         fillProfiles(*state);
@@ -198,6 +224,8 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (id == kIdClean) { runAction(hwnd, *state, "clean"); return 0; }
         if (id == kIdRestore) { runAction(hwnd, *state, "restore"); return 0; }
         if (id == kIdRefresh) { fillProfiles(*state); updateSummaryAndControls(hwnd, *state); return 0; }
+        if (id == kIdUpdate) { runAction(hwnd, *state, "update-check"); return 0; }
+        if (id == kIdUpdate + 1) { runAction(hwnd, *state, "update-apply"); return 0; }
         if (id == kIdExit) { DestroyWindow(hwnd); return 0; }
         break;
     }

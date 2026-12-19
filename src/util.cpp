@@ -146,6 +146,12 @@ std::string randomGuid()
     return out;
 }
 
+std::string randomGuidPlain()
+{
+    const std::string braced = randomGuid();
+    return braced.substr(1, braced.size() - 2);
+}
+
 std::string randomMac(bool colon)
 {
     uint8_t b[6]{};

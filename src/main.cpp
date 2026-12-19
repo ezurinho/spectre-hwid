@@ -1,6 +1,7 @@
 #include "spoofer.hpp"
 #include "config.hpp"
 #include "gui.hpp"
+#include "selfupdate.hpp"
 #include "util.hpp"
 
 #include <cstdio>
@@ -27,6 +28,8 @@ void usage()
         "      --traces                   also clean local traces after spoofing\n"
         "      --dry-run                  report what would change, write nothing\n"
         "  spectre --gui                  open the Windows dialog (profiles, preview, spoof, clean, restore)\n"
+        "  spectre --check-update         ask GitHub for the latest release and compare versions (read-only)\n"
+        "  spectre --update               download the latest spectre.exe, verify SHA256 and replace this exe\n"
         "  spectre --profiles             list built-in and saved custom profiles\n"
         "  spectre --profile-save NAME [--profile full|quick|stealth] [--only <list>] [--traces] [--hostname]\n"
         "                                 save the switches as a custom profile\n"
@@ -46,7 +49,7 @@ void usage()
 
 std::string banner()
 {
-    return "spectre 1.0  -  HWID spoofer\n";
+    return std::string("spectre ") + versionString() + "  -  HWID spoofer\n";
 }
 
 void printReport(const std::string& title, const SpoofReport& report)
@@ -320,6 +323,8 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--clean") == 0) mode = "clean";
         else if (std::strcmp(arg, "--profiles") == 0) mode = "profiles";
         else if (std::strcmp(arg, "--gui") == 0) mode = "gui";
+        else if (std::strcmp(arg, "--check-update") == 0) mode = "check-update";
+        else if (std::strcmp(arg, "--update") == 0) mode = "update";
         else if (std::strcmp(arg, "--profile-save") == 0) {
             if (i + 1 >= argc) { std::printf("[!] --profile-save needs a name\n"); return 1; }
             profileSave = argv[++i];
@@ -385,6 +390,31 @@ int main(int argc, char** argv)
     if (!profileDelete.empty()) return doProfileDelete(profileDelete);
 
     if (mode == "gui") return runGui();
+
+    if (mode == "check-update" || mode == "update") {
+        const UpdateInfo info = checkForUpdate();
+        if (!info.checked) {
+            std::printf("[update] check failed: %s\n", info.error.c_str());
+            return 1;
+        }
+        std::printf("[update] current %s, latest release %s\n", info.current.c_str(),
+            info.latest.empty() ? "?" : info.latest.c_str());
+        if (!info.available) {
+            std::printf("[update] already up to date\n");
+            return 0;
+        }
+        std::printf("[update] %s is available: %s\n", info.latest.c_str(),
+            info.exeUrl.empty() ? "(no spectre.exe asset)" : info.exeUrl.c_str());
+        if (!info.notes.empty()) std::printf("[update] notes: %s\n", info.notes.c_str());
+        if (mode == "check-update") return 0;
+        std::string message;
+        if (!applyUpdate(info, message)) {
+            std::printf("[update] %s\n", message.c_str());
+            return 1;
+        }
+        std::printf("[update] %s\n", message.c_str());
+        return 0;
+    }
 
     if (mode.empty()) {
         if (!requireAdmin(argc, argv)) return isAdmin() ? 1 : 0;

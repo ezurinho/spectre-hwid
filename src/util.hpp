@@ -27,6 +27,7 @@ std::string randomHex(size_t count);
 std::string randomAlnum(size_t length);
 std::string randomSerial(size_t length);
 std::string randomGuid();                       // {xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx}
+std::string randomGuidPlain();                  // xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx (MachineGuid, SusClientId)
 std::string randomMac(bool colon);              // locally administered, unicast
 std::string randomProductId();
 std::string randomChid();                       // {XXXXXXXX-XXXX-4XXX-YXXX-XXXXXXXXXXXX} uppercase

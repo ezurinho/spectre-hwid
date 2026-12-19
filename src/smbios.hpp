@@ -11,6 +11,7 @@ struct SmbiosPatchResult {
     int uuidPatched = 0;
     int serialsPatched = 0;
     int processorIdsPatched = 0;
+    int checksumPatched = 0;     // 1.3: set when the header Length had to be fixed
 };
 
 // Patches a raw SMBIOS table (the SMBiosData registry blob: the 8 byte

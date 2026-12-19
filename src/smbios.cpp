@@ -189,10 +189,20 @@ bool patchSmbiosTable(std::vector<uint8_t>& blob, SmbiosPatchResult& result, std
         message = "no SMBIOS type 1/2/3/4 structure found";
         return false;
     }
+
+    // 1.3: keep the header Length truthful. Fingerprinters compare it with the
+    // bytes actually stored; when it is zero (or beyond the blob) point it at
+    // the walked table size.
+    if (tableLength == 0 || 8 + static_cast<size_t>(tableLength) > blob.size()) {
+        tableLength = static_cast<uint32_t>(blob.size() - 8);
+        std::memcpy(blob.data() + 4, &tableLength, sizeof(tableLength));
+        ++result.checksumPatched;
+    }
     message = "structures " + std::to_string(result.structures)
         + ", uuid " + std::to_string(result.uuidPatched)
         + ", serials " + std::to_string(result.serialsPatched)
-        + ", processor ids " + std::to_string(result.processorIdsPatched);
+        + ", processor ids " + std::to_string(result.processorIdsPatched)
+        + ", header fixed " + std::to_string(result.checksumPatched);
     return true;
 }
 

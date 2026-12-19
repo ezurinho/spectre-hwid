@@ -5,6 +5,8 @@ Every value it changes is backed up first, and `--restore` puts the machine back
 
 ```
 spectre --gui                  open the Windows dialog (profile picker, dry run, clean, restore)
+spectre --check-update         ask GitHub for the latest release and compare versions
+spectre --update               download the latest spectre.exe, verify SHA256, replace this exe
 spectre --list                 show the identifiers a fingerprinter reads
 spectre --profiles             list built-in profiles and saved custom profiles
 spectre --profile-save mine --only registry,mac --traces   save a custom profile
@@ -21,6 +23,40 @@ spectre                        interactive menu
 
 `--profile` sets the option set; `--only` takes precedence when both are given. `--hostname`,
 `--traces` and `--dry-run` can still be added on top of a profile.
+
+## Safer defaults (1.3)
+
+Following the reference research in `docs/RESEARCH-NOTES.md`:
+
+- **Dry run is side-effect free.** `--dry-run` (and the dialog's **Dry run** checkbox, which now applies to
+  **Spoof now** as well as **Preview**) no longer cleans pre-fetch/temp/DNS/ARP traces; it only reports
+  `traces: would clean ... (dry run)`.
+- **Registry value contracts.** `MachineGuid` and `SusClientId` are written as plain, unbraced GUIDs;
+  `HwProfileGuid` and SQM `MachineId` keep braces; `SusClientIdValidation` is left alone when it is binary.
+  `DigitalProductId` is no longer replaced by default (rewriting the activation blob can break activation; it is
+  reported as `left untouched`).
+- **CHID consistency.** `ComputerHardwareIds` is regenerated only after the SMBIOS patch itself succeeds; a failed
+  SMBIOS write leaves the cached CHID list alone.
+- **Type 4 processor ID.** The 8-byte processor ID in SMBIOS type 4 is still randomized in place (never all
+  `0x00` / all `0xFF`); `tests.cpp` pins the layout and the non-sentinel invariant. Deeper CPUID realism is on the
+  roadmap in `docs/RESEARCH-NOTES.md`.
+
+## Auto update (1.3)
+
+`spectre --check-update` queries `https://api.github.com/repos/ezurinho/spectre-hwid/releases/latest`
+over HTTPS (WinHTTP, 6-8 s timeouts), compares the tag with the version built into the exe and prints
+`current / latest` plus the short release notes. `spectre --update` does the same, then downloads the
+`spectre.exe` asset and `SHA256SUMS.txt`, verifies the SHA-256 of the download with BCrypt, writes it
+next to the running exe and swaps it in (`spectre.exe` is renamed to `spectre.exe.old` first, so a
+failed swap rolls back and the old file stays available). The dialog has the same two buttons
+(**Check for updates**, **Download and update**); the log box reports the result and reminds you to restart
+spectre. Offline or rate-limited, the check fails cleanly and changes nothing. Tests: 368 checks.
+
+## SMBIOS header hygiene (1.3)
+
+After patching the SMBIOS table, spectre keeps the `RawSMBIOSData` header truthful: when the header
+`Length` is zero or larger than the stored blob it is rewritten to the real table size (the report
+line says `header fixed N`). Field lengths, string indexes and structure offsets are untouched.
 
 ## Windows dialog (1.2)
 
@@ -99,9 +135,9 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.2** (native Windows dialog + custom profiles). The build reports it through `--profiles` and saved profile files under `%ProgramData%\Spectre\profiles.txt`.
+- Version: **1.3** (auto update + SMBIOS header hygiene + Windows dialog + custom profiles). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 1/2/3 and the type 4 processor
   ID), UUID shape, serial/MAC/product-id generators and hex encoding. They do not touch the
   registry or disk.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
-- Test count: `build\spectre-tests.exe` prints `334 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `368 checks, 0 failures`.

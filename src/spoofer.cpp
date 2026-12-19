@@ -64,37 +64,46 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
         return Entry{ path, name, REG_SZ, stringBytes(widen(value)), value, onlyIfExists };
     };
 
-    // DigitalProductId is a 15 byte binary blob (the raw product key). It is
-    // only replaced when it already exists, and the bytes are never printed.
-    std::vector<uint8_t> digitalKey(15, 0);
-    randomBytes(digitalKey.data(), digitalKey.size());
-
+    // 1.3: value contracts match what Windows actually writes on a healthy
+    // install. MachineGuid and SusClientId are plain (unbraced) GUIDs;
+    // HwProfileGuid and SQM MachineId keep braces. DigitalProductId is left
+    // alone by default because rewriting it can break activation; it is only
+    // (still) backed up when present.
     const std::vector<Entry> entries = {
-        textEntry(kCryptography, L"MachineGuid", randomGuid(), false),
+        textEntry(kCryptography, L"MachineGuid", randomGuidPlain(), false),
         textEntry(kHwProfiles, L"HwProfileGuid", randomGuid(), false),
         textEntry(kCurrentVersion, L"ProductId", randomProductId(), false),
         textEntry(kSqmClient, L"MachineId", randomGuid(), false),
-        textEntry(kWindowsUpdate, L"SusClientId", randomGuid(), true),
-        textEntry(kWindowsUpdate, L"SusClientIdValidation", randomGuid(), true),
+        textEntry(kWindowsUpdate, L"SusClientId", randomGuidPlain(), true),
+        textEntry(kWindowsUpdate, L"SusClientIdValidation", randomGuidPlain(), true),
         textEntry(L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Setup", L"Pid", randomProductId(), true),
         textEntry(L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows NT\\CurrentVersion", L"ProductId", randomProductId(), true),
-        Entry{ kCurrentVersion, L"DigitalProductId", REG_BINARY, digitalKey,
-            "randomized (" + std::to_string(digitalKey.size()) + " bytes)", true },
     };
 
     for (const Entry& e : entries) {
-        if (e.onlyIfExists) {
-            DWORD type = 0;
-            std::vector<uint8_t> probe;
-            if (!regRead(HKEY_LOCAL_MACHINE, e.path, e.name, type, probe)) {
-                report.skipped.push_back(utf8(e.name) + ": not present");
-                continue;
-            }
+        DWORD existingType = 0;
+        std::vector<uint8_t> probe;
+        const bool exists = regRead(HKEY_LOCAL_MACHINE, e.path, e.name, existingType, probe);
+        if (e.onlyIfExists && !exists) {
+            report.skipped.push_back(utf8(e.name) + ": not present");
+            continue;
+        }
+        // SusClientIdValidation is binary on real installs; leave its bytes
+        // alone rather than typing a GUID over activation material.
+        if (std::wstring(e.name) == L"SusClientIdValidation" && exists && existingType == REG_BINARY) {
+            report.skipped.push_back("SusClientIdValidation: binary value kept");
+            continue;
         }
         if (writeRegValue(backup, HKEY_LOCAL_MACHINE, e.path, e.name, e.type, e.data, opt.dryRun))
             report.applied.push_back(std::string("registry ") + utf8(e.name) + " -> " + e.display);
         else
             report.failed.push_back(std::string("registry ") + utf8(e.name) + ": " + winError());
+    }
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> key;
+        if (regRead(HKEY_LOCAL_MACHINE, kCurrentVersion, L"DigitalProductId", type, key))
+            report.skipped.push_back("DigitalProductId: left untouched (activation)");
     }
 }
 
@@ -544,8 +553,12 @@ SpoofReport runSpoof(const SpoofOptions& options, Backup& backup)
     SpoofReport report;
     if (options.registry) spoofRegistryIds(backup, options, report);
     if (options.smbios) {
+        const size_t failedBefore = report.failed.size();
         spoofSmbios(backup, options, report);
-        spoofChid(backup, options, report);
+        // 1.3: regenerate CHIDs only when the SMBIOS patch itself succeeded, so
+        // the cached list never points at a table that was left alone.
+        if (report.failed.size() == failedBefore) spoofChid(backup, options, report);
+        else report.skipped.push_back("ComputerHardwareIds: skipped because the SMBIOS patch failed");
     }
     if (options.mac) spoofMac(backup, options, report);
     if (options.volume) spoofVolume(backup, options, report);
@@ -554,7 +567,11 @@ SpoofReport runSpoof(const SpoofOptions& options, Backup& backup)
     if (!options.dryRun) {
         if (!backup.save()) report.failed.push_back("could not write backup to " + backup.path());
     }
-    if (options.traces) {
+    // 1.3: a dry run must be side-effect free: trace cleaning is skipped and
+    // only reported (research P0).
+    if (options.traces && options.dryRun) {
+        report.applied.push_back("traces: would clean temp, prefetch, DNS/ARP, RDP MRU and shell history (dry run)");
+    } else if (options.traces) {
         std::vector<std::string> notes;
         const int removed = cleanTraces(notes);
         report.applied.push_back("traces: removed " + std::to_string(removed) + " files");

@@ -2,6 +2,7 @@
 #include "smbios.hpp"
 #include "config.hpp"
 #include "gui.hpp"
+#include "selfupdate.hpp"
 #include "util.hpp"
 
 #include <cstdio>
@@ -256,6 +257,15 @@ int main()
     CHECK(guid[15] == '4');
     CHECK(guid[20] == '8' || guid[20] == '9' || guid[20] == 'a' || guid[20] == 'b');
     CHECK(randomGuid() != guid);
+    {
+        // 1.3: MachineGuid / SusClientId are plain (unbraced) GUIDs on healthy installs.
+        const std::string plain = randomGuidPlain();
+        CHECK(plain.size() == 36);
+        CHECK(plain.front() != '{' && plain.back() != '}');
+        CHECK(plain[14] == '4');
+        CHECK(plain[19] == '8' || plain[19] == '9' || plain[19] == 'a' || plain[19] == 'b');
+        CHECK(randomGuidPlain() != plain);
+    }
 
     auto hexValue = [](char c) { return c <= '9' ? c - '0' : c - 'A' + 10; };
     for (int i = 0; i < 64; ++i) {
@@ -340,6 +350,54 @@ int main()
         const std::string present = guiBackupState(true, "C:\\x\\backup.json");
         const std::string missing = guiBackupState(false, "C:\\x\\backup.json");
         CHECK(present.find("backup present") == 0 && missing.find("no backup yet") == 0);
+    }
+
+    // 1.3: auto update helpers (release JSON, version compare, checksum line).
+    {
+        CHECK(std::string(versionString()) == "1.3");
+        CHECK(normalizeVersion("v1.2") == "1.2");
+        CHECK(normalizeVersion("V2.0.1") == "2.0.1");
+        CHECK(normalizeVersion("1.3") == "1.3");
+        CHECK(normalizeVersion("release-1.2.0") == "1.2.0");
+        CHECK(normalizeVersion("nightly").empty());
+        CHECK(normalizeVersion("").empty());
+        CHECK(isNewerVersion("1.4", "1.3"));
+        CHECK(isNewerVersion("v1.10", "1.9"));
+        CHECK(isNewerVersion("2", "1.3.9"));
+        CHECK(!isNewerVersion("1.3", "1.3"));
+        CHECK(!isNewerVersion("1.2", "1.3"));
+        CHECK(!isNewerVersion("1.3.0", "1.3"));
+        CHECK(!isNewerVersion("", "1.3"));
+        CHECK(!isNewerVersion("1.4", ""));
+
+        UpdateInfo info;
+        info.current = versionString();
+        const std::string feed =
+            "{\"tag_name\":\"v1.4\",\"name\":\"spectre 1.4\",\"body\":\"Auto update fixed.\\nSmaller table.\","
+            "\"assets\":[{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://example.test/SHA256SUMS.txt\"},"
+            "{\"name\":\"README.md\",\"browser_download_url\":\"https://example.test/README.md\"},"
+            "{\"name\":\"spectre.exe\",\"browser_download_url\":\"https://example.test/spectre.exe\"}]}";
+        CHECK(parseLatestRelease(feed, info));
+        CHECK(info.tag == "v1.4" && info.latest == "1.4" && !info.exeUrl.empty());
+        CHECK(isNewerVersion(info.latest, info.current));
+        CHECK(info.exeUrl == "https://example.test/spectre.exe");
+        CHECK(info.sumsUrl == "https://example.test/SHA256SUMS.txt");
+        CHECK(info.notes.find("Auto update fixed.") != std::string::npos);
+        CHECK(!parseLatestRelease("{\"message\":\"Not Found\"}", info));
+        CHECK(!parseLatestRelease("", info));
+
+        UpdateInfo noAsset;
+        CHECK(parseLatestRelease("{\"tag_name\":\"v1.5\",\"assets\":[]}", noAsset));
+        CHECK(noAsset.latest == "1.5" && noAsset.exeUrl.empty() && !isNewerVersion(noAsset.latest, noAsset.current));
+
+        const std::string sums =
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  README.md\n"
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *spectre.exe\n"
+            "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  SHA256SUMS.txt\n";
+        CHECK(checksumFor(sums, "spectre.exe") == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        CHECK(checksumFor(sums, "README.md") == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        CHECK(checksumFor(sums, "missing.exe").empty());
+        CHECK(checksumFor("short  spectre.exe", "spectre.exe").empty());
     }
 
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);
