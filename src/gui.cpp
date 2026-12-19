@@ -176,6 +176,8 @@ struct GuiState {
     bool glassTheme = true; // 1.21
     HWND btnTheme = nullptr; // 1.21
     HWND logEdit = nullptr; // 1.21: painted transparent in glass mode
+    std::vector<RECT> pillRects; // 1.22: preset pill hit rects (client coords)
+    int hoverPill = -1; // 1.22
     // 1.17: update state. The "Update to X.Y" button is only visible when a newer
     // release exists; the check runs off the UI thread so the window never freezes.
     UpdateInfo pendingUpdate;
@@ -608,7 +610,7 @@ void paintGlassBackdrop(HWND hwnd, HDC dc)
     }
 }
 
-void drawChips(HWND hwnd, const GuiState& state, HDC dc)
+void drawChips(HWND hwnd, GuiState& state, HDC dc)
 {
     RECT client{};
     GetClientRect(hwnd, &client);
@@ -635,6 +637,36 @@ void drawChips(HWND hwnd, const GuiState& state, HDC dc)
         RECT tr{ dotLeft + dot + S(state.dpi, 6), pill.top, pill.right - S(state.dpi, 10), pill.bottom };
         drawLabel(dc, state.bodyFont, text.c_str(), tr, gColor[tone], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         x += cl.widths[i] + cl.gap;
+    }
+
+    // 1.22: preset pills under the profile row (one click selects a built-in profile).
+    std::vector<GuiPill> pills;
+    {
+        const ProfileEntry* current = selectedProfile(state.profile);
+        pills = guiPresetPills(state.entries, current ? current->name : std::string());
+    }
+    const int pillH = S(state.dpi, 24);
+    const int pillY = S(state.dpi, 82);
+    const int pillGap = S(state.dpi, 6);
+    int px = left;
+    state.pillRects.assign(pills.size(), RECT{ 0, 0, 0, 0 });
+    for (size_t i = 0; i < pills.size(); ++i) {
+        SIZE sz{};
+        const std::wstring wtext = toWide(pills[i].label);
+        HGDIOBJ oldFont = state.bodyFont ? SelectObject(dc, state.bodyFont) : nullptr;
+        GetTextExtentPoint32W(dc, wtext.c_str(), static_cast<int>(wtext.size()), &sz);
+        if (oldFont) SelectObject(dc, oldFont);
+        const int pw = sz.cx + S(state.dpi, 22);
+        if (px + pw > left + contentWidth) break;
+        RECT pill{ px, pillY, px + pw, pillY + pillH };
+        const bool active = pills[i].active;
+        const bool hover = static_cast<int>(i) == state.hoverPill;
+        drawRoundRect(dc, pill, S(state.dpi, 12), active ? BrAccent : (hover ? BrSurfaceHover : BrSurface),
+            true, active ? BrAccent : BrHairline, 1);
+        drawLabel(dc, state.bodyFont, wtext.c_str(), pill,
+            active ? gColor[BrWindow] : gColor[BrText], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        if (i < state.pillRects.size()) state.pillRects[i] = pill;
+        px += pw + pillGap;
     }
 }
 
@@ -1096,6 +1128,29 @@ void runAction(HWND hwnd, GuiState& state, const std::string& kind)
     updateSummaryAndControls(hwnd, state);
 }
 
+// 1.22: select a profile by name in the combo (used by the preset pills).
+bool selectProfileByName(HWND hwnd, GuiState& state, const std::string& name)
+{
+    if (!state.profile) return false;
+    const int count = static_cast<int>(SendMessageW(state.profile, CB_GETCOUNT, 0, 0));
+    for (int i = 0; i < count; ++i) {
+        wchar_t buffer[128]{};
+        const LRESULT length = SendMessageW(state.profile, CB_GETLBTEXTLEN, static_cast<WPARAM>(i), 0);
+        if (length < 0 || length >= static_cast<LRESULT>(sizeof(buffer) / sizeof(buffer[0]))) continue;
+        SendMessageW(state.profile, CB_GETLBTEXT, static_cast<WPARAM>(i), reinterpret_cast<LPARAM>(buffer));
+        std::wstring label(buffer);
+        const size_t cut = label.find(L" (custom)");
+        if (cut != std::wstring::npos) label.resize(cut);
+        if (utf8(label) == name) {
+            SendMessageW(state.profile, CB_SETCURSEL, static_cast<WPARAM>(i), 0);
+            if (HWND combo = state.profile) InvalidateRect(combo, nullptr, TRUE);
+            updateSummaryAndControls(hwnd, state);
+            return true;
+        }
+    }
+    return false;
+}
+
 LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
@@ -1260,6 +1315,24 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         layout(hwnd, *state, client.right - client.left, client.bottom - client.top, state->dpi);
         return 0;
     }
+    case WM_LBUTTONDOWN: {
+        // 1.22: click a preset pill to select that built-in profile.
+        GuiState* state = stateOf(hwnd);
+        if (state) {
+            const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+            for (size_t i = 0; i < state->pillRects.size(); ++i) {
+                const RECT& r = state->pillRects[i];
+                if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) {
+                    const std::vector<GuiPill> pills = guiPresetPills(state->entries,
+                        selectedProfile(state->profile) ? selectedProfile(state->profile)->name : std::string());
+                    if (i < pills.size()) selectProfileByName(hwnd, *state, pills[i].profile);
+                    InvalidateRect(hwnd, nullptr, TRUE);
+                    return 0;
+                }
+            }
+        }
+        break;
+    }
     case WM_TIMER: {
         if (wp == kHoverTimer) {
             GuiState* state = stateOf(hwnd);
@@ -1279,6 +1352,23 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 state->hover = over;
                 if (old && IsChild(hwnd, old)) InvalidateRect(old, nullptr, FALSE);
                 if (over && IsChild(hwnd, over)) InvalidateRect(over, nullptr, FALSE);
+            }
+            // 1.22: hover highlight for the preset pills.
+            if (over == hwnd && GetCursorPos(&pt)) {
+                POINT cp = pt;
+                ScreenToClient(hwnd, &cp);
+                int hovered = -1;
+                for (size_t i = 0; i < state->pillRects.size(); ++i) {
+                    const RECT& r = state->pillRects[i];
+                    if (cp.x >= r.left && cp.x < r.right && cp.y >= r.top && cp.y < r.bottom) { hovered = static_cast<int>(i); break; }
+                }
+                if (hovered != state->hoverPill) {
+                    state->hoverPill = hovered;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            } else if (state->hoverPill != -1) {
+                state->hoverPill = -1;
+                InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
         }
@@ -1618,12 +1708,12 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
     place(state.btnRgb, left + contentWidth - modeW - gap - rgbW - gap - themeW, S(scale, 50), rgbW, S(scale, 28));
     place(state.btnTheme, left + contentWidth - modeW - gap - themeW, S(scale, 50), themeW, S(scale, 28));
 
-    int logY = S(scale, 328);
+    int logY = S(scale, 344);
     if (adv) {
-        place(state.dryRun, left, S(scale, 88), contentWidth, S(scale, 28));
-        place(state.summary, left, S(scale, 128), contentWidth, S(scale, 72));
+        place(state.dryRun, left, S(scale, 104), contentWidth, S(scale, 28));
+        place(state.summary, left, S(scale, 140), contentWidth, S(scale, 72));
 
-        const int row1Y = S(scale, 208);
+        const int row1Y = S(scale, 220);
         const int rowH = S(scale, 32);
         const int w4 = (contentWidth - gap * 3) / 4;
         place(state.btnSpoof, left, row1Y, w4, rowH);
@@ -1631,7 +1721,7 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         place(state.btnClean, left + (w4 + gap) * 2, row1Y, w4, rowH);
         place(state.btnRestore, left + (w4 + gap) * 3, row1Y, contentWidth - (w4 + gap) * 3, rowH);
 
-        const int row2Y = S(scale, 248);
+        const int row2Y = S(scale, 260);
         if (state.updateAvailable) {
             const int w3 = (contentWidth - gap * 2) / 3;
             place(state.btnRefresh, left, row2Y, w3, rowH);
@@ -1645,7 +1735,7 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
             place(state.btnUpdateApply, 0, 0, 0, 0);
         }
 
-        const int row3Y = S(scale, 288);
+        const int row3Y = S(scale, 300);
         const int row3H = S(scale, 28);
         const int w4s = (contentWidth - gap * 3) / 4;
         place(state.btnCopyLog, left, row3Y, w4s, row3H);
@@ -1660,9 +1750,9 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         place(state.btnCopyLog, 0, 0, 0, 0);
         place(state.btnSaveLog, 0, 0, 0, 0);
         place(state.btnElevate, 0, 0, 0, 0);
-        place(state.summary, left, S(scale, 92), contentWidth, S(scale, 72));
+        place(state.summary, left, S(scale, 108), contentWidth, S(scale, 72));
 
-        const int row1Y = S(scale, 174);
+        const int row1Y = S(scale, 190);
         const int rowH = S(scale, 36);
         const int w4 = (contentWidth - gap * 3) / 4;
         place(state.btnSpoof, left, row1Y, w4, rowH);
@@ -1870,6 +1960,21 @@ void guiBackdropAt(double x, double y, double phase, int& r, int& g, int& b)
     b = static_cast<int>(baseB + light1B * l1 + light2B * l2);
     if (r > 255) r = 255; if (g > 255) g = 255; if (b > 255) b = 255;
     if (r < 0) r = 0; if (g < 0) g = 0; if (b < 0) b = 0;
+}
+
+std::vector<GuiPill> guiPresetPills(const std::vector<ProfileEntry>& profiles, const std::string& selected)
+{
+    std::vector<GuiPill> pills;
+    for (const ProfileEntry& entry : profiles) {
+        if (entry.custom) continue; // built-in presets only
+        GuiPill pill;
+        pill.label = entry.name;
+        if (!pill.label.empty()) pill.label[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(pill.label[0])));
+        pill.profile = entry.name;
+        pill.active = !selected.empty() && selected == entry.name;
+        pills.push_back(pill);
+    }
+    return pills;
 }
 
 int runGui()

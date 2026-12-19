@@ -31,6 +31,19 @@ spectre                        open the Windows GUI (default)
 `--profile` sets the option set; `--only` takes precedence when both are given. `--hostname`,
 `--traces`, `--dry-run` and `--new-identity` can still be added on top of a profile.
 
+## One-click preset pills (1.22)
+
+- The GUI now shows a row of **preset pills** under the profile combo (Full, Quick,
+  Stealth, Security, Guard — built-ins only): one click selects that profile, the
+  active pill is accent-filled, hovered pills highlight, and the combo/summary/buttons
+  follow. Pills are painted by the main window (hit-tested on `WM_LBUTTONDOWN`) so they
+  match the glass kit, and the layout moved 16 px down to make room without overlap.
+- Pure helper `guiPresetPills` covered by tests (built-ins only, capitalized labels,
+  active flag, empty list).
+- Verified with a real GUI capture in Glass mode: pills aligned under the profile row,
+  summary and action rows no longer overlap.
+- Tests: 1492 checks, 0 failures.
+
 ## Glass theme with animated backdrop (1.21)
 
 - New **Theme: Glass / Classic** button next to RGB and the mode toggle (both views,

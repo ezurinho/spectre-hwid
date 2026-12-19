@@ -65,4 +65,12 @@ bool guiParseTheme(const std::string& text);
 // for a phase in [0,1) (animated). Pure, tested.
 void guiBackdropAt(double x, double y, double phase, int& r, int& g, int& b);
 
+// 1.22: one-click preset pills under the profile combo (built-in profiles only).
+struct GuiPill {
+    std::string label;
+    std::string profile;
+    bool active = false;
+};
+std::vector<GuiPill> guiPresetPills(const std::vector<ProfileEntry>& profiles, const std::string& selected);
+
 } // namespace spectre

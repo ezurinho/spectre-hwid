@@ -882,6 +882,20 @@ int main()
     CHECK(guiParseMode("") == false);
     CHECK(guiModeLabel(false) == "Mode: Simple");
     CHECK(guiModeLabel(true) == "Mode: Advanced");
+    {
+        // 1.22: preset pills (built-ins only, capitalized, active flag)
+        std::vector<ProfileEntry> list;
+        ProfileEntry full; full.name = "full"; full.custom = false; list.push_back(full);
+        ProfileEntry quick; quick.name = "quick"; quick.custom = false; list.push_back(quick);
+        ProfileEntry mine; mine.name = "mine"; mine.custom = true; list.push_back(mine);
+        const std::vector<GuiPill> pills = guiPresetPills(list, "quick");
+        CHECK(pills.size() == 2);
+        CHECK(pills[0].label == "Full" && pills[0].profile == "full" && !pills[0].active);
+        CHECK(pills[1].label == "Quick" && pills[1].profile == "quick" && pills[1].active);
+        const std::vector<GuiPill> none = guiPresetPills(list, "");
+        CHECK(none.size() == 2 && !none[0].active && !none[1].active);
+        CHECK(guiPresetPills({}, "full").empty());
+    }
     CHECK(guiThemeLabel(true) == "Theme: Glass");
     CHECK(guiThemeLabel(false) == "Theme: Classic");
     CHECK(guiParseTheme("glass"));
@@ -1003,7 +1017,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.21");
+    CHECK(std::string(versionString()) == "1.22");
         CHECK(normalizeVersion("v1.2") == "1.2");
         CHECK(normalizeVersion("V2.0.1") == "2.0.1");
         CHECK(normalizeVersion("1.3") == "1.3");
