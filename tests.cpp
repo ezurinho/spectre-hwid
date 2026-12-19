@@ -7,6 +7,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <cctype>
 #include <vector>
 
 using namespace spectre;
@@ -277,6 +278,32 @@ int main()
         CHECK(randomMac(true).size() == 17);
     }
 
+    // 1.6: randomSerialLike keeps character classes and punctuation.
+    {
+        const std::string dell = "5CG1234AB";
+        for (int i = 0; i < 40; ++i) {
+            const std::string s = randomSerialLike(dell);
+            CHECK(s.size() == dell.size());
+            CHECK(s != dell);
+            for (size_t k = 0; k < dell.size(); ++k) {
+                if (dell[k] >= '0' && dell[k] <= '9') CHECK(s[k] >= '0' && s[k] <= '9');
+                else CHECK(s[k] >= 'A' && s[k] <= 'Z');
+            }
+        }
+        const std::string mixed = "AB-12-cd";
+        const std::string m = randomSerialLike(mixed);
+        CHECK(m.size() == mixed.size());
+        CHECK(m[2] == '-' && m[5] == '-');
+        CHECK(std::isdigit(static_cast<unsigned char>(m[3])) && std::isdigit(static_cast<unsigned char>(m[4])));
+        CHECK(m[0] >= 'A' && m[0] <= 'Z' && m[6] >= 'a' && m[6] <= 'z');
+        CHECK(randomSerialLike("").empty());
+        const std::string hex = "A1B2C3";
+        const std::string h = randomSerialLike(hex);
+        CHECK(h.size() == hex.size());
+        for (char c : h) CHECK((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'));
+        CHECK(randomSerialLike("----").size() == 4);
+    }
+
     const std::string pid = randomProductId();
     CHECK(pid.size() == 23);
     CHECK(pid[5] == '-' && pid[11] == '-' && pid[17] == '-');
@@ -354,7 +381,7 @@ int main()
 
     // 1.3: auto update helpers (release JSON, version compare, checksum line).
     {
-        CHECK(std::string(versionString()) == "1.5");
+        CHECK(std::string(versionString()) == "1.6");
         CHECK(normalizeVersion("v1.2") == "1.2");
         CHECK(normalizeVersion("V2.0.1") == "2.0.1");
         CHECK(normalizeVersion("1.3") == "1.3");

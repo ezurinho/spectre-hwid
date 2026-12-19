@@ -133,6 +133,46 @@ std::string randomSerial(size_t length)
     return out;
 }
 
+std::string randomSerialLike(const std::string& original)
+{
+    if (original.empty()) return {};
+    static const char upper[] = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+    static const char lower[] = "abcdefghijkmnpqrstuvwxyz";
+    static const char digits[] = "0123456789";
+    const char* hex = "0123456789ABCDEF";
+    auto looksHex = [&]() {
+        for (char c : original) {
+            if (c == ' ' || c == '-') continue;
+            if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f'))) return false;
+        }
+        return true;
+    };
+    const bool isHex = looksHex();
+    std::string out = original;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        for (size_t i = 0; i < original.size(); ++i) {
+            const char c = original[i];
+            if (c >= '0' && c <= '9') out[i] = digits[randomU32() % (sizeof(digits) - 1)];
+            else if (c >= 'A' && c <= 'Z')
+                out[i] = isHex ? hex[10 + randomU32() % 6] : upper[randomU32() % (sizeof(upper) - 1)];
+            else if (c >= 'a' && c <= 'z')
+                out[i] = isHex ? static_cast<char>(hex[10 + randomU32() % 6] - 'A' + 'a')
+                               : lower[randomU32() % (sizeof(lower) - 1)];
+            else out[i] = c; // punctuation, spaces and padding stay put
+        }
+        if (out != original) break;
+    }
+    if (out == original) {
+        // Extremely short input (one digit, one letter): force a difference.
+        for (size_t i = 0; i < out.size(); ++i) {
+            if (out[i] >= '0' && out[i] <= '9') { out[i] = digits[(out[i] - '0' + 1 + randomU32() % 8) % 10]; break; }
+            if (out[i] >= 'A' && out[i] <= 'Z') { out[i] = upper[(out[i] - 'A' + 1 + randomU32() % 20) % (sizeof(upper) - 1)]; break; }
+            if (out[i] >= 'a' && out[i] <= 'z') { out[i] = lower[(out[i] - 'a' + 1 + randomU32() % 20) % (sizeof(lower) - 1)]; break; }
+        }
+    }
+    return out;
+}
+
 std::string randomGuid()
 {
     uint8_t b[16]{};

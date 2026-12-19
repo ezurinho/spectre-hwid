@@ -26,6 +26,9 @@ bool randomBytes(uint8_t* out, size_t count);
 std::string randomHex(size_t count);
 std::string randomAlnum(size_t length);
 std::string randomSerial(size_t length);
+// 1.6: random serial that keeps the original character classes (digit/upper/lower)
+// and punctuation, so OEM serial patterns (Dell/HP/Lenovo shapes) still look native.
+std::string randomSerialLike(const std::string& original);
 std::string randomGuid();                       // {xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx}
 std::string randomGuidPlain();                  // xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx (MachineGuid, SusClientId)
 std::string randomMac(bool colon);              // locally administered, unicast

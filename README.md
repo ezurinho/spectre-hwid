@@ -25,6 +25,15 @@ spectre                        interactive menu
 `--profile` sets the option set; `--only` takes precedence when both are given. `--hostname`,
 `--traces` and `--dry-run` can still be added on top of a profile.
 
+## Pattern-preserving serials (1.6)
+
+SMBIOS type 1/2/3 serials and asset tags are now replaced with `randomSerialLike`: the new value keeps
+the original character classes (digits stay digits, uppercase stays uppercase, hex stays hex,
+separators and padding stay) and is guaranteed to differ from the original, so OEM serial shapes still
+look native while the identifier is new. Tests: `randomSerialLike` class/pattern checks are in
+`tests.cpp` (821 checks total). `--list` can also read volume serials through a read-only handle
+fallback when the read/write handle is denied, so it reports more without elevation.
+
 ## Dialog polish (1.5)
 
 The Windows dialog is DPI aware (`SetProcessDPIAware`), shows the version in its title, and adds
@@ -64,7 +73,7 @@ over HTTPS (WinHTTP, 6-8 s timeouts), compares the tag with the version built in
 next to the running exe and swaps it in (`spectre.exe` is renamed to `spectre.exe.old` first, so a
 failed swap rolls back and the old file stays available). The dialog has the same two buttons
 (**Check for updates**, **Download and update**); the log box reports the result and reminds you to restart
-spectre. Offline or rate-limited, the check fails cleanly and changes nothing. Tests: 368 checks.
+spectre. Offline or rate-limited, the check fails cleanly and changes nothing. Tests: 821 checks.
 
 ## SMBIOS header hygiene (1.3)
 
@@ -149,9 +158,9 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.5** (auto update + SMBIOS header hygiene + atomic backup + dialog polish + custom profiles). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.6** (auto update + SMBIOS hygiene + pattern-preserving serials + atomic backup + dialog polish + custom profiles). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 1/2/3 and the type 4 processor
   ID), UUID shape, serial/MAC/product-id generators and hex encoding. They do not touch the
   registry or disk.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
-- Test count: `build\spectre-tests.exe` prints `368 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `821 checks, 0 failures`.

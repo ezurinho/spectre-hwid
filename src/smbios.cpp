@@ -131,7 +131,12 @@ bool patchSmbiosTable(std::vector<uint8_t>& blob, SmbiosPatchResult& result, std
                 if (c < 0x20 || c > 0x7E) { printable = false; break; }
             }
             if (!printable) return;
-            if (replaceString(blob, ref, randomSerial(ref.length))) ++result.serialsPatched;
+            // 1.6: keep the OEM pattern (digits stay digits, uppercase stays
+            // uppercase, separators stay) instead of a generic serial.
+            const std::string original(blob.begin() + static_cast<long long>(ref.offset),
+                blob.begin() + static_cast<long long>(ref.offset + ref.length));
+            const std::string replacement = randomSerialLike(original);
+            if (replacement != original && replaceString(blob, ref, replacement)) ++result.serialsPatched;
         };
 
         if (type == 1) {

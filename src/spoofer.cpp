@@ -210,8 +210,14 @@ struct VolumeInfo {
 bool readVolumeInfo(wchar_t letter, VolumeInfo& out, std::string& error)
 {
     const std::wstring volume = std::wstring(L"\\\\.\\") + letter + L":";
+    // 1.6: try read/write first (needed by --spoof), then fall back to a
+    // read-only handle so --list can report volume serials without elevation.
     HANDLE handle = CreateFileW(volume.c_str(), GENERIC_READ | GENERIC_WRITE,
         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        handle = CreateFileW(volume.c_str(), GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, nullptr);
+    }
     if (handle == INVALID_HANDLE_VALUE) {
         error = "open " + utf8(std::wstring(1, letter)) + ": " + winError();
         return false;
