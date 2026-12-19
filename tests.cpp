@@ -381,7 +381,7 @@ int main()
 
     // 1.3: auto update helpers (release JSON, version compare, checksum line).
     {
-        CHECK(std::string(versionString()) == "1.6");
+        CHECK(std::string(versionString()) == "1.7");
         CHECK(normalizeVersion("v1.2") == "1.2");
         CHECK(normalizeVersion("V2.0.1") == "2.0.1");
         CHECK(normalizeVersion("1.3") == "1.3");
@@ -425,6 +425,46 @@ int main()
         CHECK(checksumFor(sums, "README.md") == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
         CHECK(checksumFor(sums, "missing.exe").empty());
         CHECK(checksumFor("short  spectre.exe", "spectre.exe").empty());
+    }
+
+    // 1.7: dark GUI pure helpers (log tones, unique control ids, status chips).
+    {
+        CHECK(guiLogTone("[!] pick a profile first") == GuiToneDanger);
+        CHECK(guiLogTone("  ! write failed") == GuiToneDanger);
+        CHECK(guiLogTone("[dry run] profile full") == GuiToneWarning);
+        CHECK(guiLogTone("[update] checking GitHub releases...") == GuiToneWarning);
+        CHECK(guiLogTone("[i] log copied to the clipboard") == GuiToneMuted);
+        CHECK(guiLogTone("  . skipped volume") == GuiToneMuted);
+        CHECK(guiLogTone("  + registry MachineGuid") == GuiToneSuccess);
+        CHECK(guiLogTone("[spoof] profile full") == GuiToneText);
+        CHECK(guiLogTone("[clean] removed 3 files") == GuiToneText);
+        CHECK(guiLogTone("[restore]") == GuiToneText);
+        CHECK(guiLogTone("") == GuiToneText);
+
+        const std::vector<int> ids = guiControlIds();
+        CHECK(ids.size() >= 16);
+        bool unique = true;
+        for (size_t i = 0; i < ids.size(); ++i) {
+            for (size_t j = i + 1; j < ids.size(); ++j) {
+                if (ids[i] == ids[j]) unique = false;
+            }
+        }
+        CHECK(unique);
+        bool hasPreview = false, hasUpdateApply = false;
+        for (int id : ids) {
+            if (id == 115) hasPreview = true;
+            if (id == 116) hasUpdateApply = true;
+        }
+        CHECK(hasPreview && hasUpdateApply);
+
+        const std::vector<GuiChip> elevated = guiStatusChips(true, true);
+        CHECK(elevated.size() == 2);
+        CHECK(elevated[0].text == "elevated: yes" && elevated[0].tone == GuiToneSuccess);
+        CHECK(elevated[1].text == "backup: present" && elevated[1].tone == GuiToneSuccess);
+        const std::vector<GuiChip> plain = guiStatusChips(false, false);
+        CHECK(plain.size() == 2);
+        CHECK(plain[0].text == "elevated: no" && plain[0].tone == GuiToneDanger);
+        CHECK(plain[1].text == "backup: none" && plain[1].tone == GuiToneMuted);
     }
 
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);

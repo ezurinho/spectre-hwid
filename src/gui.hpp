@@ -21,10 +21,30 @@ struct GuiResult {
 
 int runGui();
 
+// 1.7: tone ids returned by guiLogTone and used by the status chips.
+enum GuiTone {
+    GuiToneText = 0,
+    GuiToneMuted = 1,
+    GuiToneAccent = 2,
+    GuiToneSuccess = 3,
+    GuiToneWarning = 4,
+    GuiToneDanger = 5
+};
+
+struct GuiChip {
+    std::string text;
+    int tone = GuiToneText;
+};
+
 // Pure formatting helpers so tests.cpp can cover the GUI text without opening a window.
 std::string guiTitle();
 std::string guiSummaryText(const SpoofOptions& options);
 std::vector<std::string> guiProfileLines(const std::vector<ProfileEntry>& profiles);
 std::string guiBackupState(bool exists, const std::string& path);
+
+// 1.7: pure helpers for the dark GUI.
+int guiLogTone(const std::string& line);
+std::vector<int> guiControlIds();
+std::vector<GuiChip> guiStatusChips(bool admin, bool backupExists);
 
 } // namespace spectre

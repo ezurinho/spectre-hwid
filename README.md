@@ -25,13 +25,35 @@ spectre                        interactive menu
 `--profile` sets the option set; `--only` takes precedence when both are given. `--hostname`,
 `--traces` and `--dry-run` can still be added on top of a profile.
 
+## Dark modern GUI and elevation fix (1.7)
+
+The Windows dialog (`spectre --gui`) is now a dark, DPI-aware Win32 UI with the nightfall palette
+(`#121214` window, `#1C1D22` surface, `#AD8FE9` accent): dark title bar via DWM, Segoe UI 9/13 pt fonts
+scaled with `MulDiv(px, dpi, 96)`, owner-drawn rounded buttons in four roles (primary, secondary, danger,
+ghost) with hover/pressed/disabled/focus states, an owner-drawn dry-run checkbox and profile combo box,
+status chips (elevated / backup) in the header, a summary card, and a RichEdit log with tone-coloured
+lines (`guiLogTone`: danger, warning, muted, success, text) and a dark scrollbar. The layout sits on an
+8 px grid and is recomputed on `WM_SIZE`/`WM_DPICHANGED` with a 560x600 minimum size (`WM_GETMINMAXINFO`)
+and a centred 880 px content column on wide windows.
+
+Functional fix: the "Download and update" button shared control ID 112 with "Run elevated", so clicking
+**Run elevated** ran update-apply instead of elevation, and the enable/disable logic toggled the wrong
+button. `Preview (dry run)` and `Download and update` now have explicit IDs (`kIdPreview = 115`,
+`kIdUpdateApply = 116`), `WM_COMMAND` only accepts `BN_CLICKED` notifications from real child controls,
+and the elevated button is resolved by its own ID. The summary clears to "no profile selected" when no
+profile is available, the window title comes from `guiTitle()`, and refreshing the profile list
+re-syncs the summary and button states.
+
+Tests: `guiLogTone`, `guiControlIds` (uniqueness), `guiStatusChips` and the existing GUI helpers cover
+this without opening a window (841 checks total).
+
 ## Pattern-preserving serials (1.6)
 
 SMBIOS type 1/2/3 serials and asset tags are now replaced with `randomSerialLike`: the new value keeps
 the original character classes (digits stay digits, uppercase stays uppercase, hex stays hex,
 separators and padding stay) and is guaranteed to differ from the original, so OEM serial shapes still
 look native while the identifier is new. Tests: `randomSerialLike` class/pattern checks are in
-`tests.cpp` (821 checks total). `--list` can also read volume serials through a read-only handle
+`tests.cpp` (841 checks total). `--list` can also read volume serials through a read-only handle
 fallback when the read/write handle is denied, so it reports more without elevation.
 
 ## Dialog polish (1.5)
@@ -73,7 +95,7 @@ over HTTPS (WinHTTP, 6-8 s timeouts), compares the tag with the version built in
 next to the running exe and swaps it in (`spectre.exe` is renamed to `spectre.exe.old` first, so a
 failed swap rolls back and the old file stays available). The dialog has the same two buttons
 (**Check for updates**, **Download and update**); the log box reports the result and reminds you to restart
-spectre. Offline or rate-limited, the check fails cleanly and changes nothing. Tests: 821 checks.
+spectre. Offline or rate-limited, the check fails cleanly and changes nothing. Tests: 841 checks.
 
 ## SMBIOS header hygiene (1.3)
 
@@ -158,9 +180,9 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.6** (auto update + SMBIOS hygiene + pattern-preserving serials + atomic backup + dialog polish + custom profiles). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.7** (dark modern DPI-aware GUI + elevation button ID fix + auto update + SMBIOS hygiene + pattern-preserving serials + atomic backup + dialog polish + custom profiles). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 1/2/3 and the type 4 processor
   ID), UUID shape, serial/MAC/product-id generators and hex encoding. They do not touch the
   registry or disk.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
-- Test count: `build\spectre-tests.exe` prints `821 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `841 checks, 0 failures`.

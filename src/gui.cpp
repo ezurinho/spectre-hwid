@@ -3,15 +3,20 @@
 #include "selfupdate.hpp"
 
 #include <commctrl.h>
+#include <dwmapi.h>
+#include <richedit.h>
 #include <shellapi.h>
 #include <windowsx.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
 #include <fstream>
 #include <string>
 #include <vector>
+
+#pragma comment(lib, "dwmapi.lib")
 
 namespace spectre {
 
@@ -31,15 +36,144 @@ constexpr int kIdUpdate = 111;
 constexpr int kIdElevate = 112;
 constexpr int kIdCopyLog = 113;
 constexpr int kIdSaveLog = 114;
+constexpr int kIdPreview = 115;
+constexpr int kIdUpdateApply = 116;
+constexpr int kIdTitle = 117;
+constexpr int kIdProfileLabel = 118;
+
+constexpr UINT_PTR kHoverTimer = 1;
+constexpr DWORD kWindowStyle = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME | WS_CLIPCHILDREN;
+
+// 1.7: dark palette matching the nightfall theme.
+enum BrushId {
+    BrWindow = 0,
+    BrSurface,
+    BrInput,
+    BrHairline,
+    BrText,
+    BrMuted,
+    BrAccent,
+    BrAccentHover,
+    BrSuccess,
+    BrWarning,
+    BrDanger,
+    BrOnAccent,
+    BrAccentSubtle,
+    BrDangerSubtle,
+    BrSurfaceHover,
+    BrDisabled,
+    BrAccentDisabled,
+    BrMutedDisabled,
+    BrBorderHover,
+    BrCount
+};
+
+const COLORREF kColor[BrCount] = {
+    RGB(0x12, 0x12, 0x14), // window        #121214
+    RGB(0x1C, 0x1D, 0x22), // surface       #1C1D22
+    RGB(0x0E, 0x0F, 0x11), // input         #0E0F11
+    RGB(0x2A, 0x2C, 0x33), // hairline      #2A2C33
+    RGB(0xDE, 0xDE, 0xE2), // text          #DEDEE2
+    RGB(0x96, 0x9C, 0xCD), // muted         #969CCD
+    RGB(0xAD, 0x8F, 0xE9), // accent        #AD8FE9
+    RGB(0xBF, 0xA6, 0xF3), // accent hover  #BFA6F3
+    RGB(0x78, 0xE6, 0x96), // success       #78E696
+    RGB(0xFF, 0xBE, 0x50), // warning       #FFBE50
+    RGB(0xFF, 0x78, 0x6E), // danger        #FF786E
+    RGB(0x12, 0x12, 0x14), // on accent
+    RGB(0x2D, 0x26, 0x44), // accent subtle
+    RGB(0x3A, 0x22, 0x24), // danger subtle
+    RGB(0x26, 0x27, 0x30), // surface hover
+    RGB(0x20, 0x21, 0x27), // disabled fill
+    RGB(0x4B, 0x44, 0x5E), // accent disabled
+    RGB(0x6C, 0x70, 0x88), // muted disabled
+    RGB(0x3A, 0x3D, 0x48), // border hover
+};
+
+HBRUSH gBrush[BrCount]{};
 
 struct GuiState {
+    HWND title = nullptr;
+    HWND profileLabel = nullptr;
     HWND profile = nullptr;
     HWND dryRun = nullptr;
     HWND summary = nullptr;
     HWND log = nullptr;
-    HWND admin = nullptr;
+    HWND btnSpoof = nullptr;
+    HWND btnPreview = nullptr;
+    HWND btnClean = nullptr;
+    HWND btnRestore = nullptr;
+    HWND btnRefresh = nullptr;
+    HWND btnUpdate = nullptr;
+    HWND btnUpdateApply = nullptr;
+    HWND btnCopyLog = nullptr;
+    HWND btnSaveLog = nullptr;
+    HWND btnElevate = nullptr;
+    HWND btnExit = nullptr;
     std::vector<ProfileEntry> entries;
+    HFONT bodyFont = nullptr;
+    HFONT titleFont = nullptr;
+    int dpi = 96;
+    bool adminFlag = false;
+    bool backupExists = false;
+    HWND hover = nullptr;
+    RECT logRect{};
+    int logLineHeight = 0;
 };
+
+int S(int dpi, int px)
+{
+    return MulDiv(px, dpi, 96);
+}
+
+int systemDpi()
+{
+    const UINT dpi = GetDpiForSystem();
+    return dpi > 0 ? static_cast<int>(dpi) : 96;
+}
+
+void adjustWindowRect(RECT& rc, DWORD style, int dpi)
+{
+    if (!AdjustWindowRectExForDpi(&rc, style, FALSE, 0, static_cast<UINT>(dpi))) {
+        AdjustWindowRectEx(&rc, style, FALSE, 0);
+    }
+}
+
+void createFonts(GuiState& state)
+{
+    if (state.bodyFont) {
+        DeleteObject(state.bodyFont);
+        state.bodyFont = nullptr;
+    }
+    if (state.titleFont) {
+        DeleteObject(state.titleFont);
+        state.titleFont = nullptr;
+    }
+    const int bodyHeight = -MulDiv(9, state.dpi, 72);
+    const int titleHeight = -MulDiv(13, state.dpi, 72);
+    state.bodyFont = CreateFontW(bodyHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+    state.titleFont = CreateFontW(titleHeight, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+}
+
+void applyFonts(HWND hwnd, GuiState& state)
+{
+    HWND controls[] = {
+        state.title, state.profileLabel, state.profile, state.dryRun, state.summary, state.log,
+        state.btnSpoof, state.btnPreview, state.btnClean, state.btnRestore,
+        state.btnRefresh, state.btnUpdate, state.btnUpdateApply,
+        state.btnCopyLog, state.btnSaveLog, state.btnElevate, state.btnExit
+    };
+    for (HWND control : controls) {
+        if (!control) continue;
+        HFONT font = (GetDlgCtrlID(control) == kIdTitle) ? state.titleFont : state.bodyFont;
+        SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+    }
+    (void)hwnd;
+}
 
 std::string defaultBackupPath()
 {
@@ -59,13 +193,89 @@ std::wstring toWide(const std::string& text)
     return widen(text);
 }
 
+// 1.7: RichEdit 4.1 (Msftedit.dll) when it is available: it lets each log line
+// carry its own tone colour (guiLogTone). Plain EDIT stays as the fallback.
+bool loadRichEdit()
+{
+    static const bool loaded = []() {
+        return LoadLibraryW(L"Msftedit.dll") != nullptr;
+    }();
+    return loaded;
+}
+
+const wchar_t* logClass()
+{
+    return loadRichEdit() ? MSFTEDIT_CLASS : L"EDIT";
+}
+
+// 1.7: RichEdit only pages on EM_SCROLL/SB_BOTTOM and EM_SCROLLCARET only scrolls
+// when the caret is outside the visible area, so a wrapped tail can sit half
+// hidden. Paging down until the first visible line stops moving aligns the end.
+void scrollToBottom(HWND log)
+{
+    if (!log) return;
+    // One line at a time (SB_LINEDOWN) rather than paging: RichEdit reliably
+    // scrolls by whole lines this way and stops at the last fully visible line.
+    // The window's own scrollbar is refreshed by WM_VSCROLL.
+    for (int step = 0; step < 4096; ++step) {
+        const LRESULT before = SendMessageW(log, EM_GETFIRSTVISIBLELINE, 0, 0);
+        SendMessageW(log, WM_VSCROLL, MAKEWPARAM(SB_LINEDOWN, 0), 0);
+        const LRESULT after = SendMessageW(log, EM_GETFIRSTVISIBLELINE, 0, 0);
+        if (after == before) break;
+    }
+}
+
+DWORD colorToBgr(COLORREF color)
+{
+    return static_cast<DWORD>(color);
+}
+
+void toneColor(int tone, COLORREF& fg, bool& bold)
+{
+    bold = false;
+    switch (tone) {
+    case GuiToneMuted: fg = kColor[BrMuted]; break;
+    case GuiToneAccent: fg = kColor[BrAccent]; break;
+    case GuiToneSuccess: fg = kColor[BrSuccess]; break;
+    case GuiToneWarning: fg = kColor[BrWarning]; break;
+    case GuiToneDanger: fg = kColor[BrDanger]; bold = true; break;
+    default: fg = kColor[BrText]; break;
+    }
+}
+
 void appendLog(HWND log, const std::string& line)
 {
     if (!log) return;
+    wchar_t className[32]{};
+    GetClassNameW(log, className, static_cast<int>(sizeof(className) / sizeof(className[0])));
+    const bool rich = std::wcscmp(className, MSFTEDIT_CLASS) == 0;
     const std::wstring wide = toWide(line + "\r\n");
     const int length = GetWindowTextLengthW(log);
-    SendMessageW(log, EM_SETSEL, static_cast<WPARAM>(length), static_cast<LPARAM>(length));
-    SendMessageW(log, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(wide.c_str()));
+    if (rich) {
+        // batch UI updates: one redraw per appended line instead of one per step
+        SendMessageW(log, WM_SETREDRAW, FALSE, 0);
+        SendMessageW(log, EM_HIDESELECTION, TRUE, 0);
+        SendMessageW(log, EM_SETSEL, static_cast<WPARAM>(length), static_cast<LPARAM>(length));
+        CHARFORMAT2W cf{};
+        cf.cbSize = sizeof(cf);
+        COLORREF fg = kColor[BrText];
+        bool bold = false;
+        toneColor(guiLogTone(line), fg, bold);
+        cf.dwMask = CFM_COLOR | CFM_BOLD;
+        cf.crTextColor = fg;
+        cf.dwEffects = bold ? 0 : CFE_BOLD;
+        SendMessageW(log, EM_SETCHARFORMAT, SCF_SELECTION, reinterpret_cast<LPARAM>(&cf));
+        SendMessageW(log, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(wide.c_str()));
+        SendMessageW(log, EM_HIDESELECTION, FALSE, 0);
+        // EM_SCROLLCARET scrolls just enough to reveal the caret; a redraw after
+        // it is needed when the wrapped line around the caret fills the viewport.
+        SendMessageW(log, EM_SCROLLCARET, 0, 0);
+        SendMessageW(log, WM_SETREDRAW, TRUE, 0);
+        RedrawWindow(log, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    } else {
+        SendMessageW(log, EM_SETSEL, static_cast<WPARAM>(length), static_cast<LPARAM>(length));
+        SendMessageW(log, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(wide.c_str()));
+    }
     SendMessageW(log, EM_SCROLLCARET, 0, 0);
 }
 
@@ -83,7 +293,121 @@ void fillProfiles(GuiState& state)
     for (int i = 0; i < static_cast<int>(state.entries.size()); ++i) {
         SendMessageW(state.profile, CB_SETITEMDATA, static_cast<WPARAM>(i), static_cast<LPARAM>(i));
     }
+    // 1.7: redraw the owner-drawn selection and trigger the selection-change path
+    // (CB_SETCURSEL alone does not notify) so the summary and buttons follow the list.
+    if (HWND combo = state.profile) {
+        InvalidateRect(combo, nullptr, TRUE);
+        if (HWND parent = GetParent(combo)) {
+            SendMessageW(parent, WM_COMMAND,
+                MAKEWPARAM(GetDlgCtrlID(combo), CBN_SELCHANGE), reinterpret_cast<LPARAM>(combo));
+        }
+    }
 }
+
+// 1.7: plain EDIT/SendMessage helper used after layout/resize to keep the tail visible.
+void scrollLogToEnd(HWND log)
+{
+    if (!log) return;
+    wchar_t className[32]{};
+    GetClassNameW(log, className, static_cast<int>(sizeof(className) / sizeof(className[0])));
+    if (std::wcscmp(className, MSFTEDIT_CLASS) == 0) scrollToBottom(log);
+}
+
+// 1.7: BS_OWNERDRAW buttons do not keep a button state, so the dry-run checkbox
+// stores its on/off as a window property.
+constexpr const wchar_t* kCheckProp = L"SpectreChecked";
+
+bool isCheckboxOn(HWND checkbox)
+{
+    return checkbox && GetPropW(checkbox, kCheckProp) != nullptr;
+}
+
+void setCheckboxOn(HWND checkbox, bool on)
+{
+    if (!checkbox) return;
+    if (on) SetPropW(checkbox, kCheckProp, reinterpret_cast<HANDLE>(static_cast<INT_PTR>(1)));
+    else RemovePropW(checkbox, kCheckProp);
+    InvalidateRect(checkbox, nullptr, FALSE);
+}
+
+using SetWindowThemeFn = HRESULT(WINAPI*)(HWND, LPCWSTR, LPCWSTR);
+
+void applyDarkScrollbars(HWND control)
+{
+    if (!control) return;
+    HMODULE uxtheme = GetModuleHandleW(L"uxtheme.dll");
+    if (!uxtheme) return;
+    auto setTheme = reinterpret_cast<SetWindowThemeFn>(GetProcAddress(uxtheme, "SetWindowTheme"));
+    if (!setTheme) return;
+    const DWORD dark = 1;
+    setTheme(control, L"DarkMode_Explorer", nullptr);
+    SetPropW(control, L"SpectreDarkScroll", reinterpret_cast<HANDLE>(static_cast<INT_PTR>(dark)));
+    SetWindowPos(control, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+constexpr UINT_PTR kScrollSubclassId = 77;
+
+LRESULT CALLBACK scrollSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR)
+{
+    if (msg == WM_THEMECHANGED || msg == WM_NCDESTROY) {
+        UINT_PTR dark = reinterpret_cast<UINT_PTR>(GetPropW(hwnd, L"SpectreDarkScroll"));
+        if (dark) {
+            if (HMODULE uxtheme = GetModuleHandleW(L"uxtheme.dll")) {
+                if (auto setTheme = reinterpret_cast<SetWindowThemeFn>(GetProcAddress(uxtheme, "SetWindowTheme"))) {
+                    setTheme(hwnd, L"DarkMode_Explorer", nullptr);
+                }
+            }
+            if (msg == WM_NCDESTROY) {
+                RemoveWindowSubclass(hwnd, scrollSubclassProc, id);
+                RemovePropW(hwnd, L"SpectreDarkScroll");
+                return DefSubclassProc(hwnd, msg, wp, lp);
+            }
+        }
+    }
+    // The owner callback wants WM_THEMECHANGED/WM_NCDESTROY to refresh the dark set.
+    const LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
+    switch (msg) {
+    case WM_SETTINGCHANGE:
+    case WM_THEMECHANGED:
+        if (HWND parent = GetParent(hwnd)) SendMessageW(parent, WM_APP + 1, 0, 0);
+        break;
+    default:
+        break;
+    }
+    return result;
+}
+
+void makeScrollbarDark(HWND control);
+
+// 1.7: re-apply the dark control theme (scrollbars) when the system theme changes
+// or a control is created. Called from WM_CREATE and WM_SETTINGCHANGE.
+void applyDarkThemeRecursive(HWND hwnd)
+{
+    makeScrollbarDark(hwnd);
+    EnumChildWindows(hwnd, [](HWND child, LPARAM param) -> BOOL {
+        const int id = GetDlgCtrlID(child);
+        wchar_t className[32]{};
+        GetClassNameW(child, className, 32);
+        if ((id == kIdLog) || std::wcscmp(className, L"ComboLBox") == 0 || std::wcscmp(className, L"Edit") == 0) {
+            makeScrollbarDark(child);
+        }
+        (void)param;
+        return TRUE;
+    }, 0);
+}
+
+void makeScrollbarDark(HWND control)
+{
+    if (!control) return;
+    applyDarkScrollbars(control);
+    // Only subclass once per control: repeated calls (theme broadcasts, re-created
+    // combo children) must not stack subclass frames.
+    DWORD_PTR existing = 0;
+    if (GetWindowSubclass(control, scrollSubclassProc, kScrollSubclassId, &existing)) return;
+    SetWindowSubclass(control, scrollSubclassProc, kScrollSubclassId, 0);
+}
+
+
 
 const ProfileEntry* selectedProfile(HWND profile)
 {
@@ -99,27 +423,401 @@ const ProfileEntry* selectedProfile(HWND profile)
     return findProfile(utf8(label));
 }
 
+// ---------------------------------------------------------------------------
+// Drawing helpers
+
+void drawRoundRect(HDC dc, const RECT& r, int radius, BrushId fill, bool border, BrushId borderId, int borderWidth)
+{
+    HPEN pen = nullptr;
+    if (border) pen = CreatePen(PS_SOLID, borderWidth, kColor[borderId]);
+    HGDIOBJ oldBrush = SelectObject(dc, gBrush[fill]);
+    HGDIOBJ oldPen = SelectObject(dc, border ? pen : GetStockObject(NULL_PEN));
+    RoundRect(dc, r.left, r.top, r.right, r.bottom, radius * 2, radius * 2);
+    SelectObject(dc, oldPen);
+    SelectObject(dc, oldBrush);
+    if (pen) DeleteObject(pen);
+}
+
+void drawLabel(HDC dc, HFONT font, const wchar_t* text, RECT r, COLORREF color, UINT flags)
+{
+    HGDIOBJ oldFont = font ? SelectObject(dc, font) : nullptr;
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, color);
+    DrawTextW(dc, text, -1, &r, flags | DT_NOPREFIX);
+    if (oldFont) SelectObject(dc, oldFont);
+}
+
+BrushId brushForTone(int tone)
+{
+    switch (tone) {
+    case GuiToneMuted: return BrMuted;
+    case GuiToneAccent: return BrAccent;
+    case GuiToneSuccess: return BrSuccess;
+    case GuiToneWarning: return BrWarning;
+    case GuiToneDanger: return BrDanger;
+    default: return BrText;
+    }
+}
+
+int chipWidth(HDC dc, HFONT font, const std::string& text, int dpi)
+{
+    const std::wstring wide = toWide(text);
+    HGDIOBJ oldFont = font ? SelectObject(dc, font) : nullptr;
+    SIZE size{};
+    GetTextExtentPoint32W(dc, wide.c_str(), static_cast<int>(wide.size()), &size);
+    if (oldFont) SelectObject(dc, oldFont);
+    return S(dpi, 10) + S(dpi, 6) + S(dpi, 6) + size.cx + S(dpi, 10);
+}
+
+struct ChipLayout {
+    std::vector<int> widths;
+    int gap = 0;
+    int total = 0;
+};
+
+ChipLayout measureChips(HDC dc, HFONT font, const std::vector<GuiChip>& chips, int dpi)
+{
+    ChipLayout out;
+    out.gap = S(dpi, 8);
+    for (size_t i = 0; i < chips.size(); ++i) {
+        const int w = chipWidth(dc, font, chips[i].text, dpi);
+        out.widths.push_back(w);
+        out.total += w;
+        if (i + 1 < chips.size()) out.total += out.gap;
+    }
+    return out;
+}
+
+void contentMetrics(int width, int dpi, int& left, int& contentWidth)
+{
+    const int margin = S(dpi, 16);
+    int w = width - margin * 2;
+    const int maxW = S(dpi, 880);
+    if (w > maxW) w = maxW;
+    if (w < 0) w = 0;
+    contentWidth = w;
+    left = (width - w) / 2;
+}
+
+int chipsReservedWidth(HWND hwnd, const GuiState& state)
+{
+    const std::vector<GuiChip> chips = guiStatusChips(state.adminFlag, state.backupExists);
+    HDC dc = GetDC(hwnd);
+    if (!dc) return 0;
+    const ChipLayout layout = measureChips(dc, state.bodyFont, chips, state.dpi);
+    ReleaseDC(hwnd, dc);
+    return layout.total;
+}
+
+void drawChips(HWND hwnd, const GuiState& state, HDC dc)
+{
+    RECT client{};
+    GetClientRect(hwnd, &client);
+    int left = 0, contentWidth = 0;
+    contentMetrics(client.right - client.left, state.dpi, left, contentWidth);
+    const std::vector<GuiChip> chips = guiStatusChips(state.adminFlag, state.backupExists);
+    const ChipLayout cl = measureChips(dc, state.bodyFont, chips, state.dpi);
+    int x = left + contentWidth - cl.total;
+    const int top = S(state.dpi, 14);
+    const int height = S(state.dpi, 24);
+    for (size_t i = 0; i < chips.size(); ++i) {
+        const RECT pill{ x, top, x + cl.widths[i], top + height };
+        drawRoundRect(dc, pill, S(state.dpi, 12), BrSurface, true, BrHairline, 1);
+        const BrushId tone = brushForTone(chips[i].tone);
+        const int dot = S(state.dpi, 6);
+        const int dotLeft = pill.left + S(state.dpi, 10);
+        const int dotTop = top + (height - dot) / 2;
+        HGDIOBJ oldBrush = SelectObject(dc, gBrush[tone]);
+        HGDIOBJ oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
+        Ellipse(dc, dotLeft, dotTop, dotLeft + dot, dotTop + dot);
+        SelectObject(dc, oldPen);
+        SelectObject(dc, oldBrush);
+        const std::wstring text = toWide(chips[i].text);
+        RECT tr{ dotLeft + dot + S(state.dpi, 6), pill.top, pill.right - S(state.dpi, 10), pill.bottom };
+        drawLabel(dc, state.bodyFont, text.c_str(), tr, kColor[tone], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        x += cl.widths[i] + cl.gap;
+    }
+}
+
+enum ButtonRole {
+    RolePrimary,
+    RoleSecondary,
+    RoleDanger,
+    RoleGhost
+};
+
+ButtonRole roleFor(int id)
+{
+    switch (id) {
+    case kIdSpoof:
+    case kIdUpdateApply:
+        return RolePrimary;
+    case kIdClean:
+        return RoleDanger;
+    case kIdExit:
+        return RoleGhost;
+    default:
+        return RoleSecondary;
+    }
+}
+
+bool cursorOver(HWND control)
+{
+    POINT pt{};
+    if (!GetCursorPos(&pt)) return false;
+    return WindowFromPoint(pt) == control;
+}
+
+void drawButton(const DRAWITEMSTRUCT* item, const GuiState& state)
+{
+    HDC dc = item->hDC;
+    const RECT full = item->rcItem;
+    FillRect(dc, &full, gBrush[BrWindow]);
+    const int dpi = state.dpi;
+    const ButtonRole role = roleFor(static_cast<int>(item->CtlID));
+    const bool disabled = (item->itemState & ODS_DISABLED) != 0;
+    const bool pressed = (item->itemState & ODS_SELECTED) != 0;
+    const bool focused = (item->itemState & ODS_FOCUS) != 0;
+    const bool hover = !disabled && cursorOver(item->hwndItem);
+
+    BrushId fill = BrSurface;
+    BrushId border = BrHairline;
+    BrushId text = BrText;
+    if (role == RolePrimary) {
+        if (disabled) {
+            fill = BrAccentDisabled;
+            border = BrAccentDisabled;
+            text = BrMutedDisabled;
+        } else {
+            fill = hover ? BrAccentHover : BrAccent;
+            border = fill;
+            text = BrOnAccent;
+        }
+    } else if (role == RoleSecondary) {
+        if (disabled) {
+            fill = BrDisabled;
+            border = BrHairline;
+            text = BrMutedDisabled;
+        } else {
+            fill = hover ? BrSurfaceHover : BrSurface;
+            border = hover ? BrBorderHover : BrHairline;
+            text = BrText;
+        }
+    } else if (role == RoleDanger) {
+        if (disabled) {
+            fill = BrWindow;
+            border = BrHairline;
+            text = BrMutedDisabled;
+        } else {
+            fill = hover ? BrDangerSubtle : BrWindow;
+            border = hover ? BrDanger : BrHairline;
+            text = BrDanger;
+        }
+    } else {
+        if (disabled) {
+            fill = BrWindow;
+            border = BrWindow;
+            text = BrMutedDisabled;
+        } else {
+            fill = hover ? BrSurface : BrWindow;
+            border = hover ? BrHairline : BrWindow;
+            text = hover ? BrText : BrMuted;
+        }
+    }
+
+    RECT body = full;
+    if (pressed && !disabled) {
+        body.top += S(dpi, 1);
+        if (body.bottom > full.bottom) body.bottom = full.bottom;
+    }
+    drawRoundRect(dc, body, S(dpi, 6), fill, true, border, 1);
+
+    wchar_t textBuffer[128]{};
+    GetWindowTextW(item->hwndItem, textBuffer, static_cast<int>(sizeof(textBuffer) / sizeof(textBuffer[0])));
+    RECT tr = body;
+    if (pressed && !disabled) OffsetRect(&tr, 0, S(dpi, 1));
+    drawLabel(dc, state.bodyFont, textBuffer, tr, kColor[text], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    if (focused && !disabled) {
+        RECT ring = full;
+        InflateRect(&ring, -S(dpi, 3), -S(dpi, 3));
+        HPEN pen = CreatePen(PS_SOLID, std::max(1, S(dpi, 2)), kColor[BrAccent]);
+        HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        HGDIOBJ oldPen = SelectObject(dc, pen);
+        RoundRect(dc, ring.left, ring.top, ring.right, ring.bottom, S(dpi, 4) * 2, S(dpi, 4) * 2);
+        SelectObject(dc, oldPen);
+        SelectObject(dc, oldBrush);
+        DeleteObject(pen);
+    }
+}
+
+void drawCheckbox(const DRAWITEMSTRUCT* item, const GuiState& state)
+{
+    HDC dc = item->hDC;
+    const RECT full = item->rcItem;
+    FillRect(dc, &full, gBrush[BrWindow]);
+    const int dpi = state.dpi;
+    const bool disabled = (item->itemState & ODS_DISABLED) != 0;
+    const bool focused = (item->itemState & ODS_FOCUS) != 0;
+    const bool hover = !disabled && cursorOver(item->hwndItem);
+    const bool checked = isCheckboxOn(item->hwndItem);
+
+    const int boxSize = S(dpi, 18);
+    const int boxTop = full.top + (full.bottom - full.top - boxSize) / 2;
+    const RECT box{ full.left, boxTop, full.left + boxSize, boxTop + boxSize };
+
+    BrushId fill = checked ? (disabled ? BrAccentDisabled : BrAccent) : BrInput;
+    BrushId border = checked ? (disabled ? BrAccentDisabled : BrAccent) : (hover ? BrAccent : BrHairline);
+    drawRoundRect(dc, box, S(dpi, 4), fill, true, border, 1);
+
+    if (checked) {
+        HPEN pen = CreatePen(PS_SOLID, std::max(2, S(dpi, 2)), kColor[BrOnAccent]);
+        HGDIOBJ oldPen = SelectObject(dc, pen);
+        POINT pts[3] = {
+            { box.left + S(dpi, 4), box.top + S(dpi, 9) },
+            { box.left + S(dpi, 7), box.top + S(dpi, 12) },
+            { box.left + S(dpi, 13), box.top + S(dpi, 5) },
+        };
+        Polyline(dc, pts, 3);
+        SelectObject(dc, oldPen);
+        DeleteObject(pen);
+    }
+
+    if (focused && !disabled) {
+        RECT ring = box;
+        InflateRect(&ring, S(dpi, 2), S(dpi, 2));
+        HPEN pen = CreatePen(PS_SOLID, std::max(1, S(dpi, 1)), kColor[BrAccent]);
+        HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        HGDIOBJ oldPen = SelectObject(dc, pen);
+        RoundRect(dc, ring.left, ring.top, ring.right, ring.bottom, S(dpi, 5) * 2, S(dpi, 5) * 2);
+        SelectObject(dc, oldPen);
+        SelectObject(dc, oldBrush);
+        DeleteObject(pen);
+    }
+
+    wchar_t label[256]{};
+    GetWindowTextW(item->hwndItem, label, static_cast<int>(sizeof(label) / sizeof(label[0])));
+    RECT tr{ box.right + S(dpi, 10), full.top, full.right, full.bottom };
+    drawLabel(dc, state.bodyFont, label, tr, kColor[disabled ? BrMutedDisabled : BrText],
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+}
+
+void drawSummary(const DRAWITEMSTRUCT* item, const GuiState& state)
+{
+    HDC dc = item->hDC;
+    const RECT r = item->rcItem;
+    FillRect(dc, &r, gBrush[BrWindow]);
+    drawRoundRect(dc, r, S(state.dpi, 8), BrSurface, true, BrHairline, 1);
+    wchar_t text[1024]{};
+    GetWindowTextW(item->hwndItem, text, static_cast<int>(sizeof(text) / sizeof(text[0])));
+    RECT tr = r;
+    InflateRect(&tr, -S(state.dpi, 12), -S(state.dpi, 10));
+    drawLabel(dc, state.bodyFont, text, tr, kColor[BrMuted], DT_LEFT | DT_TOP | DT_WORDBREAK);
+}
+
+void drawComboItem(const DRAWITEMSTRUCT* item, const GuiState& state)
+{
+    HDC dc = item->hDC;
+    const RECT r = item->rcItem;
+    const bool disabled = (item->itemState & ODS_DISABLED) != 0;
+    const bool comboEdit = (item->itemState & ODS_COMBOBOXEDIT) != 0;
+    const bool selected = (item->itemState & ODS_SELECTED) != 0;
+    int index = static_cast<int>(item->itemID);
+    if (comboEdit || index < 0) {
+        index = static_cast<int>(SendMessageW(item->hwndItem, CB_GETCURSEL, 0, 0));
+    }
+    wchar_t text[256]{};
+    if (index >= 0) {
+        SendMessageW(item->hwndItem, CB_GETLBTEXT, static_cast<WPARAM>(index), reinterpret_cast<LPARAM>(text));
+    }
+    BrushId bg = BrSurface;
+    BrushId fg = BrText;
+    if (comboEdit) {
+        bg = BrInput;
+        fg = disabled ? BrMutedDisabled : BrText;
+    } else if (index < 0) {
+        bg = BrInput;
+        fg = BrMuted;
+    } else if (selected && !disabled) {
+        bg = BrAccentSubtle;
+        fg = BrAccent;
+    } else if (disabled) {
+        fg = BrMuted;
+    }
+    FillRect(dc, &r, gBrush[bg]);
+    RECT tr = r;
+    InflateRect(&tr, -S(state.dpi, 8), 0);
+    drawLabel(dc, state.bodyFont, text, tr, kColor[fg], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+}
+
+void layout(HWND hwnd, GuiState& state, int width, int height, int scale);
+
+using PreferredAppModeFn = int(WINAPI*)();
+using AllowDarkModeForWindowFn = BOOL(WINAPI*)(HWND, BOOL);
+
+// 1.7: opt the process into the dark control theme so scrollbars and the combo
+// dropdown follow the dark palette (undocumented uxtheme exports, best effort).
+// The export is ordinal 135 in the same uxtheme module; resolve it through a
+// GetModuleHandleW reference (path-independent) with a LoadLibrary fallback.
+void enableProcessDarkMode()
+{
+    HMODULE uxtheme = GetModuleHandleW(L"uxtheme.dll");
+    if (!uxtheme) uxtheme = LoadLibraryW(L"uxtheme.dll");
+    if (!uxtheme) return;
+    auto setMode = reinterpret_cast<PreferredAppModeFn>(GetProcAddress(uxtheme, MAKEINTRESOURCEA(135)));
+    if (!setMode) return;
+    // The uxtheme dark-mode export can race with shell/DWM startup; retry a few
+    // times when the process has not been marked running yet (-1 / 0).
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const int mode = setMode();
+        if (mode > 0) break;
+        Sleep(15);
+    }
+}
+
+void allowDarkWindow(HWND hwnd)
+{
+    HMODULE uxtheme = GetModuleHandleW(L"uxtheme.dll");
+    if (!uxtheme) return;
+    if (auto allow = reinterpret_cast<AllowDarkModeForWindowFn>(GetProcAddress(uxtheme, MAKEINTRESOURCEA(133)))) {
+        allow(hwnd, TRUE);
+    }
+}
 
 void updateSummaryAndControls(HWND hwnd, GuiState& state)
 {
     const ProfileEntry* entry = selectedProfile(state.profile);
-    const bool dry = state.dryRun && SendMessageW(state.dryRun, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    const bool dry = isCheckboxOn(state.dryRun);
     Backup probe;
     const bool backupExists = probe.exists();
     const std::string backupPath = defaultBackupPath();
-    if (entry) {
-        SpoofOptions opt = entry->options;
-        opt.dryRun = dry;
-        if (state.summary) {
-            const std::string summary = guiSummaryText(opt) + "\r\n" + guiBackupState(backupExists, backupPath);
-            SetWindowTextW(state.summary, toWide(summary).c_str());
+    state.backupExists = backupExists;
+    state.adminFlag = isAdmin();
+    if (state.summary) {
+        std::string summary;
+        if (entry) {
+            SpoofOptions opt = entry->options;
+            opt.dryRun = dry;
+            summary = guiSummaryText(opt) + "\r\n" + guiBackupState(backupExists, backupPath);
+        } else {
+            summary = "no profile selected\r\n" + guiBackupState(backupExists, backupPath);
         }
+        SetWindowTextW(state.summary, toWide(summary).c_str());
+        InvalidateRect(state.summary, nullptr, FALSE);
     }
-    const bool admin = isAdmin();
-    if (state.admin) SetWindowTextW(state.admin, admin ? L"elevated: yes" : L"elevated: no (actions run with the current token)");
-    EnableWindow(GetDlgItem(hwnd, kIdSpoof), entry != nullptr ? TRUE : FALSE);
-    EnableWindow(GetDlgItem(hwnd, kIdElevate), admin ? FALSE : TRUE);
-    EnableWindow(GetDlgItem(hwnd, kIdRestore), backupExists ? TRUE : FALSE);
+    auto enable = [&](int id, bool enabled) {
+        HWND control = GetDlgItem(hwnd, id);
+        if (!control) return;
+        EnableWindow(control, enabled ? TRUE : FALSE);
+        InvalidateRect(control, nullptr, FALSE);
+    };
+    enable(kIdSpoof, entry != nullptr);
+    enable(kIdPreview, entry != nullptr);
+    enable(kIdElevate, !state.adminFlag);
+    enable(kIdRestore, backupExists);
+    RECT client{};
+    GetClientRect(hwnd, &client);
+    layout(hwnd, state, client.right - client.left, client.bottom - client.top, state.dpi);
 }
 
 void runAction(HWND hwnd, GuiState& state, const std::string& kind)
@@ -133,7 +831,7 @@ void runAction(HWND hwnd, GuiState& state, const std::string& kind)
         SpoofOptions opt = entry->options;
         // 1.3: "Preview (dry run)" always previews; "Spoof now" honours the
         // Dry run checkbox (research P0: previously it was ignored).
-        const bool dryChecked = state.dryRun && SendMessageW(state.dryRun, BM_GETCHECK, 0, 0) == BST_CHECKED;
+        const bool dryChecked = isCheckboxOn(state.dryRun);
         opt.dryRun = (kind == "dry") || dryChecked;
         Backup backup;
         backup.loadOrCreate();
@@ -187,55 +885,288 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CREATE: {
         auto* state = new GuiState();
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(state));
-        HFONT font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
-        auto make = [&](const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id) {
-            HWND child = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, x, y, w, h, hwnd,
+        const UINT windowDpi = GetDpiForWindow(hwnd);
+        state->dpi = windowDpi > 0 ? static_cast<int>(windowDpi) : systemDpi();
+        createFonts(*state);
+
+        // Dark title bar: attribute 20 on Windows 10 2004+, 19 on older builds.
+        const BOOL dark = TRUE;
+        if (FAILED(DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark)))) {
+            DwmSetWindowAttribute(hwnd, 19, &dark, sizeof(dark));
+        }
+        allowDarkWindow(hwnd);
+
+        auto make = [&](const wchar_t* cls, const wchar_t* text, DWORD style, int id) {
+            HWND child = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0, hwnd,
                 reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
-            if (child) SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+            if (child) {
+                HFONT font = (id == kIdTitle) ? state->titleFont : state->bodyFont;
+                SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+            }
             return child;
         };
-        const std::wstring title = toWide(std::string("spectre ") + versionString() + " - HWID spoofer");
-        make(L"STATIC", title.c_str(), SS_LEFT, 16, 12, 420, 24, 0);
-        make(L"STATIC", L"Profile", SS_LEFT, 16, 48, 80, 20, 0);
-        state->profile = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 100, 44, 320, 200, kIdProfile);
-        state->dryRun = make(L"BUTTON", L"Dry run (preview only, write nothing)", BS_AUTOCHECKBOX, 16, 78, 300, 22, kIdDryRun);
-        state->admin = make(L"STATIC", L"", SS_LEFT, 320, 80, 190, 20, kIdAdmin);
-        state->summary = make(L"STATIC", L"", SS_LEFT, 16, 104, 512, 40, kIdSummary);
-        make(L"BUTTON", L"Spoof now", BS_PUSHBUTTON, 16, 160, 116, 30, kIdSpoof);
-        make(L"BUTTON", L"Preview (dry run)", BS_PUSHBUTTON, 140, 160, 132, 30, kIdDryRun + 100);
-        make(L"BUTTON", L"Clean traces", BS_PUSHBUTTON, 280, 160, 116, 30, kIdClean);
-        make(L"BUTTON", L"Restore backup", BS_PUSHBUTTON, 404, 160, 124, 30, kIdRestore);
-        make(L"BUTTON", L"Refresh profiles", BS_PUSHBUTTON, 16, 198, 136, 28, kIdRefresh);
-        make(L"BUTTON", L"Check for updates", BS_PUSHBUTTON, 160, 198, 150, 28, kIdUpdate);
-        make(L"BUTTON", L"Download and update", BS_PUSHBUTTON, 318, 198, 142, 28, kIdUpdate + 1);
-        make(L"BUTTON", L"Close", BS_PUSHBUTTON, 468, 198, 60, 28, kIdExit);
-        make(L"BUTTON", L"Copy log", BS_PUSHBUTTON, 16, 232, 100, 26, kIdCopyLog);
-        make(L"BUTTON", L"Save log", BS_PUSHBUTTON, 122, 232, 100, 26, kIdSaveLog);
-        make(L"BUTTON", L"Run elevated", BS_PUSHBUTTON, 228, 232, 120, 26, kIdElevate);
-        state->log = make(L"EDIT", L"", ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL, 16, 266, 512, 238, kIdLog);
+        const std::wstring titleText = toWide(guiTitle());
+        state->title = make(L"STATIC", titleText.c_str(), SS_LEFT | SS_CENTERIMAGE | SS_ENDELLIPSIS, kIdTitle);
+        state->profileLabel = make(L"STATIC", L"Profile", SS_LEFT | SS_CENTERIMAGE, kIdProfileLabel);
+        state->profile = make(L"COMBOBOX", L"",
+            CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP, kIdProfile);
+        // 1.7: the combo's arrow button is a themed child; DarkMode_Explorer keeps it
+        // dark instead of the white default glyph area.
+        if (state->profile) {
+            if (HMODULE uxtheme = GetModuleHandleW(L"uxtheme.dll"))
+                if (auto setTheme = reinterpret_cast<SetWindowThemeFn>(GetProcAddress(uxtheme, "SetWindowTheme")))
+                    setTheme(state->profile, L"DarkMode_Explorer", nullptr);
+        }
+        state->dryRun = make(L"BUTTON", L"Dry run (preview only, write nothing)",
+            BS_OWNERDRAW | WS_TABSTOP, kIdDryRun);
+        state->summary = make(L"STATIC", L"", SS_OWNERDRAW, kIdSummary);
+        state->btnSpoof = make(L"BUTTON", L"Spoof now", BS_OWNERDRAW | WS_TABSTOP, kIdSpoof);
+        state->btnPreview = make(L"BUTTON", L"Preview (dry run)", BS_OWNERDRAW | WS_TABSTOP, kIdPreview);
+        state->btnClean = make(L"BUTTON", L"Clean traces", BS_OWNERDRAW | WS_TABSTOP, kIdClean);
+        state->btnRestore = make(L"BUTTON", L"Restore backup", BS_OWNERDRAW | WS_TABSTOP, kIdRestore);
+        state->btnRefresh = make(L"BUTTON", L"Refresh profiles", BS_OWNERDRAW | WS_TABSTOP, kIdRefresh);
+        state->btnUpdate = make(L"BUTTON", L"Check for updates", BS_OWNERDRAW | WS_TABSTOP, kIdUpdate);
+        state->btnUpdateApply = make(L"BUTTON", L"Download and update", BS_OWNERDRAW | WS_TABSTOP, kIdUpdateApply);
+        state->btnCopyLog = make(L"BUTTON", L"Copy log", BS_OWNERDRAW | WS_TABSTOP, kIdCopyLog);
+        state->btnSaveLog = make(L"BUTTON", L"Save log", BS_OWNERDRAW | WS_TABSTOP, kIdSaveLog);
+        state->btnElevate = make(L"BUTTON", L"Run elevated", BS_OWNERDRAW | WS_TABSTOP, kIdElevate);
+        state->btnExit = make(L"BUTTON", L"Close", BS_OWNERDRAW | WS_TABSTOP, kIdExit);
+        const bool richLog = std::wcscmp(logClass(), MSFTEDIT_CLASS) == 0;
+        if (richLog) {
+            // RichEdit without ES_AUTOVSCROLL: EM_SETRECT plus a normal scrollbar
+            // gives the dark log box its inner padding.
+            state->log = make(MSFTEDIT_CLASS, L"", ES_MULTILINE | ES_READONLY | WS_VSCROLL | WS_TABSTOP, kIdLog);
+            if (state->log) {
+                SendMessageW(state->log, EM_SETBKGNDCOLOR, 0, static_cast<LPARAM>(colorToBgr(kColor[BrInput])));
+                SendMessageW(state->log, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
+                SendMessageW(state->log, EM_SETLANGOPTIONS, 0, 0); // plain text, no RTF URLs
+                CHARFORMAT2W cf{};
+                cf.cbSize = sizeof(cf);
+                cf.dwMask = CFM_COLOR | CFM_FACE | CFM_SIZE;
+                cf.crTextColor = kColor[BrText];
+                cf.yHeight = MulDiv(9, state->dpi, 1) * 20 / 72;
+                for (size_t i = 0; i < 9; ++i) cf.szFaceName[i] = L"Segoe UI"[i];
+                SendMessageW(state->log, EM_SETCHARFORMAT, SCF_ALL, reinterpret_cast<LPARAM>(&cf));
+                SendMessageW(state->log, EM_SETCHARFORMAT, SCF_DEFAULT, reinterpret_cast<LPARAM>(&cf));
+                SendMessageW(state->log, EM_SETEDITSTYLE, SES_EXTENDBACKCOLOR, SES_EXTENDBACKCOLOR);
+                SendMessageW(state->log, EM_SETEVENTMASK, 0, ENM_REQUESTRESIZE);
+                SendMessageW(state->log, EM_SETTEXTMODE, TM_PLAINTEXT, 0);
+                // probe the real line pitch so layout can pick a whole number of
+                // lines for the visible height (no clipped sliver at the top)
+                SendMessageW(state->log, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"A\r\nB"));
+                POINT pos{};
+                SendMessageW(state->log, EM_POSFROMCHAR, reinterpret_cast<WPARAM>(&pos), 3);
+                if (pos.y > 0) state->logLineHeight = static_cast<int>(pos.y);
+                SendMessageW(state->log, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L""));
+                SendMessageW(state->log, EM_EMPTYUNDOBUFFER, 0, 0);
+            }
+        } else {
+            state->log = make(L"EDIT", L"",
+                ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL | ES_NOHIDESEL | WS_TABSTOP, kIdLog);
+        }
+        if (state->profile) {
+            SendMessageW(state->profile, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1),
+                static_cast<LPARAM>(S(state->dpi, 26)));
+            SendMessageW(state->profile, CB_SETITEMHEIGHT, 0, static_cast<LPARAM>(S(state->dpi, 26)));
+        }
+        if (state->log && !richLog) {
+            SendMessageW(state->log, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
+                MAKELPARAM(S(state->dpi, 8), S(state->dpi, 8)));
+        }
+        allowDarkWindow(state->profile);
+        allowDarkWindow(state->log);
+        makeScrollbarDark(state->log);
+        makeScrollbarDark(state->profile);
+        if (HWND comboEdit = ::FindWindowExW(state->profile, nullptr, L"Edit", nullptr)) makeScrollbarDark(comboEdit);
+        if (HWND comboList = ::FindWindowExW(state->profile, nullptr, L"ComboLBox", nullptr)) makeScrollbarDark(comboList);
+        SetTimer(hwnd, kHoverTimer, 80, nullptr);
         fillProfiles(*state);
         updateSummaryAndControls(hwnd, *state);
+        return 0;
+    }
+    case WM_SIZE: {
+        GuiState* state = stateOf(hwnd);
+        if (state && wp != SIZE_MINIMIZED) {
+            layout(hwnd, *state, LOWORD(lp), HIWORD(lp), state->dpi);
+        }
+        return 0;
+    }
+    case WM_GETMINMAXINFO: {
+        GuiState* state = stateOf(hwnd);
+        const int dpi = state ? state->dpi : systemDpi();
+        RECT rc{ 0, 0, S(dpi, 560), S(dpi, 600) };
+        adjustWindowRect(rc, kWindowStyle, dpi);
+        MINMAXINFO* mmi = reinterpret_cast<MINMAXINFO*>(lp);
+        if (mmi) {
+            mmi->ptMinTrackSize.x = rc.right - rc.left;
+            mmi->ptMinTrackSize.y = rc.bottom - rc.top;
+        }
+        return 0;
+    }
+    case WM_DPICHANGED: {
+        GuiState* state = stateOf(hwnd);
+        if (!state) break;
+        const int newDpi = static_cast<int>(HIWORD(wp));
+        state->dpi = newDpi > 0 ? newDpi : 96;
+        createFonts(*state);
+        applyFonts(hwnd, *state);
+        if (state->profile) {
+            SendMessageW(state->profile, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1),
+                static_cast<LPARAM>(S(state->dpi, 26)));
+            SendMessageW(state->profile, CB_SETITEMHEIGHT, 0, static_cast<LPARAM>(S(state->dpi, 26)));
+        }
+        if (state->log) {
+            SendMessageW(state->log, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
+                MAKELPARAM(S(state->dpi, 8), S(state->dpi, 8)));
+        }
+        const RECT* suggested = reinterpret_cast<const RECT*>(lp);
+        if (suggested) {
+            const RECT rc = *suggested;
+            SetWindowPos(hwnd, nullptr, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
+                SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        RECT client{};
+        GetClientRect(hwnd, &client);
+        layout(hwnd, *state, client.right - client.left, client.bottom - client.top, state->dpi);
+        return 0;
+    }
+    case WM_TIMER: {
+        if (wp == kHoverTimer) {
+            GuiState* state = stateOf(hwnd);
+            if (!state) return 0;
+            POINT pt{};
+            HWND over = GetCursorPos(&pt) ? WindowFromPoint(pt) : nullptr;
+            if (over != state->hover) {
+                HWND old = state->hover;
+                state->hover = over;
+                if (old && IsChild(hwnd, old)) InvalidateRect(old, nullptr, FALSE);
+                if (over && IsChild(hwnd, over)) InvalidateRect(over, nullptr, FALSE);
+            }
+            return 0;
+        }
+        break;
+    }
+    case WM_MEASUREITEM: {
+        GuiState* state = stateOf(hwnd);
+        MEASUREITEMSTRUCT* mis = reinterpret_cast<MEASUREITEMSTRUCT*>(lp);
+        if (state && mis && mis->CtlType == ODT_COMBOBOX) {
+            mis->itemHeight = static_cast<UINT>(S(state->dpi, 26));
+            return TRUE;
+        }
+        break;
+    }
+    case WM_DRAWITEM: {
+        GuiState* state = stateOf(hwnd);
+        const DRAWITEMSTRUCT* item = reinterpret_cast<const DRAWITEMSTRUCT*>(lp);
+        if (!state || !item) break;
+        if (item->CtlType == ODT_BUTTON) {
+            if (item->CtlID == kIdDryRun) drawCheckbox(item, *state);
+            else drawButton(item, *state);
+            return TRUE;
+        }
+        if (item->CtlType == ODT_COMBOBOX) {
+            drawComboItem(item, *state);
+            return TRUE;
+        }
+        if (item->CtlType == ODT_STATIC && item->CtlID == kIdSummary) {
+            drawSummary(item, *state);
+            return TRUE;
+        }
+        break;
+    }
+    case WM_CTLCOLORSTATIC: {
+        HDC dc = reinterpret_cast<HDC>(wp);
+        HWND control = reinterpret_cast<HWND>(lp);
+        const int id = control ? GetDlgCtrlID(control) : 0;
+        if (id == kIdLog) {
+            SetTextColor(dc, kColor[BrText]);
+            SetBkColor(dc, kColor[BrInput]);
+            return reinterpret_cast<LRESULT>(gBrush[BrInput]);
+        }
+        SetBkMode(dc, OPAQUE);
+        SetBkColor(dc, kColor[BrWindow]);
+        SetTextColor(dc, id == kIdTitle ? kColor[BrText] : kColor[BrMuted]);
+        return reinterpret_cast<LRESULT>(gBrush[BrWindow]);
+    }
+    case WM_CTLCOLOREDIT: {
+        HDC dc = reinterpret_cast<HDC>(wp);
+        SetTextColor(dc, kColor[BrText]);
+        SetBkColor(dc, kColor[BrInput]);
+        return reinterpret_cast<LRESULT>(gBrush[BrInput]);
+    }
+    case WM_CTLCOLORLISTBOX: {
+        HDC dc = reinterpret_cast<HDC>(wp);
+        SetTextColor(dc, kColor[BrText]);
+        SetBkColor(dc, kColor[BrSurface]);
+        return reinterpret_cast<LRESULT>(gBrush[BrSurface]);
+    }
+    case WM_CTLCOLORBTN: {
+        HDC dc = reinterpret_cast<HDC>(wp);
+        SetTextColor(dc, kColor[BrText]);
+        SetBkColor(dc, kColor[BrSurface]);
+        return reinterpret_cast<LRESULT>(gBrush[BrSurface]);
+    }
+    case WM_APP + 1: {
+        // theme / color settings changed: re-apply the dark scrollbar theme
+        applyDarkThemeRecursive(hwnd);
+        return 0;
+    }
+    case WM_THEMECHANGED: {
+        // system theme switched: re-apply the dark control theme and repaint
+        applyDarkThemeRecursive(hwnd);
+        InvalidateRect(hwnd, nullptr, TRUE);
+        return 0;
+    }
+    case WM_ERASEBKGND: {
+        HDC dc = reinterpret_cast<HDC>(wp);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        FillRect(dc, &rc, gBrush[BrWindow]);
+        return 1;
+    }
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        HDC dc = BeginPaint(hwnd, &ps);
+        GuiState* state = stateOf(hwnd);
+        if (state && dc) {
+            drawChips(hwnd, *state, dc);
+            if (state->logRect.right > state->logRect.left) {
+                RECT border = state->logRect;
+                InflateRect(&border, 1, 1);
+                FrameRect(dc, &border, gBrush[BrHairline]);
+            }
+        }
+        EndPaint(hwnd, &ps);
         return 0;
     }
     case WM_COMMAND: {
         GuiState* state = stateOf(hwnd);
         if (!state) break;
         const int id = LOWORD(wp);
-        if (id == kIdProfile && HIWORD(wp) == CBN_SELCHANGE) {
-            updateSummaryAndControls(hwnd, *state);
+        const int code = HIWORD(wp);
+        HWND source = reinterpret_cast<HWND>(lp);
+        // 1.7: WM_COMMAND without an HWND (menu, accelerator or a posted message)
+        // carries no control notification; ignore it so it cannot fire an action.
+        if (!source || !IsChild(hwnd, source)) break;
+        if (id == kIdProfile) {
+            if (code == CBN_SELCHANGE) updateSummaryAndControls(hwnd, *state);
             return 0;
         }
-        if (id == kIdDryRun && HIWORD(wp) == BN_CLICKED) {
+        if (code != BN_CLICKED) break;
+        if (id == kIdDryRun) {
+            // 1.7: the checkbox is owner drawn (BS_OWNERDRAW): no auto check state, so
+            // carry its on/off in the window property instead of BM_GETCHECK.
+            setCheckboxOn(state->dryRun, !isCheckboxOn(state->dryRun));
             updateSummaryAndControls(hwnd, *state);
             return 0;
         }
         if (id == kIdSpoof) { runAction(hwnd, *state, "spoof"); return 0; }
-        if (id == kIdDryRun + 100) { runAction(hwnd, *state, "dry"); return 0; }
+        if (id == kIdPreview) { runAction(hwnd, *state, "dry"); return 0; }
         if (id == kIdClean) { runAction(hwnd, *state, "clean"); return 0; }
         if (id == kIdRestore) { runAction(hwnd, *state, "restore"); return 0; }
         if (id == kIdRefresh) { fillProfiles(*state); updateSummaryAndControls(hwnd, *state); return 0; }
         if (id == kIdUpdate) { runAction(hwnd, *state, "update-check"); return 0; }
-        if (id == kIdUpdate + 1) { runAction(hwnd, *state, "update-apply"); return 0; }
+        if (id == kIdUpdateApply) { runAction(hwnd, *state, "update-apply"); return 0; }
         if (id == kIdCopyLog) {
             const int length = GetWindowTextLengthW(state->log);
             std::wstring text(static_cast<size_t>(length) + 1, L'\0');
@@ -290,15 +1221,105 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (id == kIdExit) { DestroyWindow(hwnd); return 0; }
         break;
     }
-    case WM_DESTROY:
-        delete stateOf(hwnd);
+    case WM_DESTROY: {
+        KillTimer(hwnd, kHoverTimer);
+        GuiState* state = stateOf(hwnd);
+        if (state) {
+            if (state->bodyFont) DeleteObject(state->bodyFont);
+            if (state->titleFont) DeleteObject(state->titleFont);
+            delete state;
+        }
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         PostQuitMessage(0);
         return 0;
+    }
     default:
         break;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
+{
+    int left = 0, contentWidth = 0;
+    contentMetrics(width, scale, left, contentWidth);
+    const int gap = S(scale, 8);
+    const int chipsWidth = chipsReservedWidth(hwnd, state);
+    int titleWidth = contentWidth - chipsWidth - gap;
+    if (titleWidth < S(scale, 120)) titleWidth = S(scale, 120);
+
+    auto place = [&](HWND child, int x, int y, int w, int h) {
+        if (!child) return;
+        if (w < 0) w = 0;
+        if (h < 0) h = 0;
+        MoveWindow(child, x, y, w, h, TRUE);
+    };
+
+    place(state.title, left, S(scale, 10), titleWidth, S(scale, 32));
+    place(state.profileLabel, left, S(scale, 48), S(scale, 64), S(scale, 32));
+    place(state.profile, left + S(scale, 72), S(scale, 48), contentWidth - S(scale, 72), S(scale, 220));
+    place(state.dryRun, left, S(scale, 88), contentWidth, S(scale, 28));
+    place(state.summary, left, S(scale, 128), contentWidth, S(scale, 72));
+
+    const int row1Y = S(scale, 208);
+    const int rowH = S(scale, 32);
+    const int w4 = (contentWidth - gap * 3) / 4;
+    place(state.btnSpoof, left, row1Y, w4, rowH);
+    place(state.btnPreview, left + (w4 + gap), row1Y, w4, rowH);
+    place(state.btnClean, left + (w4 + gap) * 2, row1Y, w4, rowH);
+    place(state.btnRestore, left + (w4 + gap) * 3, row1Y, contentWidth - (w4 + gap) * 3, rowH);
+
+    const int row2Y = S(scale, 248);
+    const int w3 = (contentWidth - gap * 2) / 3;
+    place(state.btnRefresh, left, row2Y, w3, rowH);
+    place(state.btnUpdate, left + (w3 + gap), row2Y, w3, rowH);
+    place(state.btnUpdateApply, left + (w3 + gap) * 2, row2Y, contentWidth - (w3 + gap) * 2, rowH);
+
+    const int row3Y = S(scale, 288);
+    const int row3H = S(scale, 28);
+    const int w4s = (contentWidth - gap * 3) / 4;
+    place(state.btnCopyLog, left, row3Y, w4s, row3H);
+    place(state.btnSaveLog, left + (w4s + gap), row3Y, w4s, row3H);
+    place(state.btnElevate, left + (w4s + gap) * 2, row3Y, w4s, row3H);
+    place(state.btnExit, left + (w4s + gap) * 3, row3Y, contentWidth - (w4s + gap) * 3, row3H);
+
+    const int logY = S(scale, 328);
+    int logH = height - logY - S(scale, 16);
+    if (logH < S(scale, 80)) logH = S(scale, 80);
+    // RichEdit has no top padding (it would show a clipped sliver of the line
+    // scrolled past the top), and at max scroll it bottom-aligns the text. Keep
+    // the visible height a whole number of font lines so the top line never clips.
+    {
+        int lineH = state.logLineHeight;
+        if (lineH <= 0) {
+            HDC dc = GetDC(nullptr);
+            if (dc) {
+                HGDIOBJ oldFont = state.bodyFont ? SelectObject(dc, state.bodyFont) : nullptr;
+                TEXTMETRICW tm{};
+                if (GetTextMetricsW(dc, &tm)) lineH = static_cast<int>(tm.tmHeight + tm.tmExternalLeading);
+                if (oldFont) SelectObject(dc, oldFont);
+                ReleaseDC(nullptr, dc);
+            }
+        }
+        if (lineH > 0 && logH > lineH) logH -= logH % lineH;
+    }
+    state.logRect = RECT{ left, logY, left + contentWidth, logY + logH };
+    place(state.log, left, logY, contentWidth, logH);
+    if (state.log) {
+        wchar_t className[32]{};
+        GetClassNameW(state.log, className, static_cast<int>(sizeof(className) / sizeof(className[0])));
+        if (std::wcscmp(className, MSFTEDIT_CLASS) == 0) {
+            // RichEdit: the control paints its own background, so EM_SETRECT gives
+            // it side padding. Keep the top/bottom at 0 so scrolled lines clip
+            // cleanly at the control edge instead of showing a sliver in the margin.
+            RECT textRect{ S(scale, 8), 0, contentWidth - S(scale, 8), logH };
+            if (textRect.right > textRect.left && textRect.bottom > textRect.top) {
+                SendMessageW(state.log, EM_SETRECT, 0, reinterpret_cast<LPARAM>(&textRect));
+            }
+            scrollLogToEnd(state.log);
+        }
+    }
+    InvalidateRect(hwnd, nullptr, FALSE);
 }
 
 } // namespace
@@ -342,38 +1363,89 @@ std::string guiBackupState(bool exists, const std::string& path)
     return exists ? "backup present: " + path : "no backup yet: " + path;
 }
 
+int guiLogTone(const std::string& line)
+{
+    auto starts = [&line](const char* prefix) { return line.rfind(prefix, 0) == 0; };
+    if (starts("[!]") || starts("  !")) return GuiToneDanger;
+    if (starts("[dry run]") || starts("[update]")) return GuiToneWarning;
+    if (starts("[i]") || starts("  .")) return GuiToneMuted;
+    if (starts("  +")) return GuiToneSuccess;
+    return GuiToneText;
+}
+
+std::vector<int> guiControlIds()
+{
+    return {
+        kIdProfile, kIdDryRun, kIdSpoof, kIdClean, kIdRestore, kIdRefresh, kIdExit,
+        kIdLog, kIdSummary, kIdAdmin, kIdUpdate, kIdElevate, kIdCopyLog, kIdSaveLog,
+        kIdPreview, kIdUpdateApply, kIdTitle, kIdProfileLabel
+    };
+}
+
+std::vector<GuiChip> guiStatusChips(bool admin, bool backupExists)
+{
+    return {
+        GuiChip{ admin ? "elevated: yes" : "elevated: no", admin ? GuiToneSuccess : GuiToneDanger },
+        GuiChip{ backupExists ? "backup: present" : "backup: none", backupExists ? GuiToneSuccess : GuiToneMuted }
+    };
+}
+
 int runGui()
 {
     SetProcessDPIAware();
+    enableProcessDarkMode();
+    for (int i = 0; i < BrCount; ++i) gBrush[i] = CreateSolidBrush(kColor[i]);
+
     INITCOMMONCONTROLSEX icc{};
     icc.dwSize = sizeof(icc);
     icc.dwICC = ICC_STANDARD_CLASSES;
     InitCommonControlsEx(&icc);
+    // 1.7: load the RichEdit 4.1 support before the window is created, so the log
+    // box can colour each line by guiLogTone. Falls back to plain EDIT otherwise.
+    loadRichEdit();
 
-    WNDCLASSW wc{};
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = proc;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
-    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+    wc.hbrBackground = gBrush[BrWindow];
     wc.lpszClassName = L"SpectreGuiWindow";
     wc.style = CS_DBLCLKS;
-    RegisterClassW(&wc);
+    // The window itself is custom painted (no common-controls visual style), so
+    // the classic class is registered first and the job of the dark mode is done
+    // by the explicit palette; RegisterClassExW with the same name would fail
+    // after RegisterClassW, which is harmless here.
+    RegisterClassExW(&wc);
 
-    HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"spectre - HWID spoofer",
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-        CW_USEDEFAULT, CW_USEDEFAULT, 552, 556, nullptr, nullptr, wc.hInstance, nullptr);
-    if (!hwnd) return 1;
-    ShowWindow(hwnd, SW_SHOW);
-    UpdateWindow(hwnd);
-
-    MSG msg{};
-    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        if (!IsDialogMessageW(hwnd, &msg)) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+    const int dpi = systemDpi();
+    RECT rc{ 0, 0, S(dpi, 560), S(dpi, 600) };
+    adjustWindowRect(rc, kWindowStyle, dpi);
+    const std::wstring title = toWide(guiTitle());
+    HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, title.c_str(), kWindowStyle,
+        CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top,
+        nullptr, nullptr, wc.hInstance, nullptr);
+    int result = 0;
+    if (!hwnd) {
+        result = 1;
+    } else {
+        ShowWindow(hwnd, SW_SHOW);
+        UpdateWindow(hwnd);
+        MSG msg{};
+        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            if (!IsDialogMessageW(hwnd, &msg)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
         }
     }
-    return 0;
+    for (int i = 0; i < BrCount; ++i) {
+        if (gBrush[i]) {
+            DeleteObject(gBrush[i]);
+            gBrush[i] = nullptr;
+        }
+    }
+    return result;
 }
 
 } // namespace spectre
