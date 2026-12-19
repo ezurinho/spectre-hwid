@@ -28,6 +28,15 @@ spectre                        open the Windows GUI (default)
 `--profile` sets the option set; `--only` takes precedence when both are given. `--hostname`,
 `--traces`, `--dry-run` and `--new-identity` can still be added on top of a profile.
 
+## Update parsing fix (1.15)
+
+- Real GitHub release JSON nests an `uploader` object inside every asset; the old
+  brace scan stopped at the inner `}` and missed `spectre.exe` / `SHA256SUMS.txt`
+  (`--verify-update` reported "release has no spectre.exe asset"). Asset parsing
+  now reads key/value pairs and skips nested objects, with a realistic fixture test.
+- `spectre --verify-update` now prints the downloaded size and SHA256 prefix.
+- Tests: 1414 checks, 0 failures.
+
 ## Audit diff, identity bundles, verified updates (1.14)
 
 - `spectre --diff FILE`: compares the live audit against a saved `--audit-json` snapshot
@@ -39,7 +48,7 @@ spectre                        open the Windows GUI (default)
   `%ProgramData%\Spectre\identity.seed`.
 - `spectre --verify-update`: runs the full update path (check, download, SHA256 verify)
   and writes nothing to disk, so you can confirm a release before applying it.
-- Tests: 1409 checks, 0 failures.
+- Tests: 1414 checks, 0 failures.
 
 ## Audit JSON + realism score (1.13)
 
@@ -49,7 +58,7 @@ spectre                        open the Windows GUI (default)
 - `spectre --audit-json` prints the same audit as JSON (`summary`, `score`, `suspicious`,
   `verdict`, `entries[]` with `label`, `value`, `present`, `userMode`) for scripts and CI.
 - Pure helpers `auditScore` / `auditScoreLine` / `auditJson` in `src/audit.cpp`, covered by tests
-  (1409 checks, 0 failures).
+  (1414 checks, 0 failures).
 
 ## GUI-first release exe (1.12)
 
@@ -66,7 +75,7 @@ spectre                        open the Windows GUI (default)
     Download and update row, and Copy log / Save log / Run elevated row.
 - `spectre --cli` keeps the classic interactive terminal menu; `spectre --gui` is an
   explicit alias for the window. `spectre --help` lists both.
-- Tests: 1409 checks, 0 failures.
+- Tests: 1414 checks, 0 failures.
 
 ## Stable identity (1.11)
 
@@ -323,4 +332,4 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   audit helpers, UUID v4/v5 shape and vectors, MAC OUI helpers, CHID derivation, serial/product-id
   generators and hex encoding. They do not touch the registry or disk.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
-- Test count: `build\spectre-tests.exe` prints `1409 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `1414 checks, 0 failures`.

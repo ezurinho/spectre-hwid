@@ -828,7 +828,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.14");
+    CHECK(std::string(versionString()) == "1.15");
         CHECK(normalizeVersion("v1.2") == "1.2");
         CHECK(normalizeVersion("V2.0.1") == "2.0.1");
         CHECK(normalizeVersion("1.3") == "1.3");
@@ -857,7 +857,23 @@ int main()
         CHECK(info.exeUrl == "https://example.test/spectre.exe");
         CHECK(info.sumsUrl == "https://example.test/SHA256SUMS.txt");
         CHECK(info.notes.find("Auto update fixed.") != std::string::npos);
-        CHECK(!parseLatestRelease("{\"message\":\"Not Found\"}", info));
+        // 1.14: real GitHub asset objects have nested "uploader":{...} before "name";
+    // the old brace scan stopped at the inner object and missed every asset.
+    {
+        const std::string feed2 = R"({"tag_name":"v9.9","body":"b","assets":[)"
+            R"({"url":"https://api.github.com/repos/e/r/releases/assets/1","id":1,"node_id":"RA_x",)"
+            R"("name":"spectre.exe","label":"","uploader":{"login":"u","id":1,"node_id":"U_x"},"content_type":"application/x-msdownload",)"
+            R"("browser_download_url":"https://example.test/spectre.exe"},)"
+            R"({"url":"https://api.github.com/repos/e/r/releases/assets/2","id":2,)"
+            R"("name":"SHA256SUMS.txt","uploader":{"login":"u"},"browser_download_url":"https://example.test/SHA256SUMS.txt"}]})";
+        UpdateInfo real;
+        CHECK(parseLatestRelease(feed2, real));
+        CHECK(real.latest == "9.9");
+        CHECK(real.exeUrl == "https://example.test/spectre.exe");
+        CHECK(real.sumsUrl == "https://example.test/SHA256SUMS.txt");
+        CHECK(real.available);
+    }
+    CHECK(!parseLatestRelease("{\"message\":\"Not Found\"}", info));
         CHECK(!parseLatestRelease("", info));
 
         UpdateInfo noAsset;
