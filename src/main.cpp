@@ -51,6 +51,7 @@ void usage()
         "\n"
         "  spectre --list                 show the identifiers a fingerprinter reads\n"
         "  spectre --audit                what a fingerprinter sees now: user-mode IDs vs hardware/firmware\n"
+        "  spectre --audit-json           same audit as JSON (score, verdict, entries) for scripts\n"
         "  spectre --spoof [options]      randomize IDs (backup is written first)\n"
         "      --profile <name>           full | quick | stealth (ignored when --only is given)\n"
         "                                   full    registry, smbios, volume, mac, hostname, traces\n"
@@ -367,6 +368,7 @@ int main(int argc, char** argv)
         const char* arg = argv[i];
         if (std::strcmp(arg, "--list") == 0) mode = "list";
         else if (std::strcmp(arg, "--audit") == 0) mode = "audit";
+        else if (std::strcmp(arg, "--audit-json") == 0) mode = "audit-json";
         else if (std::strcmp(arg, "--spoof") == 0) mode = "spoof";
         else if (std::strcmp(arg, "--restore") == 0) mode = "restore";
         else if (std::strcmp(arg, "--clean") == 0) mode = "clean";
@@ -456,7 +458,15 @@ int main(int argc, char** argv)
         std::printf("%s", banner().c_str());
         const std::vector<AuditEntry> entries = collectAudit();
         std::printf("\n%s", auditFormat(entries).c_str());
-        return auditSummaryLine(auditSummarize(entries)).empty() ? 1 : 0;
+        const std::string summary = auditSummaryLine(auditSummarize(entries));
+        const AuditScore score = auditScore(entries);
+        std::printf("\n%s\n%s\n", summary.c_str(), auditScoreLine(score).c_str());
+        return summary.empty() ? 1 : 0;
+    }
+    if (mode == "audit-json") {
+        const std::vector<AuditEntry> entries = collectAudit();
+        std::printf("%s", auditJson(entries).c_str());
+        return 0;
     }
     if (mode == "profiles") return doProfiles();
     if (!profileSave.empty()) return doProfileSave(profileSave, opt);

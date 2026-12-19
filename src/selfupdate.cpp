@@ -14,7 +14,7 @@ namespace spectre {
 
 const char* versionString()
 {
-    return "1.12";
+    return "1.13";
 }
 
 namespace {

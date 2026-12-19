@@ -1,4 +1,4 @@
-# FEATURE-COMPARISON: spectre 1.9 vs popular HWID spoofers (2026-12)
+# FEATURE-COMPARISON: spectre 1.13 vs popular HWID spoofers (2026-12)
 
 Research snapshot (GitHub API + READMEs, Dec 2026). Stars and licenses as read from
 the GitHub API on 2026-12-19. Goal: list every feature the popular open-source tools
@@ -23,7 +23,7 @@ cover and show which ones spectre covers in user mode (no driver, no kernel).
 
 ## Feature matrix
 
-| Feature | Popular tools | spectre 1.9 (user mode) | Notes |
+| Feature | Popular tools | spectre 1.13 (user mode) | Notes |
 |---|---|---|---|
 | MachineGuid / HwProfileGuid / ProductId / SQM / SusClientId | yes | **yes** | plain/braced shapes kept |
 | Setup Pid, WOW6432Node ProductId, DigitalProductId backup | yes | **yes** | activation blob never rewritten |
@@ -43,6 +43,9 @@ cover and show which ones spectre covers in user mode (no driver, no kernel).
 | Trace cleaner (temp, prefetch, DNS/ARP, MRU, BAM, NetworkList, event logs) | yes | **yes** | plus thumbcache/iconcache |
 | NetworkList Wi-Fi profiles | some | **yes** | profiles + signatures |
 | Audit of user vs hardware identifiers | no | **yes** | `--audit`, firmware-vs-cache |
+| Audit JSON + realism score | no | **yes** | `--audit-json`, 0-100 score + verdict (1.13) |
+| Stable identity profile (reuse same IDs across spoofs) | no | **yes** | `--new-identity` rotates, `--restore` clears (1.11) |
+| EAC trace visibility in audit/cleaner | no | **yes** | ErrRpt, ProductsInstalled, TPM quote key, Fortnite logs/crashes (1.10) |
 | Dry run | some | **yes** | every write is previewable |
 | Backup + restore | some | **yes** | atomic JSON, first backup kept |
 | Profiles (full / quick / stealth + custom) | no | **yes** | `--only`, `--profile-save` |

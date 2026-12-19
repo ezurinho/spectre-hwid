@@ -5,6 +5,7 @@ Every value it changes is backed up first, and `--restore` puts the machine back
 
 ```
 spectre --audit                what a fingerprinter sees now: user-mode IDs vs hardware/firmware
+spectre --audit-json           same audit as JSON (score, verdict, entries) for scripts
 spectre --gui                  open the Windows dialog (profile picker, dry run, clean, restore)
 spectre --version              print the version and exit
 spectre --check-update         ask GitHub for the latest release and compare versions
@@ -26,6 +27,16 @@ spectre                        open the Windows GUI (default)
 `--profile` sets the option set; `--only` takes precedence when both are given. `--hostname`,
 `--traces`, `--dry-run` and `--new-identity` can still be added on top of a profile.
 
+## Audit JSON + realism score (1.13)
+
+- `spectre --audit` now ends with a realism line: `realism 44/100  verdict factory  suspicious 3  missing 23`.
+  User-mode entries that are missing or still look factory (`Default string`, all-zero UUIDs,
+  blank serials) lower the score; verdict is `clean`, `mixed` or `factory`.
+- `spectre --audit-json` prints the same audit as JSON (`summary`, `score`, `suspicious`,
+  `verdict`, `entries[]` with `label`, `value`, `present`, `userMode`) for scripts and CI.
+- Pure helpers `auditScore` / `auditScoreLine` / `auditJson` in `src/audit.cpp`, covered by tests
+  (1387 checks, 0 failures).
+
 ## GUI-first release exe (1.12)
 
 - **Double-click `spectre.exe` -> the Windows GUI opens directly, no terminal window.**
@@ -41,7 +52,7 @@ spectre                        open the Windows GUI (default)
     Download and update row, and Copy log / Save log / Run elevated row.
 - `spectre --cli` keeps the classic interactive terminal menu; `spectre --gui` is an
   explicit alias for the window. `spectre --help` lists both.
-- Tests: 1375 checks, 0 failures.
+- Tests: 1387 checks, 0 failures.
 
 ## Stable identity (1.11)
 
@@ -298,4 +309,4 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   audit helpers, UUID v4/v5 shape and vectors, MAC OUI helpers, CHID derivation, serial/product-id
   generators and hex encoding. They do not touch the registry or disk.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
-- Test count: `build\spectre-tests.exe` prints `1375 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `1387 checks, 0 failures`.

@@ -1,6 +1,7 @@
 #include "audit.hpp"
 
 #include <cstdio>
+#include <sstream>
 
 namespace spectre {
 
@@ -113,6 +114,80 @@ std::string auditFormat(const std::vector<AuditEntry>& entries)
     out += auditSummaryLine(auditSummarize(entries));
     out += "\n";
     return out;
+}
+
+std::string auditJson(const std::vector<AuditEntry>& entries)
+{
+    const AuditCounts counts = auditSummarize(entries);
+    std::ostringstream out;
+    out << "{\n  \"summary\": \"" << auditSummaryLine(counts) << "\",\n";
+    const AuditScore score = auditScore(entries);
+    out << "  \"score\": " << score.score << ",\n  \"suspicious\": " << score.suspicious
+        << ",\n  \"verdict\": \"" << score.verdict << "\",\n  \"entries\": [\n";
+    auto esc = [](const std::string& s) {
+        std::string o;
+        for (char c : s) {
+            if (c == '"' || c == '\\') { o += '\\'; o += c; }
+            else if (static_cast<unsigned char>(c) >= 0x20) { o += c; }
+            else { o += ' '; }
+        }
+        return o;
+    };
+    for (size_t i = 0; i < entries.size(); ++i) {
+        const AuditEntry& e = entries[i];
+        out << "    {\"label\": \"" << esc(e.label) << "\", \"value\": \"" << esc(e.value)
+            << "\", \"present\": " << (e.present ? "true" : "false")
+            << ", \"userMode\": " << (auditIsUserMode(e.label) ? "true" : "false") << "}";
+        if (i + 1 < entries.size()) out << ",";
+        out << "\n";
+    }
+    out << "  ]\n}\n";
+    return out.str();
+}
+
+namespace {
+
+bool looksPlaceholder(const std::string& value)
+{
+    if (value.empty()) return true;
+    std::string lower;
+    for (char c : value) lower.push_back(static_cast<char>((c >= 'A' && c <= 'Z') ? c - 'A' + 'a' : c));
+    if (lower.find("default string") != std::string::npos) return true;
+    if (lower.find("to be filled") != std::string::npos) return true;
+    if (lower.find("system serial number") != std::string::npos) return true;
+    if (lower.find("00000000-0000-0000-0000-000000000000") != std::string::npos) return true;
+    return false;
+}
+
+} // namespace
+
+AuditScore auditScore(const std::vector<AuditEntry>& entries)
+{
+    AuditScore out;
+    int userMode = 0;
+    int bad = 0;
+    for (const AuditEntry& e : entries) {
+        if (!auditIsUserMode(e.label)) continue;
+        ++userMode;
+        const bool missing = !e.present || auditValueMissing(e.value);
+        if (missing) { ++out.missing; continue; }
+        if (looksPlaceholder(e.value)) { ++out.suspicious; }
+    }
+    bad = out.missing + out.suspicious * 2;
+    out.score = userMode > 0 ? 100 - (bad * 100) / userMode : 0;
+    if (out.score < 0) out.score = 0;
+    if (bad == 0) out.verdict = "clean";
+    else if (out.score >= 60) out.verdict = "mixed";
+    else out.verdict = "factory";
+    return out;
+}
+
+std::string auditScoreLine(const AuditScore& score)
+{
+    char buffer[160]{};
+    std::snprintf(buffer, sizeof(buffer), "realism %d/100  verdict %s  suspicious %d  missing %d",
+        score.score, score.verdict.c_str(), score.suspicious, score.missing);
+    return buffer;
 }
 
 } // namespace spectre

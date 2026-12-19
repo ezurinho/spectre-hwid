@@ -277,6 +277,33 @@ static void testAuditHelpers()
     CHECK(auditIsUserMode("Hostname"));
     CHECK(auditIsUserMode("ComputerHardwareIds"));
     CHECK(auditIsUserMode("trace EAC registry"));
+    {
+        std::vector<AuditEntry> entries;
+        entries.push_back(AuditEntry{ "registry MachineGuid", "11111111-2222-4333-8444-555555555555", true });
+        entries.push_back(AuditEntry{ "smbios System serial", "Default string", true });
+        entries.push_back(AuditEntry{ "hw CPU cores", "16", true });
+        const AuditScore s = auditScore(entries);
+        // "registry MachineGuid" + "smbios System serial" are user-mode, "hw CPU cores" is not:
+        // 1 suspicious out of 2 user-mode entries => 0/100, verdict factory.
+        CHECK(s.suspicious == 1);
+        CHECK(s.missing == 0);
+        CHECK(s.score == 0);
+        CHECK(s.verdict == "factory");
+        CHECK(auditScoreLine(s).find("realism 0/100") != std::string::npos);
+        std::vector<AuditEntry> clean;
+        clean.push_back(AuditEntry{ "registry MachineGuid", "9e05ec15-5d3a-a91b-809b-c84c79c4c38c", true });
+        CHECK(auditScore(clean).verdict == "clean");
+        CHECK(auditScore(clean).score == 100);
+        std::vector<AuditEntry> factory;
+        factory.push_back(AuditEntry{ "smbios System UUID", "00000000-0000-0000-0000-000000000000", true });
+        factory.push_back(AuditEntry{ "registry Setup Pid", "", true });
+        CHECK(auditScore(factory).verdict == "factory");
+        CHECK(auditScore(factory).score == 0);
+        const std::string json = auditJson(entries);
+        CHECK(json.find("\"score\": 0") != std::string::npos);
+        CHECK(json.find("\"userMode\": true") != std::string::npos);
+        CHECK(json.find("\"label\": \"smbios System serial\"") != std::string::npos);
+    }
     CHECK(!auditIsUserMode("hw CPU cores"));
     CHECK(!auditIsUserMode("hw BIOS"));
     CHECK(!auditIsUserMode("disk0 storage"));
@@ -728,7 +755,7 @@ int main()
 
     // 1.3: auto update helpers (release JSON, version compare, checksum line).
     {
-        CHECK(std::string(versionString()) == "1.12");
+        CHECK(std::string(versionString()) == "1.13");
         CHECK(normalizeVersion("v1.2") == "1.2");
         CHECK(normalizeVersion("V2.0.1") == "2.0.1");
         CHECK(normalizeVersion("1.3") == "1.3");

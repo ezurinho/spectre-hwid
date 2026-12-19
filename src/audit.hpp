@@ -33,6 +33,19 @@ AuditCounts auditSummarize(const std::vector<AuditEntry>& entries);
 // Stable machine-readable one-line summary, e.g.
 // "entries 23, present 21, missing 2, user-mode 14, hardware 9".
 std::string auditSummaryLine(const AuditCounts& counts);
+// 1.13: JSON snapshot of the audit for scripts/tooling (label, value, present, userMode).
+std::string auditJson(const std::vector<AuditEntry>& entries);
+// 1.13: 0-100 realism score: how natural the user-mode IDs look. Penalises
+// all-zero GUIDs, "Default string" serials, placeholder memory serials and
+// blank user-mode fields (everything a spoofer should have replaced).
+struct AuditScore {
+    int score = 0;        // 0..100
+    int suspicious = 0;   // user-mode entries that still look like factory/placeholder values
+    int missing = 0;      // user-mode entries missing
+    std::string verdict;  // "clean" | "mixed" | "factory"
+};
+AuditScore auditScore(const std::vector<AuditEntry>& entries);
+std::string auditScoreLine(const AuditScore& score);
 
 // True when the value is a spoofable-id placeholder we never want to print
 // as if it were a real identifier (empty or the "(...)" markers).
