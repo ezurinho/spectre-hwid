@@ -24,6 +24,9 @@ struct UpdateInfo {
 
 const char* versionString();                 // "1.3"
 
+// 1.23: SHA-256 of a byte string as lowercase hex (BCrypt). Empty on failure.
+std::string sha256Hex(const std::string& data);
+
 // Pure helpers (covered by tests.cpp).
 // "v1.2" -> "1.2"; "release-1.2.0" -> "1.2.0"; anything else -> "".
 std::string normalizeVersion(const std::string& tag);

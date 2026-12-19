@@ -100,6 +100,7 @@ void usage()
         "  spectre --profile-export FILE  write custom profiles (name|flags|description lines)\n"
         "  spectre --profile-import FILE  merge custom profiles from a --profile-export file\n"
         "  spectre --restore              put back everything from the backup\n"
+        "  spectre --backup-status        show backup size, checksum state and contents\n"
         "  spectre --clean                clear temp, prefetch, D3DSCache, crash dumps/WER, DNS/ARP,\n"
         "                                 event logs and RDP / RunMRU / RecentDocs / UserAssist /\n"
         "                                 MountPoints2 / BAM registry traces\n"
@@ -276,11 +277,33 @@ bool doSpoof(const SpoofOptions& opt)
     return report.ok();
 }
 
-bool doRestore()
+bool doBackupStatus()
+{
+    Backup backup;
+    const BackupHealth h = backup.health();
+    std::printf("[backup] %s\n", backup.path().c_str());
+    std::printf("  %s\n", h.line.c_str());
+    if (h.present) {
+        std::printf("  created: %s\n", h.created.empty() ? "?" : h.created.c_str());
+        std::printf("  registry entries: %d, boot sectors: %d, hostname: %s\n",
+            h.registry, h.sectors, h.hostname ? "yes" : "no");
+        if (h.productId) std::printf("  note: contains DigitalProductId bytes (plaintext, admin-only folder)\n");
+        std::printf("  sha256: %s\n", h.sha256.c_str());
+    }
+    return true;
+}
+
+bool doRestore(bool force)
 {
     Backup backup;
     if (!backup.exists()) {
         std::printf("[!] no backup at %s - nothing to restore\n", backup.path().c_str());
+        return false;
+    }
+    backup.loadOrCreate();
+    if (!restoreAllowed(!backup.verifyIntegrity(), force)) {
+        std::printf("[!] %s changed since Spectre wrote it (checksum mismatch).\n", backup.path().c_str());
+        std::printf("    Restoring a modified backup can write wrong values. Run --backup-status, or use --restore --force.\n");
         return false;
     }
     const SpoofReport report = runRestore(backup);
@@ -353,7 +376,7 @@ int interactive()
             doClean();
             break;
         case 7:
-            doRestore();
+            doRestore(false);
             break;
         case 8:
             opt.dryRun = true;
@@ -410,6 +433,7 @@ int main(int argc, char** argv)
     std::string profileDelete;
     std::string profileExport;
     std::string profileImport;
+    bool flagForce = false;
 
     for (int i = 1; i < argc; ++i) {
         const char* arg = argv[i];
@@ -420,6 +444,8 @@ int main(int argc, char** argv)
     else if (std::strcmp(arg, "--audit-reset") == 0) mode = "audit-reset";
         else if (std::strcmp(arg, "--spoof") == 0) mode = "spoof";
         else if (std::strcmp(arg, "--restore") == 0) mode = "restore";
+        else if (std::strcmp(arg, "--backup-status") == 0) mode = "backup-status";
+        else if (std::strcmp(arg, "--force") == 0) flagForce = true;
         else if (std::strcmp(arg, "--clean") == 0) mode = "clean";
         else if (std::strcmp(arg, "--profiles") == 0) mode = "profiles";
         else if (std::strcmp(arg, "--gui") == 0) mode = "gui";
@@ -803,7 +829,8 @@ int main(int argc, char** argv)
     if (!requireAdmin(argc, argv)) return isAdmin() ? 1 : 0;
 
     if (mode == "spoof") return doSpoof(opt) ? 0 : 1;
-    if (mode == "restore") return doRestore() ? 0 : 1;
+    if (mode == "backup-status") return doBackupStatus() ? 0 : 1;
+    if (mode == "restore") return doRestore(flagForce) ? 0 : 1;
     if (mode == "clean") return doClean() ? 0 : 1;
     return 0;
 }

@@ -1017,7 +1017,34 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.22");
+    CHECK(std::string(versionString()) == "1.23");
+
+    // 1.23: backup integrity (pure helpers).
+    {
+        const std::string sample = R"({"version":1,"created":"2026-12-19","hostname":"PC-1","registry":[{"root":"HKLM","path":"a","name":"MachineGuid"},{"root":"HKLM","path":"b","name":"DigitalProductId"}],"boot_sectors":[{"volume":"C:","sector":"00"}]})";
+        const std::string digest = sha256Hex(sample);
+        CHECK(digest.size() == 64);
+        CHECK(digest == sha256Hex(sample));
+        CHECK(digest != sha256Hex(sample + " "));
+        CHECK(sha256Hex("").size() == 64);
+        const BackupHealth ok = backupHealth(sample, digest + "  backup.json\n");
+        CHECK(ok.present && ok.sidecar && ok.verified);
+        CHECK(ok.registry == 2 && ok.sectors == 1 && ok.hostname && ok.productId);
+        CHECK(ok.line.find("verified") == 0 && ok.line.find("2 registry") != std::string::npos);
+        const BackupHealth bad = backupHealth(sample + "x", digest + "  backup.json\n");
+        CHECK(bad.present && bad.sidecar && !bad.verified);
+        CHECK(bad.line.find("CHANGED") != std::string::npos);
+        const BackupHealth legacy = backupHealth(sample, "");
+        CHECK(legacy.present && !legacy.sidecar && !legacy.verified);
+        CHECK(legacy.line.find("unverified") != std::string::npos);
+        const BackupHealth none = backupHealth("", "");
+        CHECK(!none.present && none.line == "no backup yet");
+        const BackupHealth broken = backupHealth("{not json", "");
+        CHECK(broken.line.find("not valid JSON") != std::string::npos);
+        CHECK(!restoreAllowed(true, false));
+        CHECK(restoreAllowed(true, true));
+        CHECK(restoreAllowed(false, false));
+    }
         CHECK(normalizeVersion("v1.2") == "1.2");
         CHECK(normalizeVersion("V2.0.1") == "2.0.1");
         CHECK(normalizeVersion("1.3") == "1.3");

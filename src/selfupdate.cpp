@@ -14,7 +14,7 @@ namespace spectre {
 
 const char* versionString()
 {
-    return "1.22";
+    return "1.23";
 }
 
 namespace {
@@ -250,6 +250,8 @@ bool winHttpGet(const std::wstring& url, std::string& body, std::string& error, 
     return ok;
 }
 
+} // namespace
+
 std::string sha256Hex(const std::string& data)
 {
     BCRYPT_ALG_HANDLE alg = nullptr;
@@ -276,6 +278,8 @@ std::string sha256Hex(const std::string& data)
     BCryptCloseAlgorithmProvider(alg, 0);
     return out;
 }
+
+namespace {
 
 } // namespace
 
@@ -439,7 +443,7 @@ bool verifyUpdate(const UpdateInfo& info, std::string& message)
         message = "spectre.exe download failed (" + error + ")";
         return false;
     }
-    const std::string actual = sha256Hex(binary);
+    const std::string actual = ::spectre::sha256Hex(binary);
     if (actual.empty() || lower(actual) != expected) {
         message = "checksum mismatch: expected " + expected + ", got " + (actual.empty() ? "?" : actual);
         return false;
@@ -480,7 +484,7 @@ bool applyUpdate(const UpdateInfo& info, std::string& message)
         message = "spectre.exe download failed (" + error + ")";
         return false;
     }
-    const std::string actual = sha256Hex(binary);
+    const std::string actual = ::spectre::sha256Hex(binary);
     if (actual.empty() || lower(actual) != expected) {
         message = "checksum mismatch: expected " + expected + ", got " + (actual.empty() ? "?" : actual);
         return false;

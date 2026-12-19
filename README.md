@@ -296,6 +296,21 @@ The Windows dialog is DPI aware (`SetProcessDPIAware`), shows the version in its
 **Run elevated** (relaunches `spectre --gui` through the Windows UAC prompt; disabled when already
 elevated). `spectre --version` prints the built-in version and exits.
 
+## Backup integrity checks (1.23)
+
+- `Backup::save()` now writes a sidecar `%ProgramData%\Spectre\backup.json.sha256`
+  (SHA-256 of the exact backup bytes, moved atomically) next to `backup.json`.
+- `spectre --backup-status` prints the backup path, digest, created date, how many
+  registry entries and boot sectors it holds, whether a hostname is saved, and warns
+  when it contains plaintext `DigitalProductId` bytes.
+- `Backup::verifyIntegrity()` checks the sidecar before every load and before
+  `--restore`. A backup that changed after Spectre wrote it (checksum mismatch) is
+  reported as `CHANGED` and `--restore` refuses to write it unless `--restore --force`
+  is given, so a hand-edited or corrupted backup cannot silently restore wrong values.
+  Legacy backups without a sidecar still restore normally (shown as `integrity unverified`).
+- Pure helpers `backupHealth()` and `restoreAllowed()` covered by tests
+  (verified, mismatch, legacy, missing, broken JSON, force gate).
+
 ## Atomic backup (1.4)
 
 `Backup::save()` now writes `%ProgramData%\Spectre\backup.json.tmp` and then moves it over
