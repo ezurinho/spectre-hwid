@@ -94,7 +94,9 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
+- Version: **1.1** (custom profiles). The build reports it through `--profiles` and saved profile files under `%ProgramData%\Spectre\profiles.txt`.
 - Tests: `tests.bat` covers SMBIOS table patching (types 1/2/3 and the type 4 processor
   ID), UUID shape, serial/MAC/product-id generators and hex encoding. They do not touch the
   registry or disk.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
+- Test count: `build\spectre-tests.exe` prints `326 checks, 0 failures`.
