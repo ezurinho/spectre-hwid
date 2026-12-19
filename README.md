@@ -5,6 +5,10 @@ Every value it changes is backed up first, and `--restore` puts the machine back
 
 ```
 spectre --list                 show the identifiers a fingerprinter reads
+spectre --profiles             list built-in profiles and saved custom profiles
+spectre --profile-save mine --only registry,mac --traces   save a custom profile
+spectre --profile-delete mine  remove a custom profile
+spectre --spoof --profile mine run the saved profile (with --dry-run to preview)
 spectre --spoof                randomize all supported identifiers
 spectre --spoof --profile full     registry + SMBIOS + volume + MAC + hostname + traces
 spectre --spoof --profile quick    registry + MAC + volume (no SMBIOS, no traces)
@@ -16,6 +20,17 @@ spectre                        interactive menu
 
 `--profile` sets the option set; `--only` takes precedence when both are given. `--hostname`,
 `--traces` and `--dry-run` can still be added on top of a profile.
+
+## Custom profiles (1.1)
+
+Built-in profiles are `full`, `quick` and `stealth`. You can also save your own:
+`spectre --profile-save mine --only registry,mac --traces` writes `mine` to
+`%ProgramData%\Spectre\profiles.txt` (one line per profile, `name|rsvmht|description`, the
+six flag positions are registry, smbios, volume, mac, hostname, traces). `spectre --profiles`
+lists built-ins and customs with their switches; `spectre --profile-delete NAME` removes a
+custom profile. Built-in names cannot be overwritten or removed, names are limited to 24
+letters, digits, `-` and `_`, and unknown switches are rejected. `--spoof --profile mine`
+uses the saved switches; `--dry-run` still reports what would change without writing.
 
 ## What it changes
 

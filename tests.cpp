@@ -1,5 +1,6 @@
 // Pure-helper tests: no registry, no disk, no elevation needed.
 #include "smbios.hpp"
+#include "config.hpp"
 #include "util.hpp"
 
 #include <cstdio>
@@ -295,6 +296,24 @@ int main()
     CHECK(hexDecode("005aff10") == data);
     CHECK(hexDecode("zz").empty());
     CHECK(hexDecode("abc").empty());
+
+    // Profiles: --only parsing feeds custom profiles, and every built-in is listed.
+    {
+        SpoofOptions o;
+        CHECK(applyOnlyList("registry,mac", o));
+        CHECK(o.registry && o.mac && !o.smbios && !o.volume && !o.hostname);
+        CHECK(!applyOnlyList("registry,bogus", o));
+        const std::vector<ProfileEntry> builtins = builtinProfiles();
+        CHECK(builtins.size() == 3);
+        bool hasFull = false, hasQuick = false, hasStealth = false;
+        for (const auto& entry : builtins) {
+            if (entry.name == "full") hasFull = entry.options.hostname && entry.options.traces;
+            if (entry.name == "quick") hasQuick = !entry.options.smbios && !entry.options.traces;
+            if (entry.name == "stealth") hasStealth = !entry.options.hostname && entry.options.traces;
+        }
+        CHECK(hasFull && hasQuick && hasStealth);
+        CHECK(profilesPath().find("Spectre") != std::string::npos);
+    }
 
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);
     return gFailures == 0 ? 0 : 1;

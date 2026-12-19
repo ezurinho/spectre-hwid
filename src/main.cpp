@@ -1,4 +1,5 @@
 #include "spoofer.hpp"
+#include "config.hpp"
 #include "util.hpp"
 
 #include <cstdio>
@@ -24,6 +25,10 @@ void usage()
         "      --hostname                 also rename the computer\n"
         "      --traces                   also clean local traces after spoofing\n"
         "      --dry-run                  report what would change, write nothing\n"
+        "  spectre --profiles             list built-in and saved custom profiles\n"
+        "  spectre --profile-save NAME [--profile full|quick|stealth] [--only <list>] [--traces] [--hostname]\n"
+        "                                 save the switches as a custom profile\n"
+        "  spectre --profile-delete NAME  remove a custom profile\n"
         "  spectre --restore              put back everything from the backup\n"
         "  spectre --clean                clear temp, prefetch, D3DSCache, crash dumps/WER, DNS/ARP,\n"
         "                                 event logs and RDP / RunMRU / RecentDocs / UserAssist /\n"
@@ -87,7 +92,70 @@ bool applyProfile(const std::string& name, SpoofOptions& opt)
         opt.traces = true;
         return true;
     }
+    std::string error;
+    std::vector<ProfileEntry> all = loadProfiles();
+    for (const auto& entry : all) {
+        if (entry.name == name) {
+            const bool dry = opt.dryRun;
+            opt = entry.options;
+            opt.dryRun = dry;
+            return true;
+        }
+    }
     return false;
+}
+
+std::string optionsSummary(const SpoofOptions& o)
+{
+    std::string out;
+    auto add = [&](bool on, const char* name) {
+        if (!on) return;
+        if (!out.empty()) out += ",";
+        out += name;
+    };
+    add(o.registry, "registry");
+    add(o.smbios, "smbios");
+    add(o.volume, "volume");
+    add(o.mac, "mac");
+    add(o.hostname, "hostname");
+    add(o.traces, "traces");
+    return out.empty() ? "none" : out;
+}
+
+int doProfiles()
+{
+    std::vector<ProfileEntry> all = loadProfiles();
+    std::printf("\nPROFILES\n");
+    for (const auto& entry : all) {
+        std::printf("  %-12s %-6s %s\n", entry.name.c_str(),
+            entry.custom ? "custom" : "builtin", entry.description.c_str());
+        std::printf("               %s\n", optionsSummary(entry.options).c_str());
+    }
+    const std::string path = profilesPath();
+    std::printf("[i] custom profiles file: %s\n", path.c_str());
+    return 0;
+}
+
+int doProfileSave(const std::string& name, const SpoofOptions& base)
+{
+    std::string error;
+    if (!saveCustomProfile(name, optionsSummary(base), base, error)) {
+        std::printf("[!] %s\n", error.c_str());
+        return 1;
+    }
+    std::printf("[+] profile %s saved: %s\n", name.c_str(), optionsSummary(base).c_str());
+    return 0;
+}
+
+int doProfileDelete(const std::string& name)
+{
+    std::string error;
+    if (!removeCustomProfile(name, error)) {
+        std::printf("[!] %s\n", error.c_str());
+        return 1;
+    }
+    std::printf("[+] profile %s removed\n", name.c_str());
+    return 0;
 }
 
 SpoofOptions parseOnly(const std::string& list, bool& valid)
@@ -239,6 +307,8 @@ int main(int argc, char** argv)
     bool flagHostname = false;
     bool flagTraces = false;
     bool flagDryRun = false;
+    std::string profileSave;
+    std::string profileDelete;
 
     for (int i = 1; i < argc; ++i) {
         const char* arg = argv[i];
@@ -246,6 +316,15 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--spoof") == 0) mode = "spoof";
         else if (std::strcmp(arg, "--restore") == 0) mode = "restore";
         else if (std::strcmp(arg, "--clean") == 0) mode = "clean";
+        else if (std::strcmp(arg, "--profiles") == 0) mode = "profiles";
+        else if (std::strcmp(arg, "--profile-save") == 0) {
+            if (i + 1 >= argc) { std::printf("[!] --profile-save needs a name\n"); return 1; }
+            profileSave = argv[++i];
+        }
+        else if (std::strcmp(arg, "--profile-delete") == 0) {
+            if (i + 1 >= argc) { std::printf("[!] --profile-delete needs a name\n"); return 1; }
+            profileDelete = argv[++i];
+        }
         else if (std::strcmp(arg, "--help") == 0 || std::strcmp(arg, "-h") == 0) { usage(); return 0; }
         else if (std::strcmp(arg, "--hostname") == 0) flagHostname = true;
         else if (std::strcmp(arg, "--traces") == 0) flagTraces = true;
@@ -298,6 +377,9 @@ int main(int argc, char** argv)
         printIdentifiers();
         return 0;
     }
+    if (mode == "profiles") return doProfiles();
+    if (!profileSave.empty()) return doProfileSave(profileSave, opt);
+    if (!profileDelete.empty()) return doProfileDelete(profileDelete);
 
     if (mode.empty()) {
         if (!requireAdmin(argc, argv)) return isAdmin() ? 1 : 0;

@@ -14,7 +14,7 @@ if errorlevel 1 popd & exit /b 1
 if not exist build mkdir build
 cl /nologo /std:c++20 /EHsc /W4 /permissive- /utf-8 /O2 /MD ^
   /I src /I third_party/json ^
-  src\main.cpp src\util.cpp src\smbios.cpp src\backup.cpp src\spoofer.cpp ^
+  src\main.cpp src\util.cpp src\smbios.cpp src\backup.cpp src\spoofer.cpp src\config.cpp ^
   /Fe:build\spectre.exe /Fo:build\ ^
   /link advapi32.lib bcrypt.lib shell32.lib
 if errorlevel 1 popd & exit /b 1
