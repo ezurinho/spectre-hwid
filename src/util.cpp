@@ -721,6 +721,11 @@ std::string exeDir()
 
 std::string dataDir()
 {
+    // 1.20: SPECTRE_DATA_DIR overrides the state folder so tests/CI can run
+    // --audit-score / --audit-reset without touching %ProgramData%\Spectre.
+    wchar_t overrideBuf[MAX_PATH]{};
+    const DWORD overrideLen = GetEnvironmentVariableW(L"SPECTRE_DATA_DIR", overrideBuf, MAX_PATH);
+    if (overrideLen && overrideLen < MAX_PATH) return utf8(std::wstring(overrideBuf, overrideLen));
     wchar_t buffer[MAX_PATH]{};
     const DWORD n = GetEnvironmentVariableW(L"ProgramData", buffer, MAX_PATH);
     std::wstring base = n ? std::wstring(buffer, n) : L"C:\\ProgramData";

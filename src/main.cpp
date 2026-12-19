@@ -6,13 +6,22 @@
 
 #include <cstdio>
 #include <cstring>
+#include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 using namespace spectre;
 
 namespace {
+
+// 1.20: audit score history (one "<epoch> <score> <verdict>" line per run).
+std::string historyPath()
+{
+    return dataDir() + "\\audit-history.txt";
+}
 
 // 1.12: GUI-subsystem exe. Double-click (no args) opens the window with no
 // terminal; CLI invocations attach to the calling terminal so --help, --audit,
@@ -56,6 +65,8 @@ void usage()
         "  spectre --audit-json           same audit as JSON (score, verdict, entries) for scripts\n"
         "  spectre --diff FILE            compare the current audit against a saved --audit-json snapshot\n"
         "  spectre --audit-compare A B    compare realism scores of two --audit-json snapshots\n"
+        "  spectre --audit-score          record the current realism score and print the trend\n"
+        "  spectre --audit-reset          clear the stored audit score history\n"
         "  spectre --export FILE          export the identity seed bundle (portable, v1)\n"
         "  spectre --import FILE          import an identity seed bundle written by --export\n"
         "  spectre --verify-update        check + download + SHA256 verify the latest exe, write nothing\n"
@@ -405,6 +416,8 @@ int main(int argc, char** argv)
         if (std::strcmp(arg, "--list") == 0) mode = "list";
         else if (std::strcmp(arg, "--audit") == 0) mode = "audit";
         else if (std::strcmp(arg, "--audit-json") == 0) mode = "audit-json";
+    else if (std::strcmp(arg, "--audit-score") == 0) mode = "audit-score";
+    else if (std::strcmp(arg, "--audit-reset") == 0) mode = "audit-reset";
         else if (std::strcmp(arg, "--spoof") == 0) mode = "spoof";
         else if (std::strcmp(arg, "--restore") == 0) mode = "restore";
         else if (std::strcmp(arg, "--clean") == 0) mode = "clean";
@@ -533,6 +546,44 @@ int main(int argc, char** argv)
     if (mode == "audit-json") {
         const std::vector<AuditEntry> entries = collectAudit();
         std::printf("%s", auditJson(entries).c_str());
+        return 0;
+    }
+    if (mode == "audit-reset") {
+        { std::error_code ec; std::filesystem::remove(std::filesystem::path(widen(historyPath())), ec); }
+        std::printf("[audit-score] history cleared (%s)\n", historyPath().c_str());
+        return 0;
+    }
+    if (mode == "audit-score") {
+        const std::vector<AuditEntry> entries = collectAudit();
+        const AuditScore scored = auditScore(entries);
+        std::vector<AuditHistoryEntry> history;
+        {
+            std::ifstream in(widen(historyPath()));
+            std::string line;
+            while (std::getline(in, line)) {
+                AuditHistoryEntry parsed;
+                if (auditHistoryParse(line, &parsed)) history.push_back(parsed);
+            }
+        }
+        AuditHistoryEntry entry;
+        entry.epoch = static_cast<long long>(std::time(nullptr));
+        entry.score = scored.score;
+        entry.verdict = scored.verdict;
+        history.push_back(entry);
+        while (history.size() > 100) history.erase(history.begin());
+        {
+            ensureDir(dataDir());
+            std::ofstream out(widen(historyPath()), std::ios::binary | std::ios::trunc);
+            for (const AuditHistoryEntry& h : history) out << auditHistoryLine(h) << "\n";
+        }
+        const AuditTrend trend = auditTrend(history);
+        std::printf("%s", banner().c_str());
+        std::printf("\nrealism %d/100  verdict %s  runs %zu\n", trend.current, scored.verdict.c_str(), history.size());
+        if (trend.hasPrevious)
+            std::printf("trend %s (delta %+d)  best %d\n", trend.direction.c_str(), trend.delta, trend.best);
+        else
+            std::printf("trend baseline (first recorded score)\n");
+        std::printf("[audit-score] saved to %s\n", historyPath().c_str());
         return 0;
     }
     if (!diffPath.empty()) {

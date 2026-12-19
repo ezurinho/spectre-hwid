@@ -303,6 +303,35 @@ static void testAuditHelpers()
         CHECK(delta == 0);
         CHECK(auditCompareLine(before, after) == "improved by 32");
     }
+    // 1.20: audit score history + trend helpers
+    {
+        AuditHistoryEntry e;
+        CHECK(auditHistoryParse("1700000000 64 mixed", &e));
+        CHECK(e.epoch == 1700000000LL && e.score == 64 && e.verdict == "mixed");
+        CHECK(auditHistoryLine(e) == "1700000000 64 mixed");
+        CHECK(auditHistoryParse("garbage", &e) == false);
+        AuditHistoryEntry clamped;
+        CHECK(auditHistoryParse("1 250 clean", &clamped) && clamped.score == 100);
+        CHECK(auditHistoryParse("1 -5 factory", &clamped) && clamped.score == 0);
+        const AuditTrend empty = auditTrend({});
+        CHECK(empty.direction == "baseline" && !empty.hasPrevious && empty.current == 0);
+        std::vector<AuditHistoryEntry> h;
+        h.push_back({ 1, 40, "factory" });
+        const AuditTrend first = auditTrend(h);
+        CHECK(first.direction == "baseline" && !first.hasPrevious && first.current == 40 && first.best == 40);
+        h.push_back({ 2, 55, "factory" });
+        AuditTrend t2 = auditTrend(h);
+        CHECK(t2.hasPrevious && t2.direction == "improving" && t2.delta == 15 && t2.best == 55);
+        h.push_back({ 3, 70, "mixed" });
+        AuditTrend t3 = auditTrend(h);
+        CHECK(t3.direction == "improving" && t3.best == 70 && t3.current == 70);
+        h.push_back({ 4, 60, "mixed" });
+        AuditTrend t4 = auditTrend(h);
+        CHECK(t4.direction == "declining" && t4.delta == -10 && t4.best == 70 && t4.current == 60);
+        h.push_back({ 5, 60, "mixed" });
+        AuditTrend t5 = auditTrend(h);
+        CHECK(t5.direction == "stable" && t5.delta == 0);
+    }
         std::vector<AuditEntry> clean;
         clean.push_back(AuditEntry{ "registry MachineGuid", "9e05ec15-5d3a-a91b-809b-c84c79c4c38c", true });
         CHECK(auditScore(clean).verdict == "clean");
@@ -952,7 +981,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.19");
+    CHECK(std::string(versionString()) == "1.20");
         CHECK(normalizeVersion("v1.2") == "1.2");
         CHECK(normalizeVersion("V2.0.1") == "2.0.1");
         CHECK(normalizeVersion("1.3") == "1.3");

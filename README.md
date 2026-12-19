@@ -31,6 +31,19 @@ spectre                        open the Windows GUI (default)
 `--profile` sets the option set; `--only` takes precedence when both are given. `--hostname`,
 `--traces`, `--dry-run` and `--new-identity` can still be added on top of a profile.
 
+## Audit score history (1.20)
+
+- **`spectre --audit-score`**: records the current realism score into
+  `%ProgramData%\Spectre\audit-history.txt` (one `<epoch> <score> <verdict>` line per run,
+  keeps the last 100) and prints `realism N/100`, the run count and the trend
+  (`improving` / `declining` / `stable` with the signed delta and best score).
+- **`spectre --audit-reset`**: clears the stored history.
+- `SPECTRE_DATA_DIR` env var overrides the state folder (`%ProgramData%\Spectre` by default),
+  so scripts/CI can run `--audit-score` / `--audit-reset` against a temp folder.
+- Pure helpers `auditHistoryLine`, `auditHistoryParse`, `auditTrend` covered by tests
+  (parse/clamp, baseline vs improving/declining/stable, best score).
+- Tests: 1477 checks, 0 failures.
+
 ## Guard profile + audit compare (1.19)
 
 - **`guard` profile** (built-in, CLI `--profile guard` and GUI picker) and `--guard` flag:

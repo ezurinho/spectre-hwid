@@ -63,6 +63,26 @@ std::string auditDiffFormat(const std::vector<AuditDiffLine>& lines);
 // (B.score - A.score).
 std::string auditCompareLine(const AuditScore& before, const AuditScore& after, int* delta = nullptr);
 
+// 1.20: history of audit realism scores for `--audit-score` (one line per run:
+// "<epoch> <score> <verdict>"). Pure helpers so the trend is unit tested.
+struct AuditHistoryEntry {
+    long long epoch = 0;
+    int score = 0;
+    std::string verdict;
+};
+std::string auditHistoryLine(const AuditHistoryEntry& entry);
+bool auditHistoryParse(const std::string& line, AuditHistoryEntry* out);
+// Trend over the last N entries: current score, best score, delta vs previous
+// ("+N" / "-N" / "0") and "improving" | "declining" | "stable".
+struct AuditTrend {
+    bool hasPrevious = false;
+    int current = 0;
+    int best = 0;
+    int delta = 0;
+    std::string direction; // "improving" | "declining" | "stable" | "baseline"
+};
+AuditTrend auditTrend(const std::vector<AuditHistoryEntry>& history);
+
 // True when the value is a spoofable-id placeholder we never want to print
 // as if it were a real identifier (empty or the "(...)" markers).
 bool auditValueMissing(const std::string& value);

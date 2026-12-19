@@ -250,4 +250,48 @@ std::string auditCompareLine(const AuditScore& before, const AuditScore& after, 
     return "unchanged";
 }
 
+std::string auditHistoryLine(const AuditHistoryEntry& entry)
+{
+    return std::to_string(entry.epoch) + " " + std::to_string(entry.score) + " " + entry.verdict;
+}
+
+bool auditHistoryParse(const std::string& line, AuditHistoryEntry* out)
+{
+    long long epoch = 0;
+    int score = 0;
+    char verdict[32]{};
+    if (std::sscanf(line.c_str(), "%lld %d %31s", &epoch, &score, verdict) != 3) return false;
+    if (score < 0) score = 0;
+    if (score > 100) score = 100;
+    AuditHistoryEntry entry;
+    entry.epoch = epoch;
+    entry.score = score;
+    entry.verdict = verdict;
+    if (out) *out = entry;
+    return true;
+}
+
+AuditTrend auditTrend(const std::vector<AuditHistoryEntry>& history)
+{
+    AuditTrend trend;
+    if (history.empty()) {
+        trend.direction = "baseline";
+        return trend;
+    }
+    trend.current = history.back().score;
+    trend.best = history.back().score;
+    for (const AuditHistoryEntry& entry : history)
+        if (entry.score > trend.best) trend.best = entry.score;
+    if (history.size() < 2) {
+        trend.direction = "baseline";
+        return trend;
+    }
+    trend.hasPrevious = true;
+    trend.delta = history.back().score - history[history.size() - 2].score;
+    if (trend.delta > 0) trend.direction = "improving";
+    else if (trend.delta < 0) trend.direction = "declining";
+    else trend.direction = "stable";
+    return trend;
+}
+
 } // namespace spectre
