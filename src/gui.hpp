@@ -57,4 +57,12 @@ std::string guiRgbLabel(bool on);
 bool guiParseRgb(const std::string& text);
 void guiHueToRgb(double phase, int& r, int& g, int& b, float saturation = 0.70f, float value = 0.96f);
 
+// 1.21: GUI theme ("glass" default: animated backdrop + glossy owner-draw buttons;
+// "classic": flat dark). Persisted as the 3rd token of ui.txt; old files keep "glass".
+std::string guiThemeLabel(bool glass);
+bool guiParseTheme(const std::string& text);
+// Backdrop gradient color at normalized position (0..1 left->right, 0..1 top->bottom)
+// for a phase in [0,1) (animated). Pure, tested.
+void guiBackdropAt(double x, double y, double phase, int& r, int& g, int& b);
+
 } // namespace spectre

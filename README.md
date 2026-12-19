@@ -31,6 +31,20 @@ spectre                        open the Windows GUI (default)
 `--profile` sets the option set; `--only` takes precedence when both are given. `--hostname`,
 `--traces`, `--dry-run` and `--new-identity` can still be added on top of a profile.
 
+## Glass theme with animated backdrop (1.21)
+
+- New **Theme: Glass / Classic** button next to RGB and the mode toggle (both views,
+  persisted as the third line of `%ProgramData%\Spectre\ui.txt`; old files keep the
+  `glass` default). Glass is the new default: an **animated purple/blue gradient
+  backdrop** (two drifting light blobs, redrawn on the 80 ms tick) plus **glossy
+  owner-draw buttons** with a top highlight, glow ring and dark text on the primary
+  action. Classic keeps the flat dark surface.
+- Pure helpers `guiBackdropAt`, `guiThemeLabel`, `guiParseTheme` covered by tests
+  (determinism, phase animation, color bounds); control id 121 added to `guiControlIds`.
+- Verified with real GUI captures: glass backdrop, glossy buttons and the Theme button
+  render without clipping or overlap in Simple view.
+- Tests: 1477 checks, 0 failures.
+
 ## Audit score history (1.20)
 
 - **`spectre --audit-score`**: records the current realism score into

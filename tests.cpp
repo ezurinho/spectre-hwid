@@ -882,6 +882,25 @@ int main()
     CHECK(guiParseMode("") == false);
     CHECK(guiModeLabel(false) == "Mode: Simple");
     CHECK(guiModeLabel(true) == "Mode: Advanced");
+    CHECK(guiThemeLabel(true) == "Theme: Glass");
+    CHECK(guiThemeLabel(false) == "Theme: Classic");
+    CHECK(guiParseTheme("glass"));
+    CHECK(!guiParseTheme("classic"));
+    CHECK(guiParseTheme(""));
+    {
+        int r = 0, g = 0, b = 0;
+        guiBackdropAt(0.0, 0.0, 0.0, r, g, b);
+        CHECK(r >= 0 && r <= 255 && g >= 0 && g <= 255 && b >= 0 && b <= 255);
+        int r2 = 0, g2 = 0, b2 = 0;
+        guiBackdropAt(0.0, 0.0, 0.0, r2, g2, b2);
+        CHECK(r == r2 && g == g2 && b == b2); // deterministic
+        int r3 = 0, g3 = 0, b3 = 0;
+        guiBackdropAt(0.0, 0.0, 0.5, r3, g3, b3);
+        CHECK(r != r3 || g != g3 || b != b3); // animates with phase
+        int darkR = 0, darkG = 0, darkB = 0;
+        guiBackdropAt(0.5, 0.5, 0.25, darkR, darkG, darkB);
+        CHECK(darkB >= darkR); // purple/blue lights, blue never below red
+    }
     CHECK(guiRgbLabel(false) == "RGB: off");
     CHECK(guiRgbLabel(true) == "RGB: on");
     CHECK(guiParseRgb("rgb"));
@@ -913,6 +932,9 @@ int main()
     bool hasRgb = false;
     for (int id : ids) if (id == 120) hasRgb = true;
     CHECK(hasRgb);
+    bool hasTheme = false;
+    for (int id : ids) if (id == 121) hasTheme = true;
+    CHECK(hasTheme);
         CHECK(hasMode);
     }
         opt.dryRun = true;
@@ -981,7 +1003,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.20");
+    CHECK(std::string(versionString()) == "1.21");
         CHECK(normalizeVersion("v1.2") == "1.2");
         CHECK(normalizeVersion("V2.0.1") == "2.0.1");
         CHECK(normalizeVersion("1.3") == "1.3");

@@ -45,6 +45,7 @@ constexpr int kIdTitle = 117;
 constexpr int kIdProfileLabel = 118;
 constexpr int kIdMode = 119;
 constexpr int kIdRgb = 120; // 1.18: RGB accent cycle toggle
+constexpr int kIdTheme = 121; // 1.21: Glass / Classic theme toggle
 
 constexpr UINT_PTR kHoverTimer = 1;
 constexpr UINT kMsgUpdateChecked = WM_APP + 2; // 1.17: background update check finished (lParam = new UpdateInfo*)
@@ -98,6 +99,7 @@ COLORREF gColor[BrCount] = {
 
 HBRUSH gBrush[BrCount]{};
 bool gRgbCycle = false; // 1.18: accent hue cycles through the wheel when on
+bool gGlassTheme = true; // 1.21: animated glass backdrop + glossy buttons
 
 // 1.18: recompute the accent palette for the current tick and rebuild only the
 // accent brushes. Returns true when the color changed (so the caller repaints).
@@ -171,6 +173,9 @@ struct GuiState {
     bool advanced = false;
     bool rgbCycle = false; // 1.18
     HWND btnRgb = nullptr; // 1.18
+    bool glassTheme = true; // 1.21
+    HWND btnTheme = nullptr; // 1.21
+    HWND logEdit = nullptr; // 1.21: painted transparent in glass mode
     // 1.17: update state. The "Update to X.Y" button is only visible when a newer
     // release exists; the check runs off the UI thread so the window never freezes.
     UpdateInfo pendingUpdate;
@@ -571,6 +576,38 @@ int chipsReservedWidth(HWND hwnd, const GuiState& state)
     return layout.total;
 }
 
+// 1.21: animated glass backdrop. One vertical gradient fill with horizontally
+// varying light; cheap enough to run every frame (8 px bands, ~80 GDI calls).
+void paintGlassBackdrop(HWND hwnd, HDC dc)
+{
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    const int w = rc.right - rc.left;
+    const int h = rc.bottom - rc.top;
+    if (w <= 0 || h <= 0 || !dc) return;
+    const double phase = static_cast<double>(GetTickCount64() % 12000ULL) / 12000.0;
+    const int step = 4;
+    const double y = 0.5; // single light band per row is enough with x gradient
+    for (int row = 0; row < h; row += 8) {
+        const double yn = static_cast<double>(row) / static_cast<double>(h);
+        int prevR = 0, prevG = 0, prevB = 0;
+        for (int x = 0; x <= w; x += step) {
+            const double xn = static_cast<double>(x) / static_cast<double>(w);
+            int r = 0, g = 0, b = 0;
+            guiBackdropAt(xn, yn, phase, r, g, b);
+            if (x > 0) {
+                const int midR = (prevR + r) / 2, midG = (prevG + g) / 2, midB = (prevB + b) / 2;
+                HBRUSH brush = CreateSolidBrush(RGB(midR, midG, midB));
+                RECT band{ x - step, row, x, row + 8 > h ? h : row + 8 };
+                FillRect(dc, &band, brush);
+                DeleteObject(brush);
+            }
+            prevR = r; prevG = g; prevB = b;
+        }
+        (void)y;
+    }
+}
+
 void drawChips(HWND hwnd, const GuiState& state, HDC dc)
 {
     RECT client{};
@@ -691,6 +728,37 @@ void drawButton(const DRAWITEMSTRUCT* item, const GuiState& state)
     if (pressed && !disabled) {
         body.top += S(dpi, 1);
         if (body.bottom > full.bottom) body.bottom = full.bottom;
+    }
+    if (state.glassTheme) {
+        // 1.21: glossy owner-draw button: glass card with a top highlight and a
+        // stronger accent glow for the primary action.
+        const COLORREF base = gColor[fill];
+        const COLORREF edge = gColor[border];
+        drawRoundRect(dc, body, S(dpi, 8), fill, true, border, 1);
+        RECT gloss = body;
+        gloss.left += 1; gloss.right -= 1; gloss.top += 1;
+        gloss.bottom = body.top + S(dpi, 14);
+        const HBRUSH hi = CreateSolidBrush(RGB(std::min(255, static_cast<int>(GetRValue(base)) + 26),
+            std::min(255, static_cast<int>(GetGValue(base)) + 26),
+            std::min(255, static_cast<int>(GetBValue(base)) + 26)));
+        HBRUSH old = reinterpret_cast<HBRUSH>(SelectObject(dc, hi));
+        FillRect(dc, &gloss, hi);
+        SelectObject(dc, old);
+        DeleteObject(hi);
+        HPEN glow = CreatePen(PS_SOLID, S(dpi, 1), edge);
+        HGDIOBJ oldPen2 = SelectObject(dc, glow);
+        HGDIOBJ oldBrush2 = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        RoundRect(dc, body.left, body.top, body.right, body.bottom, S(dpi, 14), S(dpi, 14));
+        SelectObject(dc, oldBrush2);
+        SelectObject(dc, oldPen2);
+        DeleteObject(glow);
+        wchar_t textBuffer[128]{};
+        GetWindowTextW(item->hwndItem, textBuffer, static_cast<int>(sizeof(textBuffer) / sizeof(textBuffer[0])));
+        RECT tr = body;
+        if (pressed && !disabled) OffsetRect(&tr, 0, S(dpi, 1));
+        const COLORREF labelColor = (role == RolePrimary && !disabled) ? RGB(0x12, 0x12, 0x14) : gColor[text];
+        drawLabel(dc, state.bodyFont, textBuffer, tr, labelColor, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        return;
     }
     drawRoundRect(dc, body, S(dpi, 6), fill, true, border, 1);
 
@@ -873,6 +941,16 @@ bool loadUiRgb()
     return guiParseRgb(second);
 }
 
+// 1.21: third token is the theme ("glass" default, "classic" opts out).
+bool loadUiGlass()
+{
+    std::ifstream in(widen(uiModePath()));
+    if (!in) return true;
+    std::string text, second, third;
+    in >> text >> second >> third;
+    return guiParseTheme(third);
+}
+
 void saveUiMode(bool advanced)
 {
     saveUiSettings(advanced, gRgbCycle);
@@ -882,7 +960,7 @@ void saveUiSettings(bool advanced, bool rgb)
 {
     ensureDir(dataDir());
     std::ofstream out(widen(uiModePath()), std::ios::binary | std::ios::trunc);
-    if (out) out << (advanced ? "advanced" : "simple") << (rgb ? "\nrgb\n" : "\n");
+    if (out) out << (advanced ? "advanced" : "simple") << (rgb ? "\nrgb" : "") << "\n" << (gGlassTheme ? "glass" : "classic") << "\n";
 }
 
 void updateSummaryAndControls(HWND hwnd, GuiState& state)
@@ -1078,6 +1156,10 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (state->rgbCycle) applyAccentCycle(GetTickCount64());
         state->btnRgb = make(L"BUTTON", toWide(guiRgbLabel(state->rgbCycle)).c_str(),
             BS_OWNERDRAW | WS_TABSTOP, kIdRgb);
+        state->glassTheme = loadUiGlass();
+        gGlassTheme = state->glassTheme;
+        state->btnTheme = make(L"BUTTON", toWide(guiThemeLabel(state->glassTheme)).c_str(),
+            BS_OWNERDRAW | WS_TABSTOP, kIdTheme);
         const bool richLog = std::wcscmp(logClass(), MSFTEDIT_CLASS) == 0;
         if (richLog) {
             // RichEdit without ES_AUTOVSCROLL: EM_SETRECT plus a normal scrollbar
@@ -1185,6 +1267,10 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             // 1.18: advance the accent hue and repaint the window + owner-draw controls.
             if (state->rgbCycle && applyAccentCycle(GetTickCount64())) {
                 RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+            }
+            // 1.21: glass backdrop animates on the same tick.
+            if (state->glassTheme) {
+                RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
             }
             POINT pt{};
             HWND over = GetCursorPos(&pt) ? WindowFromPoint(pt) : nullptr;
@@ -1303,6 +1389,11 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         HDC dc = reinterpret_cast<HDC>(wp);
         RECT rc{};
         GetClientRect(hwnd, &rc);
+        GuiState* state = stateOf(hwnd);
+        if (state && state->glassTheme) {
+            paintGlassBackdrop(hwnd, dc);
+            return 1;
+        }
         FillRect(dc, &rc, gBrush[BrWindow]);
         return 1;
     }
@@ -1311,11 +1402,53 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         HDC dc = BeginPaint(hwnd, &ps);
         GuiState* state = stateOf(hwnd);
         if (state && dc) {
+            const bool glass = state->glassTheme;
+            if (!glass) {
+                RECT rc{};
+                GetClientRect(hwnd, &rc);
+                FillRect(dc, &rc, gBrush[BrWindow]);
+            }
+            if (state->logEdit && glass) {
+                // 1.21: the log EDIT is WS_EX_TRANSPARENT so it draws no background of
+                // its own; repaint the same main-window backdrop strip behind it so the
+                // glass gradient runs continuously behind the text.
+                RECT lr{};
+                GetWindowRect(state->logEdit, &lr);
+                POINT origin{ lr.left, lr.top };
+                ScreenToClient(hwnd, &origin);
+                const int ew = lr.right - lr.left;
+                const int eh = lr.bottom - lr.top;
+                RECT rc{};
+                GetClientRect(hwnd, &rc);
+                const int w = rc.right - rc.left;
+                const int h = rc.bottom - rc.top;
+                if (w > 0 && h > 0 && ew > 0 && eh > 0) {
+                    const double phase = static_cast<double>(GetTickCount64() % 12000ULL) / 12000.0;
+                    const int step = 6;
+                    for (int row = 0; row < eh; row += 6) {
+                        const double yn = static_cast<double>(origin.y + row) / static_cast<double>(h);
+                        int prevR = 0, prevG = 0, prevB = 0;
+                        for (int x = 0; x <= ew; x += step) {
+                            const double xn = static_cast<double>(origin.x + x) / static_cast<double>(w);
+                            int r = 0, g = 0, b = 0;
+                            guiBackdropAt(xn, yn, phase, r, g, b);
+                            if (x > 0) {
+                                const int midR = (prevR + r) / 2, midG = (prevG + g) / 2, midB = (prevB + b) / 2;
+                                HBRUSH brush = CreateSolidBrush(RGB(midR, midG, midB));
+                                RECT band{ origin.x + x - step, origin.y + row, origin.x + x, origin.y + row + 6 };
+                                FillRect(dc, &band, brush);
+                                DeleteObject(brush);
+                            }
+                            prevR = r; prevG = g; prevB = b;
+                        }
+                    }
+                }
+            }
             drawChips(hwnd, *state, dc);
             if (state->logRect.right > state->logRect.left) {
                 RECT border = state->logRect;
                 InflateRect(&border, 1, 1);
-                FrameRect(dc, &border, gBrush[BrHairline]);
+                FrameRect(dc, &border, gBrush[glass ? BrAccent : BrHairline]);
             }
         }
         EndPaint(hwnd, &ps);
@@ -1335,6 +1468,15 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         if (code != BN_CLICKED) break;
+        if (id == kIdTheme) {
+            state->glassTheme = !state->glassTheme;
+            gGlassTheme = state->glassTheme;
+            saveUiSettings(state->advanced, state->rgbCycle);
+            if (state->btnTheme) SetWindowTextW(state->btnTheme, toWide(guiThemeLabel(state->glassTheme)).c_str());
+            updateSummaryAndControls(hwnd, *state);
+            RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE);
+            return 0;
+        }
         if (id == kIdRgb) {
             state->rgbCycle = !state->rgbCycle;
             gRgbCycle = state->rgbCycle;
@@ -1469,10 +1611,12 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
     place(state.title, left, S(scale, 10), titleWidth, S(scale, 32));
     place(state.profileLabel, left, S(scale, 48), S(scale, 64), S(scale, 32));
     place(state.profile, left + S(scale, 72), S(scale, 48),
-        contentWidth - S(scale, 72) - modeW - gap - S(scale, 92) - gap, S(scale, 220));
+        contentWidth - S(scale, 72) - modeW - gap - S(scale, 92) - gap - S(scale, 118) - gap, S(scale, 220));
     place(state.btnMode, left + contentWidth - modeW, S(scale, 50), modeW, S(scale, 28));
     const int rgbW = S(scale, 92);
-    place(state.btnRgb, left + contentWidth - modeW - gap - rgbW, S(scale, 50), rgbW, S(scale, 28));
+    const int themeW = S(scale, 118);
+    place(state.btnRgb, left + contentWidth - modeW - gap - rgbW - gap - themeW, S(scale, 50), rgbW, S(scale, 28));
+    place(state.btnTheme, left + contentWidth - modeW - gap - themeW, S(scale, 50), themeW, S(scale, 28));
 
     int logY = S(scale, 328);
     if (adv) {
@@ -1635,7 +1779,7 @@ std::vector<int> guiControlIds()
     return {
         kIdProfile, kIdDryRun, kIdSpoof, kIdClean, kIdRestore, kIdRefresh, kIdExit,
         kIdLog, kIdSummary, kIdAdmin, kIdUpdate, kIdElevate, kIdCopyLog, kIdSaveLog,
-        kIdPreview, kIdUpdateApply, kIdTitle, kIdProfileLabel, kIdMode, kIdRgb
+        kIdPreview, kIdUpdateApply, kIdTitle, kIdProfileLabel, kIdMode, kIdRgb, kIdTheme
     };
 }
 
@@ -1693,6 +1837,39 @@ void guiHueToRgb(double phase, int& r, int& g, int& b, float saturation, float v
     r = static_cast<int>((rf + m) * 255.f + 0.5f);
     g = static_cast<int>((gf + m) * 255.f + 0.5f);
     b = static_cast<int>((bf + m) * 255.f + 0.5f);
+}
+
+std::string guiThemeLabel(bool glass)
+{
+    return glass ? "Theme: Glass" : "Theme: Classic";
+}
+
+bool guiParseTheme(const std::string& text)
+{
+    return text != "classic"; // default glass; explicit "classic" only opts out
+}
+
+// 1.21: animated glass backdrop. Two soft purple/blue lights drift across a dark
+// base; x/y/phase in 0..1. Pure and deterministic.
+void guiBackdropAt(double x, double y, double phase, int& r, int& g, int& b)
+{
+    auto smooth = [](double v) { return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v * v * (3.0 - 2.0 * v)); };
+    const double px = x * 2.0 - 1.0;
+    const double py = y * 2.0 - 1.0;
+    const double a1 = 0.5 + 0.5 * std::sin(phase * 6.283185307179586);
+    const double a2 = 0.5 + 0.5 * std::cos(phase * 6.283185307179586);
+    const double d1 = std::sqrt((px - (-0.55 + 0.35 * a1)) * (px - (-0.55 + 0.35 * a1)) + (py - (-0.35 + 0.25 * a2)) * (py - (-0.35 + 0.25 * a2)));
+    const double d2 = std::sqrt((px - (0.45 - 0.30 * a2)) * (px - (0.45 - 0.30 * a2)) + (py - (0.30 - 0.20 * a1)) * (py - (0.30 - 0.20 * a1)));
+    const double l1 = smooth(1.0 - d1 * 0.9);
+    const double l2 = smooth(1.0 - d2 * 0.9);
+    const double baseR = 16.0, baseG = 16.0, baseB = 20.0;
+    const double light1R = 120.0, light1G = 90.0, light1B = 200.0;
+    const double light2R = 40.0, light2G = 90.0, light2B = 180.0;
+    r = static_cast<int>(baseR + light1R * l1 + light2R * l2);
+    g = static_cast<int>(baseG + light1G * l1 + light2G * l2);
+    b = static_cast<int>(baseB + light1B * l1 + light2B * l2);
+    if (r > 255) r = 255; if (g > 255) g = 255; if (b > 255) b = 255;
+    if (r < 0) r = 0; if (g < 0) g = 0; if (b < 0) b = 0;
 }
 
 int runGui()
