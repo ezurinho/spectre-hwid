@@ -7,6 +7,8 @@ Every value it changes is backed up first, and `--restore` puts the machine back
 spectre --audit                what a fingerprinter sees now: user-mode IDs vs hardware/firmware
 spectre --audit-json           same audit as JSON (score, verdict, entries) for scripts
 spectre --diff FILE            compare the current audit against a saved --audit-json snapshot
+spectre --profile-export FILE  write custom profiles (name|flags|description lines)
+spectre --profile-import FILE  merge custom profiles from a --profile-export file
 spectre --gui                  open the Windows dialog (profile picker, dry run, clean, restore)
 spectre --version              print the version and exit
 spectre --check-update         ask GitHub for the latest release and compare versions
@@ -20,6 +22,7 @@ spectre --spoof                randomize all supported identifiers
 spectre --spoof --profile full     registry + SMBIOS + volume + MAC + hostname + traces
 spectre --spoof --profile quick    registry + MAC + volume (no SMBIOS, no traces)
 spectre --spoof --profile stealth  registry + SMBIOS + volume + MAC + traces, keeps hostname
+spectre --spoof --profile security registry + SMBIOS + volume + MAC + caches + EFI tweak, no traces, tuned BIOS date
 spectre --restore              revert everything from the backup
 spectre --clean                clear local traces
 spectre                        open the Windows GUI (default)
@@ -28,6 +31,19 @@ spectre                        open the Windows GUI (default)
 `--profile` sets the option set; `--only` takes precedence when both are given. `--hostname`,
 `--traces`, `--dry-run` and `--new-identity` can still be added on top of a profile.
 
+## Security profile, tuned BIOS date, portable profiles (1.16)
+
+- **`security` profile** (built-in, CLI `--profile security` and GUI picker):
+  registry + SMBIOS + volume + MAC + launcher caches + EFI tweak, keeps the hostname,
+  skips trace cleaning, and keeps the spoofed BIOS release date within +-3 years of the
+  original (`applyBoundsTune`, also available as `--tune-bounds` on any profile).
+  Profile flags now carry a 9th char `b`; 6- and 8-char saved profiles still decode.
+- **Profile portability**: `--profile-export FILE` writes custom profiles as
+  `name|flags|description` lines (header `# spectre-profiles v1`), `--profile-import FILE`
+  validates and merges them, skipping reserved built-in names and malformed lines.
+  Pure helpers `profileToLine` / `profileFromLine` are covered by tests.
+- Tests: 1438 checks, 0 failures.
+
 ## Update parsing fix (1.15)
 
 - Real GitHub release JSON nests an `uploader` object inside every asset; the old
@@ -35,7 +51,7 @@ spectre                        open the Windows GUI (default)
   (`--verify-update` reported "release has no spectre.exe asset"). Asset parsing
   now reads key/value pairs and skips nested objects, with a realistic fixture test.
 - `spectre --verify-update` now prints the downloaded size and SHA256 prefix.
-- Tests: 1414 checks, 0 failures.
+- Tests: 1438 checks, 0 failures.
 
 ## Audit diff, identity bundles, verified updates (1.14)
 
@@ -48,7 +64,7 @@ spectre                        open the Windows GUI (default)
   `%ProgramData%\Spectre\identity.seed`.
 - `spectre --verify-update`: runs the full update path (check, download, SHA256 verify)
   and writes nothing to disk, so you can confirm a release before applying it.
-- Tests: 1414 checks, 0 failures.
+- Tests: 1438 checks, 0 failures.
 
 ## Audit JSON + realism score (1.13)
 
@@ -58,7 +74,7 @@ spectre                        open the Windows GUI (default)
 - `spectre --audit-json` prints the same audit as JSON (`summary`, `score`, `suspicious`,
   `verdict`, `entries[]` with `label`, `value`, `present`, `userMode`) for scripts and CI.
 - Pure helpers `auditScore` / `auditScoreLine` / `auditJson` in `src/audit.cpp`, covered by tests
-  (1414 checks, 0 failures).
+  (1438 checks, 0 failures).
 
 ## GUI-first release exe (1.12)
 
@@ -75,7 +91,7 @@ spectre                        open the Windows GUI (default)
     Download and update row, and Copy log / Save log / Run elevated row.
 - `spectre --cli` keeps the classic interactive terminal menu; `spectre --gui` is an
   explicit alias for the window. `spectre --help` lists both.
-- Tests: 1414 checks, 0 failures.
+- Tests: 1438 checks, 0 failures.
 
 ## Stable identity (1.11)
 
@@ -332,4 +348,4 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   audit helpers, UUID v4/v5 shape and vectors, MAC OUI helpers, CHID derivation, serial/product-id
   generators and hex encoding. They do not touch the registry or disk.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
-- Test count: `build\spectre-tests.exe` prints `1414 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `1438 checks, 0 failures`.

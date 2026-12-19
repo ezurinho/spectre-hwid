@@ -31,4 +31,12 @@ bool applyOnlyList(const std::string& list, SpoofOptions& options);
 std::string encodeOptions(const SpoofOptions& o);
 SpoofOptions decodeOptions(const std::string& text, bool& ok);
 
+// 1.16: a profile entry as one portable line: name|flags|description. Export
+// writes the custom profiles to a file, import validates each line and merges
+// them (built-ins and invalid lines are skipped). Shared by CLI and GUI.
+std::string profileToLine(const ProfileEntry& entry);
+bool profileFromLine(const std::string& line, ProfileEntry& out);
+bool exportProfilesToFile(const std::string& path, std::string& error);
+bool importProfilesFromFile(const std::string& path, int* imported, std::string& error);
+
 } // namespace spectre

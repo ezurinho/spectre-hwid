@@ -20,6 +20,7 @@ struct SpoofOptions {
     bool efi = true;          // 1.9: registry-cached EFI variables (boot order / vendor ids)
     bool cleanCaches = true;  // 1.9: launcher caches (Ubisoft / Riot / Epic / Discord / Xbox)
     bool newIdentity = false; // 1.11: rotate the stable identity seed instead of reusing it
+    bool tuneBounds = false;  // 1.16: widen BIOS date/year bounds so the spoofed date looks native
 };
 
 struct SpoofReport {
@@ -61,5 +62,11 @@ int cleanLauncherCaches(std::vector<std::string>& notes);
 
 // 1.9: builder for the Dhcpv6DUID binary blob (14 bytes, DUID-LLT style).
 std::vector<uint8_t> randomDuids(size_t size);
+
+// 1.16: BIOS date bounds (year, month, day) clamped to a plausible PC lifetime.
+// Random BIOSReleaseDate on a machine whose original date is 2025 looks staged;
+// this keeps the spoofed date within +-3 years of the original.
+void applyBoundsTune(int originalYear, int originalMonth, int originalDay,
+    int& year, int& month, int& day);
 
 } // namespace spectre

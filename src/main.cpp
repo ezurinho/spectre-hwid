@@ -59,10 +59,11 @@ void usage()
         "  spectre --import FILE          import an identity seed bundle written by --export\n"
         "  spectre --verify-update        check + download + SHA256 verify the latest exe, write nothing\n"
         "  spectre --spoof [options]      randomize IDs (backup is written first)\n"
-        "      --profile <name>           full | quick | stealth (ignored when --only is given)\n"
+        "      --profile <name>           full | quick | stealth | security (ignored when --only is given)\n"
         "                                   full    registry, smbios, volume, mac, hostname, traces\n"
         "                                   quick   registry, mac, volume\n"
         "                                   stealth registry, smbios, volume, mac, traces (keeps hostname)\n"
+        "                                   security same IDs, no traces, BIOS date kept within +-3 years\n"
         "      --only <list>              comma list: registry,smbios,mac,volume,hostname\n"
         "      --hostname                 also rename the computer\n"
         "      --traces                   also clean local traces after spoofing\n"
@@ -71,6 +72,7 @@ void usage()
         "                                   a random CPUID disagrees with the live CPU)\n"
         "      --no-caches                skip the launcher cache clean (Ubisoft, Riot, Epic, Discord, Xbox)\n"
         "      --new-identity             rotate the stable identity seed (default: reuse it for consistency)\n"
+        "      --tune-bounds              keep the spoofed BIOS date within +-3 years of the original\n"
         "  spectre                        open the Windows GUI (default - no terminal)\n"
         "  spectre --gui                  open the Windows GUI\n"
         "  spectre --cli                  classic interactive terminal menu\n"
@@ -78,9 +80,11 @@ void usage()
         "  spectre --check-update         ask GitHub for the latest release and compare versions (read-only)\n"
         "  spectre --update               download the latest spectre.exe, verify SHA256 and replace this exe\n"
         "  spectre --profiles             list built-in and saved custom profiles\n"
-        "  spectre --profile-save NAME [--profile full|quick|stealth] [--only <list>] [--traces] [--hostname]\n"
+        "  spectre --profile-save NAME [--profile full|quick|stealth|security] [--only <list>] [--traces] [--hostname]\n"
         "                                 save the switches as a custom profile\n"
         "  spectre --profile-delete NAME  remove a custom profile\n"
+        "  spectre --profile-export FILE  write custom profiles (name|flags|description lines)\n"
+        "  spectre --profile-import FILE  merge custom profiles from a --profile-export file\n"
         "  spectre --restore              put back everything from the backup\n"
         "  spectre --clean                clear temp, prefetch, D3DSCache, crash dumps/WER, DNS/ARP,\n"
         "                                 event logs and RDP / RunMRU / RecentDocs / UserAssist /\n"
@@ -141,6 +145,18 @@ bool applyProfile(const std::string& name, SpoofOptions& opt)
         opt.registry = opt.smbios = opt.mac = opt.volume = true;
         opt.hostname = false;
         opt.traces = true;
+        opt.tuneBounds = false;
+        return true;
+    }
+    if (name == "security") {
+        // 1.16: same coverage as stealth without trace cleaning (keeps logs for
+        // troubleshooting) and with the BIOS date kept within +-3 years.
+        opt.registry = opt.smbios = opt.mac = opt.volume = true;
+        opt.hostname = false;
+        opt.traces = false;
+        opt.cleanCaches = true;
+        opt.efi = true;
+        opt.tuneBounds = true;
         return true;
     }
     std::string error;
@@ -170,6 +186,7 @@ std::string optionsSummary(const SpoofOptions& o)
     add(o.mac, "mac");
     add(o.hostname, "hostname");
     add(o.traces, "traces");
+    add(o.tuneBounds, "biostune");
     return out.empty() ? "none" : out;
 }
 
@@ -368,11 +385,14 @@ int main(int argc, char** argv)
     bool flagNoCaches = false;
     bool flagNewIdentity = false;
     bool flagVerifyUpdate = false;
+    bool flagTuneBounds = false;
     std::string diffPath;
     std::string exportPath;
     std::string importPath;
     std::string profileSave;
     std::string profileDelete;
+    std::string profileExport;
+    std::string profileImport;
 
     for (int i = 1; i < argc; ++i) {
         const char* arg = argv[i];
@@ -396,6 +416,14 @@ int main(int argc, char** argv)
             if (i + 1 >= argc) { std::printf("[!] --profile-delete needs a name\n"); return 1; }
             profileDelete = argv[++i];
         }
+        else if (std::strcmp(arg, "--profile-export") == 0) {
+            if (i + 1 >= argc) { std::printf("[!] --profile-export needs a file path\n"); return 1; }
+            profileExport = argv[++i];
+        }
+        else if (std::strcmp(arg, "--profile-import") == 0) {
+            if (i + 1 >= argc) { std::printf("[!] --profile-import needs a file path\n"); return 1; }
+            profileImport = argv[++i];
+        }
         else if (std::strcmp(arg, "--help") == 0 || std::strcmp(arg, "-h") == 0) { usage(); return 0; }
         else if (std::strcmp(arg, "--hostname") == 0) flagHostname = true;
         else if (std::strcmp(arg, "--traces") == 0) flagTraces = true;
@@ -403,6 +431,7 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--cpu-id") == 0) flagCpuId = true;
         else if (std::strcmp(arg, "--no-caches") == 0) flagNoCaches = true;
         else if (std::strcmp(arg, "--new-identity") == 0) flagNewIdentity = true;
+        else if (std::strcmp(arg, "--tune-bounds") == 0) flagTuneBounds = true;
         else if (std::strcmp(arg, "--verify-update") == 0) flagVerifyUpdate = true;
         else if (std::strcmp(arg, "--diff") == 0) {
             if (i + 1 >= argc) { std::printf("[!] --diff needs a JSON file\n"); return 1; }
@@ -417,7 +446,7 @@ int main(int argc, char** argv)
             importPath = argv[++i];
         }
         else if (std::strcmp(arg, "--profile") == 0) {
-            if (i + 1 >= argc) { std::printf("[!] --profile needs a name (full, quick, stealth)\n"); return 1; }
+            if (i + 1 >= argc) { std::printf("[!] --profile needs a name (full, quick, stealth, security)\n"); return 1; }
             profile = argv[++i];
         }
         else if (std::strcmp(arg, "--only") == 0) {
@@ -450,7 +479,7 @@ int main(int argc, char** argv)
         opt.newIdentity = flagNewIdentity;
     } else if (!profile.empty()) {
         if (!applyProfile(profile, opt)) {
-            std::printf("[!] unknown profile: %s (use full, quick or stealth)\n", profile.c_str());
+            std::printf("[!] unknown profile: %s (use full, quick, stealth or security)\n", profile.c_str());
             return 1;
         }
         opt.hostname = opt.hostname || flagHostname;
@@ -467,6 +496,8 @@ int main(int argc, char** argv)
         opt.cleanCaches = !flagNoCaches;
         opt.newIdentity = flagNewIdentity;
     }
+
+    if (flagTuneBounds) opt.tuneBounds = true;
 
     if (mode == "version") {
         std::printf("spectre %s\n", versionString());
@@ -584,6 +615,26 @@ int main(int argc, char** argv)
         std::printf("[verify-update] %s\n", message.c_str());
         return ok ? 0 : 1;
     }
+    if (!profileExport.empty()) {
+        std::string error;
+        if (!exportProfilesToFile(profileExport, error)) {
+            std::printf("[profiles] %s\n", error.c_str());
+            return 1;
+        }
+        std::printf("[profiles] exported to %s\n", profileExport.c_str());
+        return 0;
+    }
+    if (!profileImport.empty()) {
+        int imported = 0;
+        std::string error;
+        if (!importProfilesFromFile(profileImport, &imported, error)) {
+            std::printf("[profiles] %s\n", error.c_str());
+            return 1;
+        }
+        std::printf("[profiles] imported %d profile(s) from %s\n", imported, profileImport.c_str());
+        return 0;
+    }
+    (void)0;
     if (mode == "profiles") return doProfiles();
     if (!profileSave.empty()) return doProfileSave(profileSave, opt);
     if (!profileDelete.empty()) return doProfileDelete(profileDelete);

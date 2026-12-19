@@ -61,37 +61,43 @@ std::string encodeOptions(const SpoofOptions& o)
     out += o.traces ? 't' : '-';
     out += o.cleanCaches ? 'c' : '-';
     out += o.efi ? 'e' : '-';
+    out += o.tuneBounds ? 'b' : '-';
     return out;
 }
 
 SpoofOptions decodeOptions(const std::string& text, bool& ok)
 {
     // 1.9: 8-char form adds caches (c) and efi (e); 6-char old profiles still load.
-    ok = text.size() == 6 || text.size() == 8;
+    ok = text.size() == 6 || text.size() == 8 || text.size() == 9;
     if (!ok) return SpoofOptions{};
     const char* chars = text.c_str();
-    const char* pattern = "rsvmhtce";
+    const char* pattern = "rsvmhtceb";
     for (size_t i = 0; i < text.size(); ++i) {
         if (chars[i] != '-' && chars[i] != pattern[i]) { ok = false; return SpoofOptions{}; }
     }
     auto on = [&](int i, char flag) { return text.size() > static_cast<size_t>(i) && chars[i] == flag; };
     SpoofOptions out = makeOptions(on(0, 'r'), on(1, 's'), on(2, 'v'), on(3, 'm'),
         on(4, 'h'), on(5, 't'), false);
-    out.cleanCaches = text.size() == 8 ? on(6, 'c') : true;
-    out.efi = text.size() == 8 ? on(7, 'e') : true;
+    out.cleanCaches = text.size() >= 8 ? on(6, 'c') : true;
+    out.efi = text.size() >= 8 ? on(7, 'e') : true;
+    out.tuneBounds = text.size() == 9 ? on(8, 'b') : false;
     return out;
 }
 
 std::vector<ProfileEntry> builtinProfiles()
 {
-    return {
+    std::vector<ProfileEntry> profiles = {
         {"full", "registry + SMBIOS + volume + MAC + hostname + traces",
             makeOptions(true, true, true, true, true, true, false), false},
         {"quick", "registry + MAC + volume (no SMBIOS, no traces)",
             makeOptions(true, false, true, true, false, false, false), false},
         {"stealth", "registry + SMBIOS + volume + MAC + traces, keeps hostname",
             makeOptions(true, true, true, true, false, true, false), false},
+        {"security", "registry + SMBIOS + volume + MAC + caches + EFI tweak, no traces, keeps hostname, bios date tuned",
+            makeOptions(true, true, true, true, false, false, false), false},
     };
+    profiles[3].options.tuneBounds = true;
+    return profiles;
 }
 
 std::string profilesPath()
@@ -174,6 +180,90 @@ bool saveCustomProfile(const std::string& name, const std::string& description,
     }
     out << "# name|rsvmht|description\n" << kept;
     return static_cast<bool>(out);
+}
+
+std::string profileToLine(const ProfileEntry& entry)
+{
+    // 1.16: full 9-char flag string (old 6/8-char lines still decode).
+    return entry.name + "|" + encodeOptions(entry.options) + "|" + entry.description;
+}
+
+bool profileFromLine(const std::string& line, ProfileEntry& out)
+{
+    if (line.empty() || line[0] == '#') return false;
+    const size_t first = line.find('|');
+    if (first == std::string::npos) return false;
+    const size_t second = line.find('|', first + 1);
+    const std::string name = trim(line.substr(0, first));
+    const std::string flags = trim(line.substr(first + 1, second == std::string::npos ? std::string::npos : second - first - 1));
+    const std::string description = second == std::string::npos ? std::string() : trim(line.substr(second + 1));
+    if (!validName(name)) return false;
+    bool ok = false;
+    const SpoofOptions options = decodeOptions(flags, ok);
+    if (!ok) return false;
+    out.name = name;
+    out.description = description;
+    out.options = options;
+    out.custom = true;
+    return true;
+}
+
+bool exportProfilesToFile(const std::string& path, std::string& error)
+{
+    std::vector<ProfileEntry> customs;
+    for (const ProfileEntry& entry : loadProfiles()) {
+        if (entry.custom) customs.push_back(entry);
+    }
+    if (customs.empty()) {
+        error = "no custom profiles to export (built-ins full, quick and stealth stay built-in)";
+        return false;
+    }
+    std::ofstream out(widen(path), std::ios::binary | std::ios::trunc);
+    if (!out) {
+        error = "cannot write " + path;
+        return false;
+    }
+    out << "# spectre-profiles v1\n";
+    for (const ProfileEntry& entry : customs) out << profileToLine(entry) << "\n";
+    out.flush();
+    if (!out.good()) {
+        error = "write failed for " + path;
+        return false;
+    }
+    return true;
+}
+
+bool importProfilesFromFile(const std::string& path, int* imported, std::string& error)
+{
+    std::ifstream in(widen(path));
+    if (!in) {
+        error = "cannot read " + path;
+        return false;
+    }
+    std::vector<ProfileEntry> pending;
+    std::string line;
+    while (std::getline(in, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+        if (line.rfind("# spectre-profiles", 0) == 0) continue;
+        if (line.rfind("# name|", 0) == 0) continue;
+        ProfileEntry entry;
+        if (profileFromLine(line, entry)) pending.push_back(entry);
+    }
+    if (pending.empty()) {
+        error = "no valid custom profile lines in " + path;
+        return false;
+    }
+    int count = 0;
+    for (const ProfileEntry& entry : pending) {
+        std::string entryError;
+        if (saveCustomProfile(entry.name, entry.description, entry.options, entryError)) ++count;
+    }
+    if (count == 0) {
+        error = "no profile could be imported (names may be reserved)";
+        return false;
+    }
+    if (imported) *imported = count;
+    return true;
 }
 
 bool removeCustomProfile(const std::string& name, std::string& error)

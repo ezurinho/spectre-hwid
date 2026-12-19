@@ -475,7 +475,7 @@ int main()
         o.cleanCaches = false;
         o.efi = true;
         const std::string flags = encodeOptions(o);
-        CHECK(flags.size() == 8);
+        CHECK(flags.size() == 9); // 1.16: 9th flag 'b' (tune bounds), defaults to '-' for old profiles
         bool ok = false;
         const SpoofOptions back = decodeOptions(flags, ok);
         CHECK(ok && back.cleanCaches == false && back.efi == true && back.registry && back.smbios);
@@ -491,6 +491,72 @@ int main()
         CHECK(only.registry && only.cleanCaches && !only.mac);
         CHECK(applyOnlyList("registry,nocaches", only));
         CHECK(!only.cleanCaches);
+    }
+
+    // ---- 1.16: BIOS date bounds + security profile + 9-char flag string -------------
+    {
+        int year = 2020, month = 1, day = 1;
+        applyBoundsTune(2024, 11, 9, year, month, day);
+        CHECK(year >= 2021 && year <= 2027);
+        int y2 = 2024, m2 = 11, d2 = 9;
+        applyBoundsTune(2024, 11, 9, y2, m2, d2);
+        CHECK(y2 == 2024 && m2 == 11 && d2 == 9);
+        int y3 = 2032, m3 = 13, d3 = 30;
+        applyBoundsTune(2026, 1, 1, y3, m3, d3);
+        CHECK(y3 == 2029 && m3 == 12 && d3 == 28);
+        int y4 = 2020, m4 = 1, d4 = 1;
+        applyBoundsTune(0, 0, 0, y4, m4, d4); // unknown original: untouched
+        CHECK(y4 == 2020 && m4 == 1 && d4 == 1);
+        const std::vector<ProfileEntry> builtins = builtinProfiles();
+        bool hasSecurity = false;
+        for (const auto& entry : builtins) {
+            if (entry.name == "security") {
+                hasSecurity = true;
+                CHECK(entry.options.tuneBounds);
+                CHECK(!entry.options.traces && !entry.options.hostname);
+                CHECK(entry.options.registry && entry.options.smbios && entry.options.volume && entry.options.mac);
+            }
+        }
+        CHECK(hasSecurity);
+        SpoofOptions tuned;
+        tuned.tuneBounds = true;
+        const std::string flags = encodeOptions(tuned);
+        CHECK(flags.size() == 9 && flags.back() == 'b');
+        bool ok = false;
+        const SpoofOptions back = decodeOptions(flags, ok);
+        CHECK(ok && back.tuneBounds);
+        const SpoofOptions eight = decodeOptions("rsvmhtce", ok);
+        CHECK(ok && !eight.tuneBounds);
+    }
+    // ---- 1.16: profile line round trip + export/import validators -------------------
+    {
+        ProfileEntry entry;
+        entry.name = "mine";
+        entry.description = "registry + mac only";
+        entry.options = SpoofOptions{};
+        entry.options.smbios = false;
+        entry.options.volume = false;
+        entry.options.hostname = false;
+        entry.options.traces = false;
+        entry.options.cleanCaches = false;
+        entry.options.efi = false;
+        const std::string line = profileToLine(entry);
+        CHECK(line.find("mine|") == 0);
+        ProfileEntry parsed;
+        CHECK(profileFromLine(line, parsed));
+        CHECK(parsed.name == "mine");
+        CHECK(parsed.description == "registry + mac only");
+        CHECK(parsed.custom);
+        CHECK(parsed.options.registry && !parsed.options.smbios && parsed.options.mac);
+        CHECK(!parsed.options.cleanCaches && !parsed.options.efi);
+        ProfileEntry reserved;
+        CHECK(profileFromLine("full|rsvmhtce|override", reserved)); // parsing accepts; saveCustomProfile rejects reserved
+        ProfileEntry bad;
+        CHECK(!profileFromLine("# comment", bad));
+        CHECK(!profileFromLine("missing bars", bad));
+        CHECK(!profileFromLine("bad name!|rsvmhtce|x", bad));
+        CHECK(!profileFromLine("ok|rsv|short flags", bad));
+        CHECK(!profileFromLine("", bad));
     }
 
     // ---- 1.9: Dhcpv6DUID / hex upper helper ----------------------------------------
@@ -725,7 +791,7 @@ int main()
         CHECK(o.registry && o.mac && !o.smbios && !o.volume && !o.hostname);
         CHECK(!applyOnlyList("registry,bogus", o));
         const std::vector<ProfileEntry> builtins = builtinProfiles();
-        CHECK(builtins.size() == 3);
+        CHECK(builtins.size() == 4);
         bool hasFull = false, hasQuick = false, hasStealth = false;
         for (const auto& entry : builtins) {
             if (entry.name == "full") hasFull = entry.options.hostname && entry.options.traces;
@@ -828,7 +894,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.15");
+    CHECK(std::string(versionString()) == "1.16");
         CHECK(normalizeVersion("v1.2") == "1.2");
         CHECK(normalizeVersion("V2.0.1") == "2.0.1");
         CHECK(normalizeVersion("1.3") == "1.3");

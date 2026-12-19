@@ -147,13 +147,19 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
     }
     // 1.9: BIOS release date (type 0 BIOS Information is mirrored here by
     // Windows; a random date looks more native than a constant).
+    // 1.16: with tuneBounds, keep the new date within +-3 years of the original
+    // so a 2025 machine does not suddenly report a 2020 BIOS.
     {
         std::wstring dateText;
         if (regReadString(HKEY_LOCAL_MACHINE, kSystemInformation, L"BIOSReleaseDate", dateText)) {
+            int origYear = 0, origMonth = 0, origDay = 0;
+            if (std::sscanf(utf8(dateText).c_str(), "%d/%d/%d", &origMonth, &origDay, &origYear) != 3) origYear = 0;
             char buf[16]{};
             uint8_t r[2]{};
             randomBytes(r, 2);
-            std::snprintf(buf, sizeof(buf), "%02u/%02u/%04u", 1 + (r[0] % 12), 1 + (r[1] % 28), 2020 + (r[0] % 6));
+            int year = 2020 + (r[0] % 6), month = 1 + (r[0] % 12), day = 1 + (r[1] % 28);
+            if (opt.tuneBounds) applyBoundsTune(origYear, origMonth, origDay, year, month, day);
+            std::snprintf(buf, sizeof(buf), "%02u/%02u/%04u", month, day, year);
             if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kSystemInformation, L"BIOSReleaseDate", REG_SZ,
                     stringBytes(widen(buf)), opt.dryRun))
                 report.applied.push_back(std::string("registry BIOSReleaseDate -> ") + buf);
@@ -681,6 +687,22 @@ void printValue(const char* label, HKEY root, const wchar_t* path, const wchar_t
 }
 
 } // namespace
+
+void applyBoundsTune(int originalYear, int originalMonth, int originalDay,
+    int& year, int& month, int& day)
+{
+    if (originalYear < 2005 || originalYear > 2030) return;
+    if (year < originalYear - 3) year = originalYear - 3;
+    if (year > originalYear + 3) year = originalYear + 3;
+    if (year < 2005) year = 2005;
+    if (year > 2030) year = 2030;
+    if (month < 1) month = 1;
+    if (month > 12) month = 12;
+    if (day < 1) day = 1;
+    if (day > 28) day = 28;
+    (void)originalMonth;
+    (void)originalDay;
+}
 
 SpoofReport runSpoof(const SpoofOptions& options, Backup& backup)
 {
