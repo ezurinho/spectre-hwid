@@ -822,10 +822,37 @@ int main()
     CHECK(guiParseMode("") == false);
     CHECK(guiModeLabel(false) == "Mode: Simple");
     CHECK(guiModeLabel(true) == "Mode: Advanced");
+    CHECK(guiRgbLabel(false) == "RGB: off");
+    CHECK(guiRgbLabel(true) == "RGB: on");
+    CHECK(guiParseRgb("rgb"));
+    CHECK(guiParseRgb("RGB"));
+    CHECK(guiParseRgb("on"));
+    CHECK(!guiParseRgb("simple"));
+    CHECK(!guiParseRgb(""));
+    {
+        int r = 0, g = 0, b = 0;
+        guiHueToRgb(0.0, r, g, b);
+        CHECK(r == 245 && g == 73 && b == 73);
+        guiHueToRgb(1.0, r, g, b);
+        CHECK(r == 245 && g == 73 && b == 73);
+        guiHueToRgb(0.33, r, g, b);
+        CHECK(g > r && g > b);
+        guiHueToRgb(0.66, r, g, b);
+        CHECK(b > r && b > g);
+        guiHueToRgb(-0.25, r, g, b);
+        int r2 = 0, g2 = 0, b2 = 0;
+        guiHueToRgb(0.75, r2, g2, b2);
+        CHECK(r == r2 && g == g2 && b == b2);
+        guiHueToRgb(0.5, r, g, b, 0.f, 0.5f);
+        CHECK(r == 128 && g == 128 && b == 128);
+    }
     {
         const std::vector<int> ids = guiControlIds();
         bool hasMode = false;
         for (int id : ids) if (id == 119) hasMode = true;
+    bool hasRgb = false;
+    for (int id : ids) if (id == 120) hasRgb = true;
+    CHECK(hasRgb);
         CHECK(hasMode);
     }
         opt.dryRun = true;
@@ -894,7 +921,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.17");
+    CHECK(std::string(versionString()) == "1.18");
         CHECK(normalizeVersion("v1.2") == "1.2");
         CHECK(normalizeVersion("V2.0.1") == "2.0.1");
         CHECK(normalizeVersion("1.3") == "1.3");

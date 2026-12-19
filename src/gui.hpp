@@ -52,4 +52,9 @@ std::vector<GuiChip> guiStatusChips(bool admin, bool backupExists);
 std::string guiModeLabel(bool advanced);
 bool guiParseMode(const std::string& text);
 
+// 1.18: RGB accent cycle helpers (toggle label, ui.txt token, hue wheel).
+std::string guiRgbLabel(bool on);
+bool guiParseRgb(const std::string& text);
+void guiHueToRgb(double phase, int& r, int& g, int& b, float saturation = 0.70f, float value = 0.96f);
+
 } // namespace spectre

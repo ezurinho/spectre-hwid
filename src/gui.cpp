@@ -9,6 +9,7 @@
 #include <windowsx.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
@@ -43,6 +44,7 @@ constexpr int kIdUpdateApply = 116;
 constexpr int kIdTitle = 117;
 constexpr int kIdProfileLabel = 118;
 constexpr int kIdMode = 119;
+constexpr int kIdRgb = 120; // 1.18: RGB accent cycle toggle
 
 constexpr UINT_PTR kHoverTimer = 1;
 constexpr UINT kMsgUpdateChecked = WM_APP + 2; // 1.17: background update check finished (lParam = new UpdateInfo*)
@@ -72,7 +74,7 @@ enum BrushId {
     BrCount
 };
 
-const COLORREF kColor[BrCount] = {
+COLORREF gColor[BrCount] = {
     RGB(0x12, 0x12, 0x14), // window        #121214
     RGB(0x1C, 0x1D, 0x22), // surface       #1C1D22
     RGB(0x0E, 0x0F, 0x11), // input         #0E0F11
@@ -95,6 +97,51 @@ const COLORREF kColor[BrCount] = {
 };
 
 HBRUSH gBrush[BrCount]{};
+bool gRgbCycle = false; // 1.18: accent hue cycles through the wheel when on
+
+// 1.18: recompute the accent palette for the current tick and rebuild only the
+// accent brushes. Returns true when the color changed (so the caller repaints).
+bool applyAccentCycle(unsigned long long nowMs)
+{
+    int r = 173, g = 143, b = 233;
+    guiHueToRgb(static_cast<double>(nowMs) / 1000.0 * 0.12, r, g, b);
+    if (gColor[BrAccent] == RGB(r, g, b) && gRgbCycle) {
+        // still rebuild on first call or toggle
+    }
+    int rb = 0, gb = 0, bb = 0;
+    guiHueToRgb(static_cast<double>(nowMs) / 1000.0 * 0.12 + 0.04, rb, gb, bb, 0.45f, 1.f);
+    const COLORREF accent = RGB(r, g, b);
+    const COLORREF hover = RGB(rb, gb, bb);
+    const COLORREF disabled = RGB((r + 0x4B) / 2, (g + 0x44) / 2, (b + 0x5E) / 2);
+    const COLORREF subtle = RGB((r * 45 + 0x12 * 211) / 256, (g *45 + 0x12 * 211) / 256, (b * 45 + 0x14 * 211) / 256);
+    if (gColor[BrAccent] == accent && gColor[BrAccentHover] == hover
+        && gColor[BrAccentDisabled] == disabled && gColor[BrAccentSubtle] == subtle)
+        return false;
+    const BrushId accentIds[] = { BrAccent, BrAccentHover, BrAccentDisabled, BrAccentSubtle };
+    gColor[BrAccent] = accent;
+    gColor[BrAccentHover] = hover;
+    gColor[BrAccentDisabled] = disabled;
+    gColor[BrAccentSubtle] = subtle;
+    for (BrushId id : accentIds) {
+        if (gBrush[id]) DeleteObject(gBrush[id]);
+        gBrush[id] = CreateSolidBrush(gColor[id]);
+    }
+    return true;
+}
+
+// 1.18: restore the original purple kit accent (RGB off).
+void resetAccentPalette()
+{
+    gColor[BrAccent] = RGB(0xAD, 0x8F, 0xE9);
+    gColor[BrAccentHover] = RGB(0xBF, 0xA6, 0xF3);
+    gColor[BrAccentDisabled] = RGB(0x4B, 0x44, 0x5E);
+    gColor[BrAccentSubtle] = RGB(0x2D, 0x26, 0x44);
+    const BrushId accentIds[] = { BrAccent, BrAccentHover, BrAccentDisabled, BrAccentSubtle };
+    for (BrushId id : accentIds) {
+        if (gBrush[id]) DeleteObject(gBrush[id]);
+        gBrush[id] = CreateSolidBrush(gColor[id]);
+    }
+}
 
 struct GuiState {
     HWND title = nullptr;
@@ -122,6 +169,8 @@ struct GuiState {
     bool adminFlag = false;
     bool backupExists = false;
     bool advanced = false;
+    bool rgbCycle = false; // 1.18
+    HWND btnRgb = nullptr; // 1.18
     // 1.17: update state. The "Update to X.Y" button is only visible when a newer
     // release exists; the check runs off the UI thread so the window never freezes.
     UpdateInfo pendingUpdate;
@@ -247,12 +296,12 @@ void toneColor(int tone, COLORREF& fg, bool& bold)
 {
     bold = false;
     switch (tone) {
-    case GuiToneMuted: fg = kColor[BrMuted]; break;
-    case GuiToneAccent: fg = kColor[BrAccent]; break;
-    case GuiToneSuccess: fg = kColor[BrSuccess]; break;
-    case GuiToneWarning: fg = kColor[BrWarning]; break;
-    case GuiToneDanger: fg = kColor[BrDanger]; bold = true; break;
-    default: fg = kColor[BrText]; break;
+    case GuiToneMuted: fg = gColor[BrMuted]; break;
+    case GuiToneAccent: fg = gColor[BrAccent]; break;
+    case GuiToneSuccess: fg = gColor[BrSuccess]; break;
+    case GuiToneWarning: fg = gColor[BrWarning]; break;
+    case GuiToneDanger: fg = gColor[BrDanger]; bold = true; break;
+    default: fg = gColor[BrText]; break;
     }
 }
 
@@ -271,7 +320,7 @@ void appendLog(HWND log, const std::string& line)
         SendMessageW(log, EM_SETSEL, static_cast<WPARAM>(length), static_cast<LPARAM>(length));
         CHARFORMAT2W cf{};
         cf.cbSize = sizeof(cf);
-        COLORREF fg = kColor[BrText];
+        COLORREF fg = gColor[BrText];
         bool bold = false;
         toneColor(guiLogTone(line), fg, bold);
         cf.dwMask = CFM_COLOR | CFM_BOLD;
@@ -442,7 +491,7 @@ const ProfileEntry* selectedProfile(HWND profile)
 void drawRoundRect(HDC dc, const RECT& r, int radius, BrushId fill, bool border, BrushId borderId, int borderWidth)
 {
     HPEN pen = nullptr;
-    if (border) pen = CreatePen(PS_SOLID, borderWidth, kColor[borderId]);
+    if (border) pen = CreatePen(PS_SOLID, borderWidth, gColor[borderId]);
     HGDIOBJ oldBrush = SelectObject(dc, gBrush[fill]);
     HGDIOBJ oldPen = SelectObject(dc, border ? pen : GetStockObject(NULL_PEN));
     RoundRect(dc, r.left, r.top, r.right, r.bottom, radius * 2, radius * 2);
@@ -547,7 +596,7 @@ void drawChips(HWND hwnd, const GuiState& state, HDC dc)
         SelectObject(dc, oldBrush);
         const std::wstring text = toWide(chips[i].text);
         RECT tr{ dotLeft + dot + S(state.dpi, 6), pill.top, pill.right - S(state.dpi, 10), pill.bottom };
-        drawLabel(dc, state.bodyFont, text.c_str(), tr, kColor[tone], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        drawLabel(dc, state.bodyFont, text.c_str(), tr, gColor[tone], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         x += cl.widths[i] + cl.gap;
     }
 }
@@ -649,12 +698,12 @@ void drawButton(const DRAWITEMSTRUCT* item, const GuiState& state)
     GetWindowTextW(item->hwndItem, textBuffer, static_cast<int>(sizeof(textBuffer) / sizeof(textBuffer[0])));
     RECT tr = body;
     if (pressed && !disabled) OffsetRect(&tr, 0, S(dpi, 1));
-    drawLabel(dc, state.bodyFont, textBuffer, tr, kColor[text], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    drawLabel(dc, state.bodyFont, textBuffer, tr, gColor[text], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
     if (focused && !disabled) {
         RECT ring = full;
         InflateRect(&ring, -S(dpi, 3), -S(dpi, 3));
-        HPEN pen = CreatePen(PS_SOLID, std::max(1, S(dpi, 2)), kColor[BrAccent]);
+        HPEN pen = CreatePen(PS_SOLID, std::max(1, S(dpi, 2)), gColor[BrAccent]);
         HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
         HGDIOBJ oldPen = SelectObject(dc, pen);
         RoundRect(dc, ring.left, ring.top, ring.right, ring.bottom, S(dpi, 4) * 2, S(dpi, 4) * 2);
@@ -684,7 +733,7 @@ void drawCheckbox(const DRAWITEMSTRUCT* item, const GuiState& state)
     drawRoundRect(dc, box, S(dpi, 4), fill, true, border, 1);
 
     if (checked) {
-        HPEN pen = CreatePen(PS_SOLID, std::max(2, S(dpi, 2)), kColor[BrOnAccent]);
+        HPEN pen = CreatePen(PS_SOLID, std::max(2, S(dpi, 2)), gColor[BrOnAccent]);
         HGDIOBJ oldPen = SelectObject(dc, pen);
         POINT pts[3] = {
             { box.left + S(dpi, 4), box.top + S(dpi, 9) },
@@ -699,7 +748,7 @@ void drawCheckbox(const DRAWITEMSTRUCT* item, const GuiState& state)
     if (focused && !disabled) {
         RECT ring = box;
         InflateRect(&ring, S(dpi, 2), S(dpi, 2));
-        HPEN pen = CreatePen(PS_SOLID, std::max(1, S(dpi, 1)), kColor[BrAccent]);
+        HPEN pen = CreatePen(PS_SOLID, std::max(1, S(dpi, 1)), gColor[BrAccent]);
         HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
         HGDIOBJ oldPen = SelectObject(dc, pen);
         RoundRect(dc, ring.left, ring.top, ring.right, ring.bottom, S(dpi, 5) * 2, S(dpi, 5) * 2);
@@ -711,7 +760,7 @@ void drawCheckbox(const DRAWITEMSTRUCT* item, const GuiState& state)
     wchar_t label[256]{};
     GetWindowTextW(item->hwndItem, label, static_cast<int>(sizeof(label) / sizeof(label[0])));
     RECT tr{ box.right + S(dpi, 10), full.top, full.right, full.bottom };
-    drawLabel(dc, state.bodyFont, label, tr, kColor[disabled ? BrMutedDisabled : BrText],
+    drawLabel(dc, state.bodyFont, label, tr, gColor[disabled ? BrMutedDisabled : BrText],
         DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 }
 
@@ -725,7 +774,7 @@ void drawSummary(const DRAWITEMSTRUCT* item, const GuiState& state)
     GetWindowTextW(item->hwndItem, text, static_cast<int>(sizeof(text) / sizeof(text[0])));
     RECT tr = r;
     InflateRect(&tr, -S(state.dpi, 12), -S(state.dpi, 10));
-    drawLabel(dc, state.bodyFont, text, tr, kColor[BrMuted], DT_LEFT | DT_TOP | DT_WORDBREAK);
+    drawLabel(dc, state.bodyFont, text, tr, gColor[BrMuted], DT_LEFT | DT_TOP | DT_WORDBREAK);
 }
 
 void drawComboItem(const DRAWITEMSTRUCT* item, const GuiState& state)
@@ -760,7 +809,7 @@ void drawComboItem(const DRAWITEMSTRUCT* item, const GuiState& state)
     FillRect(dc, &r, gBrush[bg]);
     RECT tr = r;
     InflateRect(&tr, -S(state.dpi, 8), 0);
-    drawLabel(dc, state.bodyFont, text, tr, kColor[fg], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    drawLabel(dc, state.bodyFont, text, tr, gColor[fg], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 }
 
 void layout(HWND hwnd, GuiState& state, int width, int height, int scale);
@@ -811,11 +860,29 @@ bool loadUiMode()
     return guiParseMode(text);
 }
 
+void saveUiSettings(bool advanced, bool rgb);
+
+// 1.18: the RGB flag lives on the second token of ui.txt ("rgb"), so the
+// original one-word files keep loading.
+bool loadUiRgb()
+{
+    std::ifstream in(widen(uiModePath()));
+    if (!in) return false;
+    std::string text, second;
+    in >> text >> second;
+    return guiParseRgb(second);
+}
+
 void saveUiMode(bool advanced)
+{
+    saveUiSettings(advanced, gRgbCycle);
+}
+
+void saveUiSettings(bool advanced, bool rgb)
 {
     ensureDir(dataDir());
     std::ofstream out(widen(uiModePath()), std::ios::binary | std::ios::trunc);
-    if (out) out << (advanced ? "advanced" : "simple");
+    if (out) out << (advanced ? "advanced" : "simple") << (rgb ? "\nrgb\n" : "\n");
 }
 
 void updateSummaryAndControls(HWND hwnd, GuiState& state)
@@ -1006,19 +1073,24 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         state->btnExit = make(L"BUTTON", L"Close", BS_OWNERDRAW | WS_TABSTOP, kIdExit);
         state->btnMode = make(L"BUTTON", toWide(guiModeLabel(state->advanced)).c_str(),
             BS_OWNERDRAW | WS_TABSTOP, kIdMode);
+        state->rgbCycle = loadUiRgb();
+        gRgbCycle = state->rgbCycle;
+        if (state->rgbCycle) applyAccentCycle(GetTickCount64());
+        state->btnRgb = make(L"BUTTON", toWide(guiRgbLabel(state->rgbCycle)).c_str(),
+            BS_OWNERDRAW | WS_TABSTOP, kIdRgb);
         const bool richLog = std::wcscmp(logClass(), MSFTEDIT_CLASS) == 0;
         if (richLog) {
             // RichEdit without ES_AUTOVSCROLL: EM_SETRECT plus a normal scrollbar
             // gives the dark log box its inner padding.
             state->log = make(MSFTEDIT_CLASS, L"", ES_MULTILINE | ES_READONLY | WS_VSCROLL | WS_TABSTOP, kIdLog);
             if (state->log) {
-                SendMessageW(state->log, EM_SETBKGNDCOLOR, 0, static_cast<LPARAM>(colorToBgr(kColor[BrInput])));
+                SendMessageW(state->log, EM_SETBKGNDCOLOR, 0, static_cast<LPARAM>(colorToBgr(gColor[BrInput])));
                 SendMessageW(state->log, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
                 SendMessageW(state->log, EM_SETLANGOPTIONS, 0, 0); // plain text, no RTF URLs
                 CHARFORMAT2W cf{};
                 cf.cbSize = sizeof(cf);
                 cf.dwMask = CFM_COLOR | CFM_FACE | CFM_SIZE;
-                cf.crTextColor = kColor[BrText];
+                cf.crTextColor = gColor[BrText];
                 cf.yHeight = MulDiv(9, state->dpi, 1) * 20 / 72;
                 for (size_t i = 0; i < 9; ++i) cf.szFaceName[i] = L"Segoe UI"[i];
                 SendMessageW(state->log, EM_SETCHARFORMAT, SCF_ALL, reinterpret_cast<LPARAM>(&cf));
@@ -1110,6 +1182,10 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (wp == kHoverTimer) {
             GuiState* state = stateOf(hwnd);
             if (!state) return 0;
+            // 1.18: advance the accent hue and repaint the window + owner-draw controls.
+            if (state->rgbCycle && applyAccentCycle(GetTickCount64())) {
+                RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+            }
             POINT pt{};
             HWND over = GetCursorPos(&pt) ? WindowFromPoint(pt) : nullptr;
             if (over != state->hover) {
@@ -1155,31 +1231,31 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         HWND control = reinterpret_cast<HWND>(lp);
         const int id = control ? GetDlgCtrlID(control) : 0;
         if (id == kIdLog) {
-            SetTextColor(dc, kColor[BrText]);
-            SetBkColor(dc, kColor[BrInput]);
+            SetTextColor(dc, gColor[BrText]);
+            SetBkColor(dc, gColor[BrInput]);
             return reinterpret_cast<LRESULT>(gBrush[BrInput]);
         }
         SetBkMode(dc, OPAQUE);
-        SetBkColor(dc, kColor[BrWindow]);
-        SetTextColor(dc, id == kIdTitle ? kColor[BrText] : kColor[BrMuted]);
+        SetBkColor(dc, gColor[BrWindow]);
+        SetTextColor(dc, id == kIdTitle ? gColor[BrText] : gColor[BrMuted]);
         return reinterpret_cast<LRESULT>(gBrush[BrWindow]);
     }
     case WM_CTLCOLOREDIT: {
         HDC dc = reinterpret_cast<HDC>(wp);
-        SetTextColor(dc, kColor[BrText]);
-        SetBkColor(dc, kColor[BrInput]);
+        SetTextColor(dc, gColor[BrText]);
+        SetBkColor(dc, gColor[BrInput]);
         return reinterpret_cast<LRESULT>(gBrush[BrInput]);
     }
     case WM_CTLCOLORLISTBOX: {
         HDC dc = reinterpret_cast<HDC>(wp);
-        SetTextColor(dc, kColor[BrText]);
-        SetBkColor(dc, kColor[BrSurface]);
+        SetTextColor(dc, gColor[BrText]);
+        SetBkColor(dc, gColor[BrSurface]);
         return reinterpret_cast<LRESULT>(gBrush[BrSurface]);
     }
     case WM_CTLCOLORBTN: {
         HDC dc = reinterpret_cast<HDC>(wp);
-        SetTextColor(dc, kColor[BrText]);
-        SetBkColor(dc, kColor[BrSurface]);
+        SetTextColor(dc, gColor[BrText]);
+        SetBkColor(dc, gColor[BrSurface]);
         return reinterpret_cast<LRESULT>(gBrush[BrSurface]);
     }
     case kMsgUpdateChecked: {
@@ -1259,6 +1335,17 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         if (code != BN_CLICKED) break;
+        if (id == kIdRgb) {
+            state->rgbCycle = !state->rgbCycle;
+            gRgbCycle = state->rgbCycle;
+            if (state->rgbCycle) applyAccentCycle(GetTickCount64());
+            else resetAccentPalette();
+            saveUiSettings(state->advanced, state->rgbCycle);
+            if (state->btnRgb) SetWindowTextW(state->btnRgb, toWide(guiRgbLabel(state->rgbCycle)).c_str());
+            updateSummaryAndControls(hwnd, *state);
+            RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+            return 0;
+        }
         if (id == kIdMode) {
             state->advanced = !state->advanced;
             if (state->btnMode)
@@ -1382,8 +1469,10 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
     place(state.title, left, S(scale, 10), titleWidth, S(scale, 32));
     place(state.profileLabel, left, S(scale, 48), S(scale, 64), S(scale, 32));
     place(state.profile, left + S(scale, 72), S(scale, 48),
-        contentWidth - S(scale, 72) - modeW - gap, S(scale, 220));
+        contentWidth - S(scale, 72) - modeW - gap - S(scale, 92) - gap, S(scale, 220));
     place(state.btnMode, left + contentWidth - modeW, S(scale, 50), modeW, S(scale, 28));
+    const int rgbW = S(scale, 92);
+    place(state.btnRgb, left + contentWidth - modeW - gap - rgbW, S(scale, 50), rgbW, S(scale, 28));
 
     int logY = S(scale, 328);
     if (adv) {
@@ -1546,7 +1635,7 @@ std::vector<int> guiControlIds()
     return {
         kIdProfile, kIdDryRun, kIdSpoof, kIdClean, kIdRestore, kIdRefresh, kIdExit,
         kIdLog, kIdSummary, kIdAdmin, kIdUpdate, kIdElevate, kIdCopyLog, kIdSaveLog,
-        kIdPreview, kIdUpdateApply, kIdTitle, kIdProfileLabel, kIdMode
+        kIdPreview, kIdUpdateApply, kIdTitle, kIdProfileLabel, kIdMode, kIdRgb
     };
 }
 
@@ -1568,11 +1657,49 @@ bool guiParseMode(const std::string& text)
     return text == "advanced" || text == "Advanced";
 }
 
+std::string guiRgbLabel(bool on)
+{
+    return on ? "RGB: on" : "RGB: off";
+}
+
+bool guiParseRgb(const std::string& text)
+{
+    return text == "rgb" || text == "RGB" || text == "on";
+}
+
+// 1.18: HSV-ish hue wheel -> RGB 0..255 (same math as nf::hueRgb in nightfall).
+// phase wraps every 1.0 (0 = red, 0.33 = green, 0.66 = blue).
+void guiHueToRgb(double phase, int& r, int& g, int& b, float saturation, float value)
+{
+    double wrapped = phase - std::floor(phase);
+    if (wrapped < 0.0) wrapped += 1.0;
+    if (saturation < 0.f) saturation = 0.f;
+    if (saturation > 1.f) saturation = 1.f;
+    if (value < 0.f) value = 0.f;
+    if (value > 1.f) value = 1.f;
+    const float c = value * saturation;
+    const float hp = static_cast<float>(wrapped) * 6.f;
+    const float x = c * (1.f - std::fabs(std::fmod(hp, 2.f) - 1.f));
+    const float m = value - c;
+    float rf = 0.f, gf = 0.f, bf = 0.f;
+    switch (static_cast<int>(hp) % 6) {
+    case 0: rf = c; gf = x; break;
+    case 1: rf = x; gf = c; break;
+    case 2: gf = c; bf = x; break;
+    case 3: gf = x; bf = c; break;
+    case 4: rf = x; bf = c; break;
+    default: rf = c; bf = x; break;
+    }
+    r = static_cast<int>((rf + m) * 255.f + 0.5f);
+    g = static_cast<int>((gf + m) * 255.f + 0.5f);
+    b = static_cast<int>((bf + m) * 255.f + 0.5f);
+}
+
 int runGui()
 {
     SetProcessDPIAware();
     enableProcessDarkMode();
-    for (int i = 0; i < BrCount; ++i) gBrush[i] = CreateSolidBrush(kColor[i]);
+    for (int i = 0; i < BrCount; ++i) gBrush[i] = CreateSolidBrush(gColor[i]);
 
     INITCOMMONCONTROLSEX icc{};
     icc.dwSize = sizeof(icc);

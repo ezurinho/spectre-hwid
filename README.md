@@ -31,6 +31,19 @@ spectre                        open the Windows GUI (default)
 `--profile` sets the option set; `--only` takes precedence when both are given. `--hostname`,
 `--traces`, `--dry-run` and `--new-identity` can still be added on top of a profile.
 
+## RGB accent cycle in the GUI (1.18)
+
+- New **RGB: on/off** button next to the Simple/Advanced toggle (always visible,
+  persisted on the second line of `%ProgramData%\Spectre\ui.txt` as `rgb`, so old
+  one-word files still load). With it on, the accent hue advances through the wheel
+  every 80 ms tick: border, focused/hover accents, Spoof button, chip dots, log tones
+  and the warm accent text all cycle live; off keeps the fixed purple kit accent.
+- Only the accent brushes are rebuilt each tick (4 brushes), and the window plus
+  owner-draw children repaint only when the computed color changed.
+- Pure helpers `guiHueToRgb`, `guiRgbLabel`, `guiParseRgb` covered by tests; palette
+  verified in real GUI captures (Advanced + Simple) at two points of the cycle.
+- Tests: 1452 checks, 0 failures.
+
 ## Silent update check + update button only when available (1.17)
 
 - The GUI runs one background update check at launch (`checkForUpdate` on a worker
