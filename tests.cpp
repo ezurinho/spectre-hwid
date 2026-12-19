@@ -894,7 +894,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.16");
+    CHECK(std::string(versionString()) == "1.17");
         CHECK(normalizeVersion("v1.2") == "1.2");
         CHECK(normalizeVersion("V2.0.1") == "2.0.1");
         CHECK(normalizeVersion("1.3") == "1.3");

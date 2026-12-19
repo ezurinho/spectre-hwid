@@ -14,6 +14,8 @@
 #include <cwchar>
 #include <fstream>
 #include <string>
+#include <memory>
+#include <thread>
 #include <vector>
 
 #pragma comment(lib, "dwmapi.lib")
@@ -43,6 +45,7 @@ constexpr int kIdProfileLabel = 118;
 constexpr int kIdMode = 119;
 
 constexpr UINT_PTR kHoverTimer = 1;
+constexpr UINT kMsgUpdateChecked = WM_APP + 2; // 1.17: background update check finished (lParam = new UpdateInfo*)
 constexpr DWORD kWindowStyle = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME | WS_CLIPCHILDREN;
 
 // 1.7: dark palette matching the nightfall theme.
@@ -119,6 +122,13 @@ struct GuiState {
     bool adminFlag = false;
     bool backupExists = false;
     bool advanced = false;
+    // 1.17: update state. The "Update to X.Y" button is only visible when a newer
+    // release exists; the check runs off the UI thread so the window never freezes.
+    UpdateInfo pendingUpdate;
+    bool updateChecked = false;
+    bool updateAvailable = false;
+    bool updateBusy = false;
+    bool updateManualCheck = false;
     HWND hover = nullptr;
     RECT logRect{};
     int logLineHeight = 0;
@@ -846,13 +856,40 @@ void updateSummaryAndControls(HWND hwnd, GuiState& state)
     show(state.dryRun, adv);
     show(state.btnRefresh, adv);
     show(state.btnUpdate, adv);
-    show(state.btnUpdateApply, adv);
+    // 1.17: the update button is only visible while a newer release is known to exist.
+    show(state.btnUpdateApply, state.updateAvailable);
     show(state.btnCopyLog, adv);
     show(state.btnSaveLog, adv);
     show(state.btnElevate, adv);
     RECT client{};
     GetClientRect(hwnd, &client);
     layout(hwnd, state, client.right - client.left, client.bottom - client.top, state.dpi);
+}
+
+// 1.17: runs checkForUpdate() on a worker thread and posts the result back to
+// the window. The result heap object is deleted by the handler, or here when
+// the window is already gone (PostMessage fails).
+void startUpdateCheckAsync(HWND hwnd)
+{
+    std::thread([hwnd]() {
+        auto* info = new UpdateInfo(checkForUpdate());
+        if (!PostMessageW(hwnd, kMsgUpdateChecked, 0, reinterpret_cast<LPARAM>(info))) delete info;
+    }).detach();
+}
+
+std::wstring firstNoteLine(const std::string& notes)
+{
+    size_t start = 0;
+    while (start < notes.size()) {
+        size_t end = notes.find_first_of("\r\n", start);
+        std::string line = notes.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        while (!line.empty() && (line.front() == ' ' || line.front() == '\t')) line.erase(0, 1);
+        while (!line.empty() && (line.back() == ' ' || line.back() == '\t')) line.pop_back();
+        if (!line.empty()) return toWide(line);
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    return {};
 }
 
 void runAction(HWND hwnd, GuiState& state, const std::string& kind)
@@ -906,7 +943,7 @@ void runAction(HWND hwnd, GuiState& state, const std::string& kind)
         }
     } else if (kind == "update-apply") {
         appendLog(state.log, "[update] downloading...");
-        const UpdateInfo info = checkForUpdate();
+        const UpdateInfo info = state.updateChecked ? state.pendingUpdate : checkForUpdate();
         std::string message;
         if (!applyUpdate(info, message)) appendLog(state.log, "[update] " + message);
         else appendLog(state.log, "[update] " + message + " - restart spectre to use it");
@@ -1020,6 +1057,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         SetTimer(hwnd, kHoverTimer, 80, nullptr);
         fillProfiles(*state);
         updateSummaryAndControls(hwnd, *state);
+        startUpdateCheckAsync(hwnd); // 1.17: silent launch check
         return 0;
     }
     case WM_SIZE: {
@@ -1144,6 +1182,36 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         SetBkColor(dc, kColor[BrSurface]);
         return reinterpret_cast<LRESULT>(gBrush[BrSurface]);
     }
+    case kMsgUpdateChecked: {
+        GuiState* state = stateOf(hwnd);
+        std::unique_ptr<UpdateInfo> info(reinterpret_cast<UpdateInfo*>(lp));
+        if (!state || !info) return 0;
+        state->pendingUpdate = *info;
+        state->updateChecked = true;
+        state->updateBusy = false;
+        state->updateAvailable = info->checked && info->available;
+        EnableWindow(GetDlgItem(hwnd, kIdUpdate), TRUE);
+        if (state->updateAvailable) {
+            const std::wstring label = L"Update to " + toWide(info->latest);
+            if (state->btnUpdateApply) SetWindowTextW(state->btnUpdateApply, label.c_str());
+            appendLog(state->log, "[update] " + info->latest + " available (current " + info->current + ")");
+            const std::wstring note = firstNoteLine(info->notes);
+            if (!note.empty()) {
+                const int need = WideCharToMultiByte(CP_UTF8, 0, note.c_str(), static_cast<int>(note.size()),
+                    nullptr, 0, nullptr, nullptr);
+                std::string utf8Note(need > 0 ? static_cast<size_t>(need) : 0, '\0');
+                if (need > 0) WideCharToMultiByte(CP_UTF8, 0, note.c_str(), static_cast<int>(note.size()),
+                    utf8Note.data(), need, nullptr, nullptr);
+                appendLog(state->log, "[update] " + utf8Note);
+            }
+        } else if (state->updateManualCheck) {
+            if (!info->checked) appendLog(state->log, "[update] check failed: " + info->error);
+            else appendLog(state->log, "[update] up to date (" + info->current + ", latest " + info->latest + ")");
+        }
+        state->updateManualCheck = false;
+        updateSummaryAndControls(hwnd, *state);
+        return 0;
+    }
     case WM_APP + 1: {
         // theme / color settings changed: re-apply the dark scrollbar theme
         applyDarkThemeRecursive(hwnd);
@@ -1211,7 +1279,15 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (id == kIdClean) { runAction(hwnd, *state, "clean"); return 0; }
         if (id == kIdRestore) { runAction(hwnd, *state, "restore"); return 0; }
         if (id == kIdRefresh) { fillProfiles(*state); updateSummaryAndControls(hwnd, *state); return 0; }
-        if (id == kIdUpdate) { runAction(hwnd, *state, "update-check"); return 0; }
+        if (id == kIdUpdate) {
+            if (state->updateBusy) return 0;
+            state->updateBusy = true;
+            state->updateManualCheck = true;
+            EnableWindow(GetDlgItem(hwnd, kIdUpdate), FALSE);
+            appendLog(state->log, "[update] checking GitHub releases...");
+            startUpdateCheckAsync(hwnd);
+            return 0;
+        }
         if (id == kIdUpdateApply) { runAction(hwnd, *state, "update-apply"); return 0; }
         if (id == kIdCopyLog) {
             const int length = GetWindowTextLengthW(state->log);
@@ -1323,10 +1399,18 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         place(state.btnRestore, left + (w4 + gap) * 3, row1Y, contentWidth - (w4 + gap) * 3, rowH);
 
         const int row2Y = S(scale, 248);
-        const int w3 = (contentWidth - gap * 2) / 3;
-        place(state.btnRefresh, left, row2Y, w3, rowH);
-        place(state.btnUpdate, left + (w3 + gap), row2Y, w3, rowH);
-        place(state.btnUpdateApply, left + (w3 + gap) * 2, row2Y, contentWidth - (w3 + gap) * 2, rowH);
+        if (state.updateAvailable) {
+            const int w3 = (contentWidth - gap * 2) / 3;
+            place(state.btnRefresh, left, row2Y, w3, rowH);
+            place(state.btnUpdate, left + (w3 + gap), row2Y, w3, rowH);
+            place(state.btnUpdateApply, left + (w3 + gap) * 2, row2Y, contentWidth - (w3 + gap) * 2, rowH);
+        } else {
+            // 1.17: no update pending -> two buttons fill the row, update apply hidden.
+            const int w2 = (contentWidth - gap) / 2;
+            place(state.btnRefresh, left, row2Y, w2, rowH);
+            place(state.btnUpdate, left + (w2 + gap), row2Y, contentWidth - (w2 + gap), rowH);
+            place(state.btnUpdateApply, 0, 0, 0, 0);
+        }
 
         const int row3Y = S(scale, 288);
         const int row3H = S(scale, 28);
@@ -1340,7 +1424,6 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         place(state.dryRun, 0, 0, 0, 0);
         place(state.btnRefresh, 0, 0, 0, 0);
         place(state.btnUpdate, 0, 0, 0, 0);
-        place(state.btnUpdateApply, 0, 0, 0, 0);
         place(state.btnCopyLog, 0, 0, 0, 0);
         place(state.btnSaveLog, 0, 0, 0, 0);
         place(state.btnElevate, 0, 0, 0, 0);
@@ -1358,6 +1441,13 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         const int closeH = S(scale, 28);
         const int closeY = row1Y + rowH + S(scale, 10);
         place(state.btnExit, left + contentWidth - closeW, closeY, closeW, closeH);
+        if (state.updateAvailable) {
+            // 1.17: Simple view shows the update button only when a release is pending.
+            const int updW = S(scale, 170);
+            place(state.btnUpdateApply, left + contentWidth - closeW - gap - updW, closeY, updW, closeH);
+        } else {
+            place(state.btnUpdateApply, 0, 0, 0, 0);
+        }
         logY = closeY + closeH + S(scale, 12);
     }
     int logH = height - logY - S(scale, 16);

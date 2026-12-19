@@ -31,6 +31,19 @@ spectre                        open the Windows GUI (default)
 `--profile` sets the option set; `--only` takes precedence when both are given. `--hostname`,
 `--traces`, `--dry-run` and `--new-identity` can still be added on top of a profile.
 
+## Silent update check + update button only when available (1.17)
+
+- The GUI runs one background update check at launch (`checkForUpdate` on a worker
+  thread, result posted back with `WM_APP + 2`), so the window never freezes.
+- The **Update to X.Y** button is hidden unless a newer release actually exists; it
+  appears in both Simple and Advanced views, and the log shows the short changelog
+  (first line of the release notes). When no update is pending the Advanced row
+  collapses to two buttons (Refresh profiles / Check for updates) instead of three.
+- "Check for updates" is now non-blocking too: it disables itself, runs the same
+  worker and logs the outcome (up to date / failed / available).
+- Applying an update reuses the already-checked release info instead of re-querying.
+- Tests: 1438 checks, 0 failures.
+
 ## Security profile, tuned BIOS date, portable profiles (1.16)
 
 - **`security` profile** (built-in, CLI `--profile security` and GUI picker):
