@@ -4,3 +4,5 @@ build/
 *.ilk
 *.exe
 .vs/
+SHA256SUMS.txt
+RELEASE-NOTES-*.md
