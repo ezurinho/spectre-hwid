@@ -45,7 +45,10 @@ std::string deriveMacFromOriginal(const std::string& original, bool colon);
 // Bluetooth, Wi-Fi Direct, Npcap, kernel debug, WAN miniport).
 bool shouldSpoofNic(const std::string& description);
 std::string randomProductId();
-std::string randomChid();                       // {XXXXXXXX-XXXX-4XXX-YXXX-XXXXXXXXXXXX} uppercase
+// 1.9: random uppercase hex id (EFI variable ids, MsdmUuid-style)
+std::string randomChid();
+// 1.9: random hex string of `bytes` bytes, uppercase, no separators (EFI var ids, DUID blobs).
+std::string randomHexUpper(size_t bytes);                       // {XXXXXXXX-XXXX-4XXX-YXXX-XXXXXXXXXXXX} uppercase
 // 1.8: deterministic CHID derived from a serial: the same serial always yields
 // the same GUID, so the cached list can be regenerated without drifting from
 // what Windows would compute for the SMBIOS table. UUID v4 shape.

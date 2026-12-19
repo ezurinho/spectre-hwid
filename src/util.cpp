@@ -456,6 +456,21 @@ bool shouldSpoofNic(const std::string& description)
     return false;
 }
 
+std::string randomHexUpper(size_t bytes)
+{
+    uint8_t buffer[64]{};
+    if (bytes > sizeof(buffer)) bytes = sizeof(buffer);
+    randomBytes(buffer, bytes);
+    static const char digits[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(bytes * 2);
+    for (size_t i = 0; i < bytes; ++i) {
+        out.push_back(digits[buffer[i] >> 4]);
+        out.push_back(digits[buffer[i] & 0xF]);
+    }
+    return out;
+}
+
 std::string hexEncode(const std::vector<uint8_t>& data)
 {
     static const char digits[] = "0123456789abcdef";

@@ -1,0 +1,72 @@
+# FEATURE-COMPARISON: spectre 1.9 vs popular HWID spoofers (2026-12)
+
+Research snapshot (GitHub API + READMEs, Dec 2026). Stars and licenses as read from
+the GitHub API on 2026-12-19. Goal: list every feature the popular open-source tools
+cover and show which ones spectre covers in user mode (no driver, no kernel).
+
+## Tools surveyed
+
+| Tool | Stars | License | Mode | Notes |
+|---|---|---|---|---|
+| FiYHer/EASY-HWID-SPOOFER | 1009 | GPL-3.0 | Kernel driver | SMBIOS, disk, NIC/ARP, GPU, TPM, volume |
+| btbd/hwid | 747 | none (archived) | Kernel driver | SMBIOS, disk, NIC, ARP, volume, DUID |
+| SamuelTulach/mutante | 638 | none (archived) | Kernel one-shot | SMBIOS, disk, GPU, TPM, ARP |
+| Alex3434/wmi-static-spoofer | 522 | MIT | Kernel, no hooks | Disk serial via WMI/storport |
+| sr2echa/Monotone-HWID-Spoofer | 414 | none | Script + binaries | Disk, SMBIOS, registry, network |
+| SamuelTulach/negativespoofer | 367 | MIT | UEFI pre-boot | SMBIOS from EFI, per-boot |
+| ReFo0/hwidspoofer | 285 | GPL-3.0 | Kernel | Disk + SMBIOS serials |
+| PloxSpoofer | (C#) | none | User mode | Registry IDs, SMBIOS cache, disk registry, PC name, MAC, EFI var id, cleaners |
+| wxxz975/HWIDSpoofer | 82 | none | Kernel | Disk, NIC, SMBIOS, GPU |
+| Acrozi/SmbiosChanger | 118 | MIT | UEFI | SMBIOS type 1/2/4, NVRAM + disk persistence |
+| vibheksoni/dma-spoofer | 162 | MIT | DMA | SMBIOS, disk, NIC, GPU, monitor, volume, TPM, EFI, ARP, USB, registry |
+| heartcardinalroad/hwid-spoofer | 53 | MIT | User mode | Registry + NTFS volume serial only |
+
+## Feature matrix
+
+| Feature | Popular tools | spectre 1.9 (user mode) | Notes |
+|---|---|---|---|
+| MachineGuid / HwProfileGuid / ProductId / SQM / SusClientId | yes | **yes** | plain/braced shapes kept |
+| Setup Pid, WOW6432Node ProductId, DigitalProductId backup | yes | **yes** | activation blob never rewritten |
+| Dhcpv6DUID (IPv6 privacy id) | yes (btbd, Plox) | **yes** | binary, keeps length + type prefix |
+| ComputerHardwareId (single) + ComputerHardwareIds (list) | partial | **yes** | UUID v5 derived from patched serial |
+| SMBIOS cache type 1 UUID + serials | yes | **yes** | in-place, validated |
+| SMBIOS type 2 baseboard, type 3 chassis serial/asset | yes | **yes** | placeholder strings skipped |
+| SMBIOS type 17 memory serial/asset/part | some | **yes** | 1.8 |
+| SMBIOS type 11 OEM strings | some | **yes** | 1.8 |
+| SMBIOS type 4 CPUID | yes | **opt-in** (`--cpu-id`) | random CPUID is a fake signal |
+| BIOS release date | some (Plox) | **yes** | registry mirror, random date |
+| SystemManufacturer / SystemProductName | no | **yes** | registry mirror (audit + spoof) |
+| NTFS volume serial | yes | **yes** | write + verify, physical fallback |
+| MAC override (vendor OUI kept) | yes | **yes** | real Ethernet/Wi-Fi only, virtual/VPN skipped |
+| Hostname + Tcpip Hostname / NV Hostname | yes | **yes** | full mirror set |
+| Launcher caches (Ubisoft, Riot, Epic, Discord, Xbox) | yes (Plox) | **yes** | `cleanLauncherCaches` |
+| Trace cleaner (temp, prefetch, DNS/ARP, MRU, BAM, NetworkList, event logs) | yes | **yes** | plus thumbcache/iconcache |
+| NetworkList Wi-Fi profiles | some | **yes** | profiles + signatures |
+| Audit of user vs hardware identifiers | no | **yes** | `--audit`, firmware-vs-cache |
+| Dry run | some | **yes** | every write is previewable |
+| Backup + restore | some | **yes** | atomic JSON, first backup kept |
+| Profiles (full / quick / stealth + custom) | no | **yes** | `--only`, `--profile-save` |
+| Dark GUI | some | **yes** | owner-draw, DPI, chips, tone log |
+| Auto update (SHA256 verified) | no | **yes** | GitHub releases |
+| Disk firmware serial / ATA IDENTIFY / SMART | kernel only | **no** | `IOCTL_STORAGE_QUERY_PROPERTY` |
+| GPU serial / UUID (NVIDIA SMIL) | kernel only | **no** | firmware/driver backed |
+| TPM EK / attestation | kernel only | **no** | breaks Hello/BitLocker if faked |
+| EFI NVRAM brand / boot variables | UEFI tool | **no** | per-boot / pre-boot only |
+| Monitor EDID | kernel only | **no** | dxgkrnl cache |
+| Firmware SMBIOS table (live, not cache) | kernel / UEFI | **no** | `GetSystemFirmwareTable` still returns real values |
+| Kernel driver / hook / mapper | yes | **no (by design)** | unsigned driver = high detection signal |
+| Usb / USBSTOR serials | some | audit only | read-only listing |
+
+## Honest summary
+
+- spectre covers **every user-mode identifier** that the popular user-mode tools cover
+  (PloxSpoofer, heartcardinalroad/hwid-spoofer) plus SMBIOS type 11/17, UUID v5 CHID,
+  OUI-preserving MAC, Dhcpv6DUID, BIOS date and launcher caches, and it adds an audit
+  mode, dry run, atomic backup/restore, profiles, dark GUI and verified auto-update that
+  none of the surveyed user-mode tools ship together.
+- Kernel/EFI tools cover **firmware-backed** identifiers spectre cannot touch in user
+  mode: live SMBIOS table, disk firmware serial, GPU, TPM, EDID, EFI NVRAM. Those are
+  also the ones that require a driver (unsigned/test-signed is a strong detection
+  signal) or a pre-boot UEFI tool. Design notes: `docs/KERNEL-RESEARCH.md`.
+- Nothing here is a guarantee against kernel anti-cheat; spectre is an identifier
+  randomizer for privacy, testing and tooling.

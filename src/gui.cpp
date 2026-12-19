@@ -1346,6 +1346,8 @@ std::string guiSummaryText(const SpoofOptions& options)
     out += options.hostname ? "on" : "off";
     out += "  traces=";
     out += options.traces ? "on" : "off";
+    out += "  caches=";
+    out += options.cleanCaches ? "on" : "off";
     return out;
 }
 

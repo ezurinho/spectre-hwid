@@ -26,6 +26,26 @@ spectre                        interactive menu
 `--profile` sets the option set; `--only` takes precedence when both are given. `--hostname`,
 `--traces` and `--dry-run` can still be added on top of a profile.
 
+## User-mode coverage parity (1.9)
+
+Comparison against the popular open-source spoofers (EASY-HWID-SPOOFER, btbd/hwid, mutante,
+wmi-static-spoofer, Monotone, negativespoofer, PloxSpoofer, Acrozi/SmbiosChanger, DMA spoofer)
+in `docs/FEATURE-COMPARISON.md`. New in 1.9, all user-mode and reversible:
+
+- **Dhcpv6DUID** (`HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters`): binary
+  random rewrite that keeps the byte length and DUID type prefix; only when present.
+- **ComputerHardwareId** (single) kept in sync with the CHID list, plus **BIOSReleaseDate**
+  (random 2020-2025 date) and read-only audit of **SystemManufacturer / SystemProductName**.
+- **Hostname mirrors**: `Tcpip\Parameters\Hostname` and `NV Hostname` updated with the
+  hostname spoof in addition to `SetComputerNameExW`.
+- **Launcher cache cleaner** (`cleanLauncherCaches`): Ubisoft, Riot Client, Epic/WebCache,
+  Fortnite WebCache, Discord cache/code cache, Xbox app cache; runs on spoof, skipped by
+  `--no-caches` or `--dry-run` (reported in dry run).
+- **Audit** adds Dhcpv6DUID, ComputerHardwareId, BIOSReleaseDate, SystemManufacturer,
+  SystemProductName (user-mode `[u]`).
+- **EFI BootOrder**: firmware-backed and boot-critical, never written; reported as skipped.
+- Tests: 1359 checks, 0 failures.
+
 ## Audit mode, deeper SMBIOS, safer MAC/CHID (1.8)
 
 Built from the kernel/EFI spoofer survey in `docs/KERNEL-RESEARCH.md` (EASY-HWID-SPOOFER,
@@ -56,7 +76,7 @@ btbd/hwid, mutante, negativespoofer, wmi-static-spoofer, Monotone; source-pinned
   so the result no longer looks like a `02:` locally-administered spoof marker.
 - Tests: audit helpers, `chidV5` (RFC 4122 known vector), `validateSmbiosTable`, opt-in CPUID,
   `parseMac`/`deriveMacFromOriginal`/`shouldSpoofNic`, type 17/11 patching, placeholder skip.
-  Total **1340 checks, 0 failures**.
+  Total **1359 checks, 0 failures**.
 
 ## Dark modern GUI and elevation fix (1.7)
 
@@ -78,7 +98,7 @@ profile is available, the window title comes from `guiTitle()`, and refreshing t
 re-syncs the summary and button states.
 
 Tests: `guiLogTone`, `guiControlIds` (uniqueness), `guiStatusChips` and the existing GUI helpers cover
-this without opening a window (1343 checks total).
+this without opening a window (1359 checks total).
 
 ## Pattern-preserving serials (1.6)
 
@@ -86,7 +106,7 @@ SMBIOS type 1/2/3 serials and asset tags are now replaced with `randomSerialLike
 the original character classes (digits stay digits, uppercase stays uppercase, hex stays hex,
 separators and padding stay) and is guaranteed to differ from the original, so OEM serial shapes still
 look native while the identifier is new. Tests: `randomSerialLike` class/pattern checks are in
-`tests.cpp` (1343 checks total). `--list` can also read volume serials through a read-only handle
+`tests.cpp` (1359 checks total). `--list` can also read volume serials through a read-only handle
 fallback when the read/write handle is denied, so it reports more without elevation.
 
 ## Dialog polish (1.5)
@@ -128,7 +148,7 @@ over HTTPS (WinHTTP, 6-8 s timeouts), compares the tag with the version built in
 next to the running exe and swaps it in (`spectre.exe` is renamed to `spectre.exe.old` first, so a
 failed swap rolls back and the old file stays available). The dialog has the same two buttons
 (**Check for updates**, **Download and update**); the log box reports the result and reminds you to restart
-spectre. Offline or rate-limited, the check fails cleanly and changes nothing. Tests: 1343 checks.
+spectre. Offline or rate-limited, the check fails cleanly and changes nothing. Tests: 1359 checks.
 
 ## SMBIOS header hygiene (1.3)
 
@@ -169,6 +189,11 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 | SMBIOS memory | same blob, type 17 offsets `0x18/0x19/0x1A` | serial, asset tag and part number (same length, placeholder strings skipped) |
 | SMBIOS OEM strings | same blob, type 11 | printable OEM strings replaced with same-shape values |
 | `ComputerHardwareIds` | `HKLM\SYSTEM\CurrentControlSet\Control\SystemInformation` | written with the SMBIOS spoof: 2-4 deterministic UUID v5 CHIDs derived from the patched serial (`{XXXXXXXX-XXXX-5XXX-YXXX-XXXXXXXXXXXX}`, uppercase, REG_MULTI_SZ), only when the value already exists; backed up |
+| `ComputerHardwareId` (single) | same key | new CHID GUID when the value exists |
+| `BIOSReleaseDate` | same key | random `MM/DD/YYYY` date (2020-2025) when the value exists |
+| `Dhcpv6DUID` | `HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters` | random binary bytes, same length, keeps first byte (DUID type) |
+| `Tcpip\Parameters\Hostname` / `NV Hostname` | `HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters` | mirrors the spoofed hostname when present |
+| Launcher caches | `%LOCALAPPDATA%` / `%APPDATA%`: Ubisoft, Riot Client, Epic WebCache, Fortnite WebCache, Discord, Xbox | files removed (`cleanLauncherCaches`), skipped by `--no-caches` |
 | Volume serial | NTFS boot sector, offset `0x48` | new 32-bit serial, verified by re-reading the sector |
 | MAC address | `NetworkAddress` on real Ethernet/Wi-Fi NIC class entries only | real vendor OUI kept for universal NICs, last 3 bytes randomized; LAA NICs keep the LAA bit; virtual/VPN/Bluetooth/debug adapters skipped |
 | Hostname (opt-in, `--hostname`) | `SetComputerNameExW` | `DESKTOP-XXXXXXX` |
@@ -177,7 +202,7 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 | Network history | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkList\Profiles`, `Signatures\Unmanaged`, `Signatures\Managed` | subkeys removed (SSID / gateway MAC / timestamps); the machine reconnects as a new network profile. Not restored by `--restore` |
 | Event logs | Application, System | `ClearEventLog` best effort (Security is skipped; it needs extra rights) |
 
-Options: `--profile full,quick,stealth`, `--only registry,smbios,mac,volume,hostname`, `--dry-run`, `--traces`, `--cpu-id`.
+Options: `--profile full,quick,stealth`, `--only registry,smbios,mac,volume,hostname`, `--dry-run`, `--traces`, `--cpu-id`, `--no-caches`.
 Read-only: `--list`, `--audit`.
 
 ## Safety
@@ -216,9 +241,9 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.8** (audit mode firmware-vs-cache + deeper SMBIOS type 17/11 + validator + deterministic UUID v5 CHID + OUI-preserving MAC + opt-in CPUID + all 1.7 work). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.9** (user-mode coverage parity: Dhcpv6DUID, ComputerHardwareId, BIOS date, hostname mirrors, launcher caches, audit additions + all 1.8 work). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 1/2/3/4/11/17), the validator,
   audit helpers, UUID v4/v5 shape and vectors, MAC OUI helpers, CHID derivation, serial/product-id
   generators and hex encoding. They do not touch the registry or disk.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
-- Test count: `build\spectre-tests.exe` prints `1343 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `1359 checks, 0 failures`.

@@ -395,6 +395,45 @@ int main()
     // ---- 1.8: audit report helpers ------------------------------------------------
     testAuditHelpers();
 
+    // ---- 1.9: profile encode backward compatibility (6-char and 8-char) ------------
+    {
+        SpoofOptions o;
+        o.cleanCaches = false;
+        o.efi = true;
+        const std::string flags = encodeOptions(o);
+        CHECK(flags.size() == 8);
+        bool ok = false;
+        const SpoofOptions back = decodeOptions(flags, ok);
+        CHECK(ok && back.cleanCaches == false && back.efi == true && back.registry && back.smbios);
+        bool ok6 = false;
+        const SpoofOptions old = decodeOptions("rsvmht", ok6);
+        CHECK(ok6 && old.registry && old.smbios && old.traces && old.cleanCaches && old.efi);
+        bool bad = true;
+        decodeOptions("rsv", bad);
+        CHECK(!bad);
+        SpoofOptions only;
+        only.registry = true;
+        CHECK(applyOnlyList("registry,caches", only));
+        CHECK(only.registry && only.cleanCaches && !only.mac);
+        CHECK(applyOnlyList("registry,nocaches", only));
+        CHECK(!only.cleanCaches);
+    }
+
+    // ---- 1.9: Dhcpv6DUID / hex upper helper ----------------------------------------
+    {
+        const std::string hex = randomHexUpper(8);
+        CHECK(hex.size() == 16);
+        bool ok = true;
+        for (char c : hex) if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'))) ok = false;
+        CHECK(ok);
+        CHECK(randomHexUpper(0).empty());
+        CHECK(randomHexUpper(8) != hex);
+        const std::vector<uint8_t> duid = randomDuids(14);
+        CHECK(duid.size() == 14);
+        const std::vector<uint8_t> duid2 = randomDuids(14);
+        CHECK(duid != duid2);
+    }
+
     // ---- 1.8: SMBIOS validator and opt-in processor id ----------------------------
     {
         std::string err;
@@ -633,6 +672,9 @@ int main()
         CHECK(summary.find("action: spoof") != std::string::npos);
         CHECK(summary.find("registry=on") != std::string::npos && summary.find("hostname=off") != std::string::npos);
         CHECK(summary.find("traces=on") != std::string::npos);
+        CHECK(summary.find("caches=on") != std::string::npos);
+        opt.cleanCaches = false;
+        CHECK(guiSummaryText(opt).find("caches=off") != std::string::npos);
         opt.dryRun = true;
         CHECK(guiSummaryText(opt).find("action: dry run") != std::string::npos);
         const std::vector<ProfileEntry> all = loadProfiles();
@@ -651,7 +693,7 @@ int main()
 
     // 1.3: auto update helpers (release JSON, version compare, checksum line).
     {
-        CHECK(std::string(versionString()) == "1.8");
+        CHECK(std::string(versionString()) == "1.9");
         CHECK(normalizeVersion("v1.2") == "1.2");
         CHECK(normalizeVersion("V2.0.1") == "2.0.1");
         CHECK(normalizeVersion("1.3") == "1.3");

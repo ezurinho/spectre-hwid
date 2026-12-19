@@ -48,6 +48,8 @@ bool validName(const std::string& name)
     return true;
 }
 
+} // namespace
+
 std::string encodeOptions(const SpoofOptions& o)
 {
     std::string out;
@@ -57,23 +59,28 @@ std::string encodeOptions(const SpoofOptions& o)
     out += o.mac ? 'm' : '-';
     out += o.hostname ? 'h' : '-';
     out += o.traces ? 't' : '-';
+    out += o.cleanCaches ? 'c' : '-';
+    out += o.efi ? 'e' : '-';
     return out;
 }
 
 SpoofOptions decodeOptions(const std::string& text, bool& ok)
 {
-    ok = text.size() == 6;
+    // 1.9: 8-char form adds caches (c) and efi (e); 6-char old profiles still load.
+    ok = text.size() == 6 || text.size() == 8;
     if (!ok) return SpoofOptions{};
     const char* chars = text.c_str();
-    for (int i = 0; i < 6; ++i) {
-        if (chars[i] != '-' && chars[i] != "rsvmht"[i]) { ok = false; return SpoofOptions{}; }
+    const char* pattern = "rsvmhtce";
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (chars[i] != '-' && chars[i] != pattern[i]) { ok = false; return SpoofOptions{}; }
     }
-    auto on = [&](int i, char flag) { return chars[i] == flag; };
-    return makeOptions(on(0, 'r'), on(1, 's'), on(2, 'v'), on(3, 'm'),
+    auto on = [&](int i, char flag) { return text.size() > static_cast<size_t>(i) && chars[i] == flag; };
+    SpoofOptions out = makeOptions(on(0, 'r'), on(1, 's'), on(2, 'v'), on(3, 'm'),
         on(4, 'h'), on(5, 't'), false);
+    out.cleanCaches = text.size() == 8 ? on(6, 'c') : true;
+    out.efi = text.size() == 8 ? on(7, 'e') : true;
+    return out;
 }
-
-} // namespace
 
 std::vector<ProfileEntry> builtinProfiles()
 {
@@ -219,6 +226,8 @@ bool applyOnlyList(const std::string& list, SpoofOptions& options)
         else if (token == "mac") options.mac = true;
         else if (token == "volume") options.volume = true;
         else if (token == "hostname") options.hostname = true;
+        else if (token == "caches") options.cleanCaches = true;
+        else if (token == "nocaches") options.cleanCaches = false;
         else if (!token.empty()) return false;
         if (comma == std::string::npos) break;
         start = comma + 1;

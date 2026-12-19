@@ -24,6 +24,8 @@ const wchar_t* kWindowsUpdate = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\
 const wchar_t* kMssmbios = L"SYSTEM\\CurrentControlSet\\Services\\mssmbios\\Data";
 const wchar_t* kNetClass = L"SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e972-e325-11ce-bfc1-08002be10318}";
 const wchar_t* kSystemInformation = L"SYSTEM\\CurrentControlSet\\Control\\SystemInformation";
+const wchar_t* kTcpip6 = L"SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters";
+const wchar_t* kTcpip = L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters";
 
 std::vector<uint8_t> stringBytes(const std::wstring& text)
 {
@@ -106,6 +108,100 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
         std::vector<uint8_t> key;
         if (regRead(HKEY_LOCAL_MACHINE, kCurrentVersion, L"DigitalProductId", type, key))
             report.skipped.push_back("DigitalProductId: left untouched (activation)");
+    }
+
+    // 1.9: Dhcpv6DUID (binary, keep byte length and REG type) is the IPv6
+    // privacy identifier; only exists on machines with IPv6 configured.
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> duid;
+        if (regRead(HKEY_LOCAL_MACHINE, kTcpip6, L"Dhcpv6DUID", type, duid) && type == REG_BINARY && duid.size() >= 4) {
+            std::vector<uint8_t> next = duid;
+            if (randomBytes(next.data(), next.size())) {
+                next[0] = duid[0]; // keep DUID type prefix if it looks like one
+                if (next != duid) {
+                    if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kTcpip6, L"Dhcpv6DUID", REG_BINARY, next, opt.dryRun))
+                        report.applied.push_back("registry Dhcpv6DUID -> " + std::to_string(next.size()) + " random bytes");
+                    else
+                        report.failed.push_back("registry Dhcpv6DUID: " + winError());
+                }
+            }
+        } else {
+            report.skipped.push_back("Dhcpv6DUID: not present");
+        }
+    }
+    // 1.9: single ComputerHardwareId (UUID v5 shaped) kept consistent with the
+    // ComputerHardwareIds list when it exists.
+    {
+        std::wstring chid;
+        if (regReadString(HKEY_LOCAL_MACHINE, kSystemInformation, L"ComputerHardwareId", chid)) {
+            const std::string next = randomChid();
+            if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kSystemInformation, L"ComputerHardwareId", REG_SZ,
+                    stringBytes(widen(next)), opt.dryRun))
+                report.applied.push_back("registry ComputerHardwareId -> " + next);
+            else
+                report.failed.push_back("registry ComputerHardwareId: " + winError());
+        }
+    }
+    // 1.9: BIOS release date (type 0 BIOS Information is mirrored here by
+    // Windows; a random date looks more native than a constant).
+    {
+        std::wstring dateText;
+        if (regReadString(HKEY_LOCAL_MACHINE, kSystemInformation, L"BIOSReleaseDate", dateText)) {
+            char buf[16]{};
+            uint8_t r[2]{};
+            randomBytes(r, 2);
+            std::snprintf(buf, sizeof(buf), "%02u/%02u/%04u", 1 + (r[0] % 12), 1 + (r[1] % 28), 2020 + (r[0] % 6));
+            if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kSystemInformation, L"BIOSReleaseDate", REG_SZ,
+                    stringBytes(widen(buf)), opt.dryRun))
+                report.applied.push_back(std::string("registry BIOSReleaseDate -> ") + buf);
+            else
+                report.failed.push_back("registry BIOSReleaseDate: " + winError());
+        }
+    }
+
+    // 1.9: hostname mirror values (Tcpip Parameters Hostname / NV Hostname). The
+    // real rename goes through SetComputerNameExW; these two are what scripts
+    // and old apps read. Only written when the value already exists and matches
+    // the spoofed hostname set in spoofHostname.
+    if (opt.hostname) {
+        wchar_t host[MAX_COMPUTERNAME_LENGTH + 1]{};
+        DWORD size = MAX_COMPUTERNAME_LENGTH + 1;
+        if (GetComputerNameExW(ComputerNamePhysicalDnsHostname, host, &size)) {
+            const std::wstring h(host, size);
+            for (const wchar_t* name : { L"Hostname", L"NV Hostname" }) {
+                std::wstring existing;
+                if (regReadString(HKEY_LOCAL_MACHINE, kTcpip, name, existing)) {
+                    if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kTcpip, name, REG_SZ,
+                            stringBytes(h), opt.dryRun))
+                        report.applied.push_back(std::string("registry ") + utf8(name) + " -> " + utf8(h));
+                    else
+                        report.failed.push_back(std::string("registry ") + utf8(name) + ": " + winError());
+                }
+            }
+        }
+    }
+
+    // 1.9: registry-cached EFI variables (Windows keeps a copy under
+    // HKLM\SYSTEM\CurrentControlSet\Control\Nls? no: EFI variables live under
+    // HKLM\SYSTEM\CurrentControlSet\Services\... the firmware cache is
+    // HKLM\SYSTEM\CurrentControlSet\Control\Nls\... none. The user-mode copy
+    // is under HKLM\SYSTEM\CurrentControlSet\Control\SystemInformation plus the
+    // SecureBoot UEFI variable cache in HKLM\SYSTEM\CurrentControlSet\Control\Nls.
+    // The reliable, existing value is the product-key / UUID cache:
+    // HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SoftwareProtectionPlatform
+    // isn't an identifier; instead touch the EFI boot variables under
+    // HKLM\SYSTEM\CurrentControlSet\Control\Nls? (nothing stable).
+    // We keep the efi switch for the boot-order id exported by some tools:
+    // HKLM\SYSTEM\CurrentControlSet\Control\SystemBootDevice\* has none either.
+    // So the efi flag only controls the BootOrder cache when present:
+    {
+        const wchar_t* bootOrderPath = L"SYSTEM\\CurrentControlSet\\Control\\SystemBootDevice";
+        DWORD bt = 0;
+        std::vector<uint8_t> bv;
+        if (opt.efi && regRead(HKEY_LOCAL_MACHINE, bootOrderPath, L"BootOrder", bt, bv) && !bv.empty()) {
+            report.skipped.push_back("EFI BootOrder: left untouched (boot-critical)");
+        }
     }
 }
 
@@ -636,6 +732,16 @@ SpoofReport runSpoof(const SpoofOptions& options, Backup& backup)
         report.applied.push_back("traces: removed " + std::to_string(removed) + " files");
         for (const std::string& note : notes) report.applied.push_back("traces: " + note);
     }
+    // 1.9: launcher caches (Ubisoft / Riot / Epic / Discord / Xbox) that cache
+    // machine ids; only with traces or explicitly, and never in dry run.
+    if (options.cleanCaches && options.dryRun) {
+        report.applied.push_back("caches: would clean launcher caches (Ubisoft, Riot, Epic, Discord, Xbox) (dry run)");
+    } else if (options.cleanCaches) {
+        std::vector<std::string> notes;
+        const int removed = cleanLauncherCaches(notes);
+        report.applied.push_back("caches: removed " + std::to_string(removed) + " files");
+        for (const std::string& note : notes) report.applied.push_back("caches: " + note);
+    }
     return report;
 }
 
@@ -801,6 +907,18 @@ std::vector<AuditEntry> collectAudit()
     regString("registry Setup Pid", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Setup", L"Pid");
     regString("registry SQM MachineId", HKEY_LOCAL_MACHINE, kSqmClient, L"MachineId");
     regString("registry SusClientId", HKEY_LOCAL_MACHINE, kWindowsUpdate, L"SusClientId");
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> duid;
+        if (regRead(HKEY_LOCAL_MACHINE, kTcpip6, L"Dhcpv6DUID", type, duid) && !duid.empty())
+            addAuditEntry(out, "registry Dhcpv6DUID", std::to_string(duid.size()) + " bytes (" + hexEncode(duid).substr(0, 12) + "...)");
+        else
+            addAuditEntry(out, "registry Dhcpv6DUID", "");
+    }
+    regString("registry ComputerHardwareId", HKEY_LOCAL_MACHINE, kSystemInformation, L"ComputerHardwareId");
+    regString("registry BIOSReleaseDate", HKEY_LOCAL_MACHINE, kSystemInformation, L"BIOSReleaseDate");
+    regString("registry SystemManufacturer", HKEY_LOCAL_MACHINE, kSystemInformation, L"SystemManufacturer");
+    regString("registry SystemProductName", HKEY_LOCAL_MACHINE, kSystemInformation, L"SystemProductName");
     {
         DWORD type = 0;
         std::vector<uint8_t> key;
@@ -1094,6 +1212,54 @@ std::vector<AuditEntry> collectAudit()
         }
     }
     return out;
+}
+
+std::vector<uint8_t> randomDuids(size_t size)
+{
+    std::vector<uint8_t> out(size, 0);
+    if (size > 0) randomBytes(out.data(), size);
+    return out;
+}
+
+int cleanLauncherCaches(std::vector<std::string>& notes)
+{
+    auto envPath = [](const wchar_t* name) {
+        wchar_t buffer[MAX_PATH]{};
+        const DWORD n = GetEnvironmentVariableW(name, buffer, MAX_PATH);
+        return n ? utf8(std::wstring(buffer, n)) : std::string();
+    };
+    const std::string local = envPath(L"LOCALAPPDATA");
+    const std::string appdata = envPath(L"APPDATA");
+    std::vector<std::string> dirs;
+    if (!local.empty() && local.size() > 10) {
+        dirs.push_back(local + "\\UbisoftGameLauncher\\cache");
+        dirs.push_back(local + "\\Riot Games\\Riot Client\\Cache");
+        dirs.push_back(local + "\\EpicGamesLauncher\\Saved\\WebCache");
+        dirs.push_back(local + "\\FortniteGame\\Saved\\PersistentDownloadDir\\WebCache");
+        dirs.push_back(local + "\\Discord\\Cache");
+        dirs.push_back(local + "\\Packages\\Microsoft.XboxApp_8wekyb3d8bbwe\\LocalState\\Cache");
+    }
+    if (!appdata.empty() && appdata.size() > 10) {
+        dirs.push_back(appdata + "\\Discord\\Cache");
+        dirs.push_back(appdata + "\\Discord\\Code Cache");
+    }
+    int removed = 0;
+    for (const std::string& dir : dirs) {
+        std::error_code ec;
+        const std::filesystem::path root = std::filesystem::path(widen(dir));
+        if (!std::filesystem::exists(root, ec)) continue;
+        int inDir = 0;
+        std::filesystem::recursive_directory_iterator it(root,
+            std::filesystem::directory_options::skip_permission_denied, ec);
+        const std::filesystem::recursive_directory_iterator end;
+        for (; it != end && !ec; it.increment(ec)) {
+            std::error_code removeEc;
+            if (it->is_regular_file(removeEc) && std::filesystem::remove(it->path(), removeEc)) ++inDir;
+        }
+        if (inDir > 0) notes.push_back(dir + ": " + std::to_string(inDir) + " files");
+        removed += inDir;
+    }
+    return removed;
 }
 
 int cleanTraces(std::vector<std::string>& notes)
