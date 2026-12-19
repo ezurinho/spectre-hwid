@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backup.hpp"
+#include "audit.hpp"
 
 #include <string>
 #include <vector>
@@ -15,6 +16,7 @@ struct SpoofOptions {
     bool hostname = false;
     bool traces = false;
     bool dryRun = false;
+    bool smbiosProcessorId = false; // 1.8: opt-in only; random CPUID disagrees with the live CPU (F5)
 };
 
 struct SpoofReport {
@@ -29,6 +31,11 @@ SpoofReport runRestore(Backup& backup);
 
 // Prints the values a fingerprinter reads first. Read-only.
 void printIdentifiers();
+
+// 1.8: read-only audit snapshot of every identifier a fingerprinter reads
+// (registry, SMBIOS cache, volume serials, disk storage descriptors, NIC
+// overrides, hostname, CHIDs). No elevation required; nothing is written.
+std::vector<AuditEntry> collectAudit();
 
 // Clears common local traces (temp files, prefetch, DNS/ARP caches, RDP MRU).
 int cleanTraces(std::vector<std::string>& notes);

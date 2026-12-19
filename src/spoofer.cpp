@@ -4,6 +4,8 @@
 
 #include <winioctl.h>
 
+#include <algorithm>
+
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -120,7 +122,9 @@ void spoofSmbios(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
     std::vector<uint8_t> patched = blob;
     SmbiosPatchResult result;
     std::string message;
-    if (!patchSmbiosTable(patched, result, message)) {
+    SmbiosPatchOptions patchOptions;
+    patchOptions.processorId = opt.smbiosProcessorId;
+    if (!patchSmbiosTableEx(patched, result, message, patchOptions)) {
         report.failed.push_back("smbios: " + message);
         return;
     }
@@ -139,7 +143,7 @@ void spoofSmbios(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
 // ComputerHardwareIds is derived from the SMBIOS table. When the SMBIOS spoof
 // runs, regenerate it so the cached list matches the patched table. Only
 // written when the value already exists; it is a REG_MULTI_SZ of GUIDs.
-void spoofChid(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
+void spoofChid(Backup& backup, const SpoofOptions& opt, SpoofReport& report, const std::string& seed)
 {
     DWORD type = 0;
     std::vector<uint8_t> current;
@@ -154,7 +158,10 @@ void spoofChid(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
     std::wstring multi;
     std::string first;
     for (int i = 0; i < count; ++i) {
-        const std::string chid = randomChid();
+        // 1.8: deterministic per table serial so entries can be reproduced
+        // from the patched SMBIOS identity (same serial -> same CHID family).
+        const std::string chid = seed.empty() ? randomChid()
+            : derivedChid(seed + "#chid" + std::to_string(i));
         if (i == 0) first = chid;
         multi += widen(chid);
         multi.push_back(L'\0');
@@ -184,7 +191,30 @@ void spoofMac(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
         std::wstring desc;
         if (!regReadString(HKEY_LOCAL_MACHINE, path, L"DriverDesc", desc)) continue;
 
-        const std::string mac = randomMac(false);
+        // 1.8: only real Ethernet/Wi-Fi hardware; virtual, VPN, Bluetooth,
+        // Wi-Fi Direct and debug adapters are left alone (kernel research rank 4).
+        if (!shouldSpoofNic(utf8(desc))) {
+            report.skipped.push_back("mac " + utf8(desc) + ": virtual/tunnel adapter, left alone");
+            continue;
+        }
+
+        // 1.8: keep the vendor OUI of the real NIC (universal) or its LAA bit;
+        // only the last 3 bytes change. A random 02: OUI is a spoof marker.
+        std::wstring current;
+        std::string mac;
+        if (regReadString(HKEY_LOCAL_MACHINE, path, L"NetworkAddress", current) && !current.empty()) {
+            mac = deriveMacFromOriginal(utf8(current), false);
+        } else {
+            // No override yet: derive from the permanent address if it is readable.
+            std::string original;
+            {
+                // PermanentAddress is a REG_SZ "AABBCCDDEEFF"-style string on some drivers.
+                std::wstring permanent;
+                if (regReadString(HKEY_LOCAL_MACHINE, path, L"PermanentAddress", permanent) && !permanent.empty())
+                    original = utf8(permanent);
+            }
+            mac = original.empty() ? randomMac(false) : deriveMacFromOriginal(original, false);
+        }
         if (!writeRegValue(backup, HKEY_LOCAL_MACHINE, path, L"NetworkAddress", REG_SZ,
                 stringBytes(widen(mac)), opt.dryRun)) {
             report.failed.push_back("mac " + utf8(desc) + ": " + winError());
@@ -563,7 +593,30 @@ SpoofReport runSpoof(const SpoofOptions& options, Backup& backup)
         spoofSmbios(backup, options, report);
         // 1.3: regenerate CHIDs only when the SMBIOS patch itself succeeded, so
         // the cached list never points at a table that was left alone.
-        if (report.failed.size() == failedBefore) spoofChid(backup, options, report);
+        if (report.failed.size() == failedBefore) {
+            std::string chidSeed;
+            DWORD seedType = 0;
+            std::vector<uint8_t> table;
+            if (regRead(HKEY_LOCAL_MACHINE, kMssmbios, L"SMBiosData", seedType, table)) {
+                // pull the type 1 serial as the identity seed
+                uint32_t tableLength = 0;
+                std::memcpy(&tableLength, table.data() + 4, sizeof(tableLength));
+                const size_t tableEnd = (8 + static_cast<size_t>(tableLength) < table.size()) ? 8 + tableLength : table.size();
+                size_t p = 8;
+                while (p + 4 <= tableEnd) {
+                    const uint8_t st = table[p], sl = table[p + 1];
+                    if (sl < 4 || p + sl > tableEnd) break;
+                    const size_t strings = p + sl;
+                    size_t scan = strings;
+                    while (scan + 1 < tableEnd && !(table[scan] == 0 && table[scan + 1] == 0)) ++scan;
+                    const size_t next = (scan + 1 < tableEnd) ? scan + 2 : tableEnd;
+                    if (st == 1 && sl >= 0x08) { chidSeed = smbiosString(table, strings, next, table[p + 0x07]); break; }
+                    if (st == 127) break;
+                    p = next;
+                }
+            }
+            spoofChid(backup, options, report, chidSeed);
+        }
         else report.skipped.push_back("ComputerHardwareIds: skipped because the SMBIOS patch failed");
     }
     if (options.mac) spoofMac(backup, options, report);
@@ -713,6 +766,335 @@ int clearAllValues(HKEY root, const std::wstring& path)
 }
 
 } // namespace
+
+namespace {
+
+std::string trimmed(const std::string& text)
+{
+    size_t a = 0, b = text.size();
+    while (a < b && (text[a] == ' ' || text[a] == '\0')) ++a;
+    while (b > a && (text[b - 1] == ' ' || text[b - 1] == '\0')) --b;
+    return text.substr(a, b - a);
+}
+
+void addAuditEntry(std::vector<AuditEntry>& out, const std::string& label, const std::string& value)
+{
+    AuditEntry entry;
+    entry.label = label;
+    entry.value = value;
+    entry.present = !value.empty();
+    out.push_back(entry);
+}
+
+} // namespace
+
+std::vector<AuditEntry> collectAudit()
+{
+    std::vector<AuditEntry> out;
+    auto regString = [&](const std::string& label, HKEY root, const wchar_t* path, const wchar_t* name) {
+        std::wstring value;
+        addAuditEntry(out, label, regReadString(root, path, name, value) ? utf8(value) : "");
+    };
+    regString("registry MachineGuid", HKEY_LOCAL_MACHINE, kCryptography, L"MachineGuid");
+    regString("registry HwProfileGuid", HKEY_LOCAL_MACHINE, kHwProfiles, L"HwProfileGuid");
+    regString("registry ProductId", HKEY_LOCAL_MACHINE, kCurrentVersion, L"ProductId");
+    regString("registry Setup Pid", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Setup", L"Pid");
+    regString("registry SQM MachineId", HKEY_LOCAL_MACHINE, kSqmClient, L"MachineId");
+    regString("registry SusClientId", HKEY_LOCAL_MACHINE, kWindowsUpdate, L"SusClientId");
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> key;
+        if (regRead(HKEY_LOCAL_MACHINE, kCurrentVersion, L"DigitalProductId", type, key) && !key.empty())
+            addAuditEntry(out, "registry DigitalProductId", std::to_string(key.size()) + " bytes (activation blob)");
+        else
+            addAuditEntry(out, "registry DigitalProductId", "");
+    }
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> chids;
+        std::string summary;
+        if (regRead(HKEY_LOCAL_MACHINE, kSystemInformation, L"ComputerHardwareIds", type, chids) && !chids.empty()) {
+            const size_t chars = chids.size() / sizeof(wchar_t);
+            const wchar_t* text = reinterpret_cast<const wchar_t*>(chids.data());
+            int count = 0;
+            std::wstring first;
+            size_t pos = 0;
+            while (pos < chars && text[pos] != L'\0') {
+                size_t stop = pos;
+                while (stop < chars && text[stop] != L'\0') ++stop;
+                if (count == 0) first.assign(text + pos, stop - pos);
+                ++count;
+                pos = stop + 1;
+            }
+            if (count > 0) {
+                // UUID version nibble of the first entry, i.e. char 15 of "{XXXXXXXX-XXXX-V...}".
+                const std::string f = utf8(first);
+                const char ver = f.size() > 15 ? f[15] : '?';
+                summary = std::to_string(count) + " entries (" + f.substr(0, 9) + "..., v" + std::string(1, ver)
+                    + (ver == '5' ? " shape ok" : ver == '4' ? " v4 anomaly" : " unknown shape") + ")";
+            }
+        }
+        addAuditEntry(out, "ComputerHardwareIds", summary);
+    }
+
+    // SMBIOS cached table in the registry (what Win32_ComputerSystemProduct /
+    // Win32_BaseBoard read after a reboot). Firmware-backed, so [h] would be
+    // wrong: it is changed by spectre -> label starts with "smbios".
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> blob;
+        if (regRead(HKEY_LOCAL_MACHINE, kMssmbios, L"SMBiosData", type, blob) && blob.size() >= 12) {
+            uint32_t length = 0;
+            std::memcpy(&length, blob.data() + 4, sizeof(length));
+            const size_t tableEnd = (8 + static_cast<size_t>(length) < blob.size()) ? 8 + length : blob.size();
+            size_t pos = 8;
+            std::string sysSerial, boardSerial, chassisSerial, uuidText, memSerial, memPart, oemStrings;
+            int memCount = 0;
+            while (pos + 4 <= tableEnd) {
+                const uint8_t stype = blob[pos];
+                const uint8_t slen = blob[pos + 1];
+                if (slen < 4 || pos + slen > tableEnd) break;
+                const size_t stringsStart = pos + slen;
+                size_t scan = stringsStart;
+                while (scan + 1 < tableEnd && !(blob[scan] == 0 && blob[scan + 1] == 0)) ++scan;
+                const size_t next = (scan + 1 < tableEnd) ? scan + 2 : tableEnd;
+                if (stype == 1 && slen >= 0x19) {
+                    sysSerial = smbiosString(blob, stringsStart, next, blob[pos + 0x07]);
+                    const uint8_t* u = blob.data() + pos + 0x08;
+                    char uuid[64]{};
+                    std::snprintf(uuid, sizeof(uuid),
+                        "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X",
+                        u[3], u[2], u[1], u[0], u[5], u[4], u[7], u[6], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
+                    uuidText = uuid;
+                } else if (stype == 2 && slen >= 0x0F) {
+                    boardSerial = smbiosString(blob, stringsStart, next, blob[pos + 0x07]);
+                } else if (stype == 3 && slen >= 0x0D) {
+                    chassisSerial = smbiosString(blob, stringsStart, next, blob[pos + 0x07]);
+                } else if (stype == 17 && slen >= 0x1B) {
+                    // Memory Device: 18 Serial Number (string), 19 Asset Tag, 1A Part Number.
+                    ++memCount;
+                    if (memSerial.empty()) memSerial = smbiosString(blob, stringsStart, next, blob[pos + 0x18]);
+                    if (memPart.empty()) memPart = smbiosString(blob, stringsStart, next, blob[pos + 0x1A]);
+                } else if (stype == 11 && slen >= 0x05) {
+                    // OEM Strings: 04 Count.
+                    oemStrings = std::to_string(blob[pos + 0x04]) + " strings";
+                }
+                if (stype == 127) break;
+                pos = next;
+            }
+            // 1.8: live firmware table (GetSystemFirmwareTable 'RSMB') vs the
+            // cached registry copy. Both are read-only; a mismatch is the best
+            // explanation of why a user-mode spoof still looks unchanged to WMI.
+            {
+                const UINT fwSize = GetSystemFirmwareTable('RSMB', 0, nullptr, 0);
+                if (fwSize >= 12) {
+                    std::vector<uint8_t> fw(fwSize);
+                    const UINT got = GetSystemFirmwareTable('RSMB', 0, fw.data(), fwSize);
+                    if (got >= 12) {
+                        fw.resize(got);
+                        uint32_t fl = 0;
+                        std::memcpy(&fl, fw.data() + 4, sizeof(fl));
+                        const size_t fend = (8 + static_cast<size_t>(fl) < fw.size()) ? 8 + fl : fw.size();
+                        std::string fwUuid, fwSerial;
+                        size_t fp = 8;
+                        while (fp + 4 <= fend) {
+                            const uint8_t st = fw[fp], sl = fw[fp + 1];
+                            if (sl < 4 || fp + sl > fend) break;
+                            const size_t ss = fp + sl;
+                            size_t scan = ss;
+                            while (scan + 1 < fend && !(fw[scan] == 0 && fw[scan + 1] == 0)) ++scan;
+                            const size_t nx = (scan + 1 < fend) ? scan + 2 : fend;
+                            if (st == 1 && sl >= 0x19) {
+                                fwSerial = smbiosString(fw, ss, nx, fw[fp + 0x07]);
+                                const uint8_t* u = fw.data() + fp + 0x08;
+                                char ub[64]{};
+                                std::snprintf(ub, sizeof(ub),
+                                    "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X",
+                                    u[3], u[2], u[1], u[0], u[5], u[4], u[7], u[6], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
+                                fwUuid = ub;
+                                break;
+                            }
+                            if (st == 127) break;
+                            fp = nx;
+                        }
+                        addAuditEntry(out, "hw firmware SMBIOS UUID", fwUuid);
+                        addAuditEntry(out, "hw firmware SMBIOS serial", fwSerial);
+                        if (!fwUuid.empty() && !uuidText.empty() && fwUuid != uuidText)
+                            addAuditEntry(out, "smbios cache vs firmware", "DIFFERS (cache " + uuidText + " vs fw " + fwUuid + ")");
+                        else if (!fwUuid.empty() && fwUuid == uuidText)
+                            addAuditEntry(out, "smbios cache vs firmware", "same");
+                    }
+                }
+            }
+            addAuditEntry(out, "smbios System UUID", uuidText);
+            addAuditEntry(out, "smbios System serial", sysSerial);
+            addAuditEntry(out, "smbios Baseboard serial", boardSerial);
+            addAuditEntry(out, "smbios Chassis serial", chassisSerial);
+            addAuditEntry(out, "smbios Memory serial", memSerial);
+            addAuditEntry(out, "smbios Memory part", memPart);
+            addAuditEntry(out, "smbios OEM strings", oemStrings);
+        } else {
+            addAuditEntry(out, "smbios System UUID", "");
+            addAuditEntry(out, "smbios System serial", "");
+            addAuditEntry(out, "smbios Baseboard serial", "");
+            addAuditEntry(out, "smbios Chassis serial", "");
+            addAuditEntry(out, "smbios Memory serial", "");
+            addAuditEntry(out, "smbios Memory part", "");
+            addAuditEntry(out, "smbios OEM strings", "");
+        }
+    }
+
+    // Volume serials (NTFS boot sector, read-only fallback) + physical disk
+    // storage descriptor (vendor / product / revision). The storage descriptor
+    // comes from the drive firmware and is what kernel spoofers filter.
+    {
+        const DWORD mask = GetLogicalDrives();
+        for (wchar_t letter = L'C'; letter <= L'Z'; ++letter) {
+            if ((mask & (1u << (letter - L'A'))) == 0) continue;
+            const std::wstring root = std::wstring(1, letter) + L":\\";
+            if (GetDriveTypeW(root.c_str()) != DRIVE_FIXED) continue;
+            VolumeInfo info;
+            std::string error;
+            std::string value;
+            if (readVolumeInfo(letter, info, error)) {
+                char buf[24]{};
+                std::snprintf(buf, sizeof(buf), "%08X", info.serial);
+                value = buf;
+            }
+            addAuditEntry(out, std::string("Volume ") + static_cast<char>(letter) + ":", value);
+        }
+    }
+
+    // Hardware/firmware identifiers read straight from the OS. spectre in user
+    // mode never changes these; kernel/EFI spoofers (btbd/hwid, mutante,
+    // negativespoofer, EASY-HWID-SPOOFER) hook or patch these layers instead.
+    {
+        // Physical disk serial + storage descriptor via read-only IOCTLs.
+        for (int disk = 0; disk < 8; ++disk) {
+            const std::wstring path = L"\\\\.\\PhysicalDrive" + std::to_wstring(disk);
+            HANDLE handle = CreateFileW(path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                OPEN_EXISTING, 0, nullptr);
+            if (handle == INVALID_HANDLE_VALUE) continue;
+            std::vector<uint8_t> buffer(1024, 0);
+            DWORD returned = 0;
+            if (DeviceIoControl(handle, IOCTL_STORAGE_QUERY_PROPERTY, nullptr, 0, buffer.data(),
+                    static_cast<DWORD>(buffer.size()), &returned, nullptr)
+                && returned >= sizeof(STORAGE_DEVICE_DESCRIPTOR)) {
+                STORAGE_DEVICE_DESCRIPTOR desc{};
+                std::memcpy(&desc, buffer.data(), sizeof(desc));
+                auto copyField = [&](DWORD offset) {
+                    std::string out;
+                    if (offset == 0 || offset >= returned) return out;
+                    size_t end = offset;
+                    while (end < returned && buffer[end] != 0) ++end;
+                    out.assign(reinterpret_cast<const char*>(buffer.data() + offset), end - offset);
+                    return out;
+                };
+                const std::string label = storageDeviceLabel(copyField(desc.VendorIdOffset),
+                    copyField(desc.ProductIdOffset), copyField(desc.ProductRevisionOffset));
+                if (!label.empty()) addAuditEntry(out, "disk" + std::to_string(disk) + " storage", label);
+                if (desc.SerialNumberOffset && desc.SerialNumberOffset < returned) {
+                    const std::string serial = copyField(desc.SerialNumberOffset);
+                    if (!serial.empty()) addAuditEntry(out, "disk" + std::to_string(disk) + " serial", serial);
+                }
+            }
+            CloseHandle(handle);
+        }
+        // USBSTOR device serials (disk & usb, kernel spoofers hook this key/IOCTL).
+        for (const std::wstring& sub : regSubkeys(HKEY_LOCAL_MACHINE,
+                 L"SYSTEM\\CurrentControlSet\\Enum\\USBSTOR")) {
+            if (sub.rfind(L"Disk&Ven_", 0) != 0) continue;
+            const std::wstring path = std::wstring(L"SYSTEM\\CurrentControlSet\\Enum\\USBSTOR\\") + sub;
+            for (const std::wstring& instance : regSubkeys(HKEY_LOCAL_MACHINE, path)) {
+                std::wstring friendly;
+                if (regReadString(HKEY_LOCAL_MACHINE, path + L"\\" + instance, L"FriendlyName", friendly))
+                    addAuditEntry(out, "hw USB disk", utf8(friendly));
+                else
+                    addAuditEntry(out, "hw USB disk", utf8(sub));
+            }
+        }
+        // SMBIOS BIOS vendor/version (type 0) is firmware-backed; read from cache.
+        DWORD type = 0;
+        std::vector<uint8_t> blob;
+        if (regRead(HKEY_LOCAL_MACHINE, kMssmbios, L"SMBiosData", type, blob) && blob.size() >= 12) {
+            uint32_t length = 0;
+            std::memcpy(&length, blob.data() + 4, sizeof(length));
+            const size_t tableEnd = (8 + static_cast<size_t>(length) < blob.size()) ? 8 + length : blob.size();
+            size_t pos = 8;
+            while (pos + 4 <= tableEnd) {
+                const uint8_t stype = blob[pos];
+                const uint8_t slen = blob[pos + 1];
+                if (slen < 4 || pos + slen > tableEnd) break;
+                const size_t stringsStart = pos + slen;
+                size_t scan = stringsStart;
+                while (scan + 1 < tableEnd && !(blob[scan] == 0 && blob[scan + 1] == 0)) ++scan;
+                const size_t next = (scan + 1 < tableEnd) ? scan + 2 : tableEnd;
+                if (stype == 0 && slen >= 0x12) {
+                    const std::string vendor = smbiosString(blob, stringsStart, next, blob[pos + 0x04]);
+                    const std::string version = smbiosString(blob, stringsStart, next, blob[pos + 0x05]);
+                    std::string bios = vendor;
+                    if (!version.empty()) { if (!bios.empty()) bios += ' '; bios += version; }
+                    addAuditEntry(out, "hw BIOS", bios);
+                    break;
+                }
+                if (stype == 127) break;
+                pos = next;
+            }
+        }
+    }
+
+    // MAC overrides per NIC class key.
+    for (const std::wstring& sub : regSubkeys(HKEY_LOCAL_MACHINE, kNetClass)) {
+        if (sub.size() != 4) continue;
+        const std::wstring path = std::wstring(kNetClass) + L"\\" + sub;
+        std::wstring desc;
+        if (!regReadString(HKEY_LOCAL_MACHINE, path, L"DriverDesc", desc)) continue;
+        std::wstring override;
+        const bool hasOverride = regReadString(HKEY_LOCAL_MACHINE, path, L"NetworkAddress", override);
+        addAuditEntry(out, "NIC " + utf8(desc), hasOverride ? macWithColons(utf8(override)) : "(hardware MAC)");
+    }
+
+    wchar_t host[MAX_COMPUTERNAME_LENGTH + 1]{};
+    DWORD size = MAX_COMPUTERNAME_LENGTH + 1;
+    if (GetComputerNameExW(ComputerNamePhysicalDnsHostname, host, &size))
+        addAuditEntry(out, "Hostname", utf8(std::wstring(host, size)));
+
+    // Hardware/OS facts a fingerprinter reads through WMI, TPM or system calls.
+    // User-mode spectre never changes these; they are listed so the user sees
+    // the part that survives a user-mode spoof.
+    {
+        SYSTEM_INFO si{};
+        GetNativeSystemInfo(&si);
+        addAuditEntry(out, "hw CPU cores", std::to_string(si.dwNumberOfProcessors));
+        wchar_t windowsDir[MAX_PATH]{};
+        if (GetWindowsDirectoryW(windowsDir, MAX_PATH)) addAuditEntry(out, "hw Windows dir", utf8(windowsDir));
+        OSVERSIONINFOW version{};
+        version.dwOSVersionInfoSize = sizeof(version);
+#pragma warning(push)
+#pragma warning(disable : 4996)
+        if (GetVersionExW(&version)) {
+            addAuditEntry(out, "hw Windows build",
+                std::to_string(version.dwMajorVersion) + "." + std::to_string(version.dwMinorVersion));
+        }
+#pragma warning(pop)
+        std::wstring productName;
+        if (regReadString(HKEY_LOCAL_MACHINE, kCurrentVersion, L"ProductName", productName))
+            addAuditEntry(out, "hw OS edition", utf8(productName));
+        std::wstring installId;
+        if (regReadString(HKEY_LOCAL_MACHINE, kCurrentVersion, L"InstallDate", installId)) {
+            // numeric REG_DWORD read as string fails; handled below
+        }
+        DWORD type = 0;
+        std::vector<uint8_t> installDate;
+        if (regRead(HKEY_LOCAL_MACHINE, kCurrentVersion, L"InstallDate", type, installDate) && type == REG_DWORD
+            && installDate.size() == 4) {
+            uint32_t seconds = 0;
+            std::memcpy(&seconds, installDate.data(), sizeof(seconds));
+            addAuditEntry(out, "hw Windows install", std::to_string(seconds));
+        }
+    }
+    return out;
+}
 
 int cleanTraces(std::vector<std::string>& notes)
 {

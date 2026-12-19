@@ -234,6 +234,228 @@ std::string randomChid()
     return out;
 }
 
+namespace {
+
+uint64_t fnv1a64(const std::string& text, uint64_t seed)
+{
+    uint64_t h = seed;
+    for (unsigned char c : text) {
+        h ^= c;
+        h *= 0x100000001B3ull;
+    }
+    return h;
+}
+
+} // namespace
+
+// SHA-1 in ~50 lines: BCrypt is already linked but a local implementation keeps
+// chidV5 working from the test harness and any context without BCrypt state.
+namespace {
+
+void sha1Block(const uint8_t block[64], uint32_t h[5])
+{
+    uint32_t w[80]{};
+    for (int i = 0; i < 16; ++i) {
+        w[i] = (static_cast<uint32_t>(block[i * 4]) << 24) | (static_cast<uint32_t>(block[i * 4 + 1]) << 16)
+            | (static_cast<uint32_t>(block[i * 4 + 2]) << 8) | static_cast<uint32_t>(block[i * 4 + 3]);
+    }
+    for (int i = 16; i < 80; ++i) {
+        const uint32_t v = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16];
+        w[i] = (v << 1) | (v >> 31);
+    }
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+    for (int i = 0; i < 80; ++i) {
+        uint32_t f = 0, k = 0;
+        if (i < 20) { f = (b & c) | (~b & d); k = 0x5A827999u; }
+        else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1u; }
+        else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDCu; }
+        else { f = b ^ c ^ d; k = 0xCA62C1D6u; }
+        const uint32_t temp = ((a << 5) | (a >> 27)) + f + e + k + w[i];
+        e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = temp;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
+}
+
+void sha1(const std::string& data, uint8_t out[20])
+{
+    uint32_t h[5] = { 0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u, 0xC3D2E1F0u };
+    size_t pos = 0;
+    while (pos + 64 <= data.size()) {
+        uint8_t block[64];
+        std::memcpy(block, data.data() + pos, 64);
+        sha1Block(block, h);
+        pos += 64;
+    }
+    uint8_t tail[128]{};
+    const size_t rest = data.size() - pos;
+    if (rest) std::memcpy(tail, data.data() + pos, rest);
+    tail[rest] = 0x80;
+    const size_t total = (rest + 1 + 8 <= 64) ? 64 : 128;
+    const uint64_t bits = static_cast<uint64_t>(data.size()) * 8;
+    for (int i = 0; i < 8; ++i) tail[total - 8 + i] = static_cast<uint8_t>(bits >> (56 - i * 8));
+    uint8_t block[64];
+    std::memcpy(block, tail, 64);
+    sha1Block(block, h);
+    if (total == 128) {
+        std::memcpy(block, tail + 64, 64);
+        sha1Block(block, h);
+    }
+    for (int i = 0; i < 5; ++i) {
+        out[i * 4] = static_cast<uint8_t>(h[i] >> 24);
+        out[i * 4 + 1] = static_cast<uint8_t>(h[i] >> 16);
+        out[i * 4 + 2] = static_cast<uint8_t>(h[i] >> 8);
+        out[i * 4 + 3] = static_cast<uint8_t>(h[i]);
+    }
+}
+
+} // namespace
+
+// 1.8: RFC 4122 UUID v5: SHA-1(namespace bytes || name), version 5, variant 10.
+std::string chidV5(const std::string& namespaceId, const std::string& name)
+{
+    uint8_t ns[16]{};
+    bool haveNs = false;
+    {
+        // Accept a 38-char braced GUID, 36-char plain GUID or raw 16 bytes.
+        std::string hex;
+        for (char c : namespaceId) {
+            if (c == '{' || c == '}' || c == '-') continue;
+            hex.push_back(c);
+        }
+        if (hex.size() == 32) {
+            auto nib = [](char c) -> int {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+                return -1;
+            };
+            bool ok = true;
+            for (int i = 0; i < 16; ++i) {
+                const int hi = nib(hex[i * 2]), lo = nib(hex[i * 2 + 1]);
+                if (hi < 0 || lo < 0) { ok = false; break; }
+                ns[i] = static_cast<uint8_t>((hi << 4) | lo);
+            }
+            haveNs = ok;
+        }
+        if (!haveNs) {
+            // fallback namespace: 6ba7b810-9dad-11d1-80b4-00c04fd430c8 (DNS)
+            const uint8_t dns[16] = { 0x6b, 0xa7, 0xb8, 0x10, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8 };
+            std::memcpy(ns, dns, 16);
+        }
+    }
+    std::string input;
+    input.reserve(16 + name.size());
+    input.append(reinterpret_cast<const char*>(ns), 16);
+    input.append(name);
+    uint8_t digest[20]{};
+    sha1(input, digest);
+    uint8_t b[16]{};
+    std::memcpy(b, digest, 16);
+    b[6] = static_cast<uint8_t>((b[6] & 0x0F) | 0x50);
+    b[8] = static_cast<uint8_t>((b[8] & 0x3F) | 0x80);
+    char out[40]{};
+    std::snprintf(out, sizeof(out),
+        "{%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X}",
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+    return out;
+}
+
+// 1.8: deterministic CHID derived from a serial: same input -> same GUID (v5).
+std::string derivedChid(const std::string& seed)
+{
+    return chidV5("{9c8e7b4a-2f3d-4b6a-9e1c-5d7f8a2b3c4d}", "spectre:" + seed);
+}
+
+bool parseMac(const std::string& text, uint8_t out[6])
+{
+    std::string hex;
+    for (char c : text) {
+        if (c == ':' || c == '-' || c == ' ') continue;
+        hex.push_back(c);
+    }
+    if (hex.size() != 12) return false;
+    auto nib = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (int i = 0; i < 6; ++i) {
+        const int hi = nib(hex[i * 2]), lo = nib(hex[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return false;
+        out[i] = static_cast<uint8_t>((hi << 4) | lo);
+    }
+    return true;
+}
+
+std::string formatMac(const uint8_t mac[6], bool colon)
+{
+    char out[32]{};
+    if (colon)
+        std::snprintf(out, sizeof(out), "%02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    else
+        std::snprintf(out, sizeof(out), "%02X%02X%02X%02X%02X%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    return out;
+}
+
+bool macIsMulticast(const uint8_t mac[6]) { return (mac[0] & 0x01) != 0; }
+bool macIsLocallyAdministered(const uint8_t mac[6]) { return (mac[0] & 0x02) != 0; }
+
+// 1.8: physical NICs keep their vendor OUI; the suffix is randomized. The
+// result is always a unicast, non-zero MAC that differs from the input.
+std::string deriveMacFromOriginal(const std::string& original, bool colon)
+{
+    uint8_t mac[6]{};
+    if (!parseMac(original, mac)) return randomMac(colon);
+    const bool multicast = macIsMulticast(mac);
+    const bool laa = macIsLocallyAdministered(mac);
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        uint8_t next[6]{};
+        std::memcpy(next, mac, 3);
+        if (randomBytes(next + 3, 3)) {
+            next[3] = static_cast<uint8_t>(next[3] & 0x7F); // keep suffix printable-ish 7-bit? no: no constraint
+        } else {
+            next[3] = static_cast<uint8_t>(randomU32() & 0xFF);
+            next[4] = static_cast<uint8_t>(randomU32() & 0xFF);
+            next[5] = static_cast<uint8_t>(randomU32() & 0xFF);
+        }
+        // Preserve OUI semantics: universal stays universal, LAA stays LAA,
+        // multicast is never produced (physical NICs are unicast).
+        next[0] = static_cast<uint8_t>((next[0] & 0xFE) | (multicast ? 0 : 0));
+        if (laa) next[0] = static_cast<uint8_t>(next[0] | 0x02);
+        else next[0] = static_cast<uint8_t>(next[0] & ~0x02);
+        next[0] = static_cast<uint8_t>(next[0] & 0xFE);
+        bool same = true, nonzero = false;
+        for (int i = 0; i < 6; ++i) {
+            if (next[i] != mac[i]) same = false;
+            if (next[i] != 0) nonzero = true;
+        }
+        if (!same && nonzero) return formatMac(next, colon);
+    }
+    return randomMac(colon);
+}
+
+// 1.8: skip virtual / tunnel / debug / Bluetooth / Wi-Fi Direct adapters so
+// we only touch real Ethernet / Wi-Fi hardware (kernel research rank 4).
+bool shouldSpoofNic(const std::string& description)
+{
+    std::string lower;
+    lower.reserve(description.size());
+    for (char c : description) lower.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c);
+    static const char* const kSkip[] = {
+        "wan miniport", "virtual", "vmware", "hyper-v", "virtualbox", "loopback", "tap-", "tap ",
+        "vpn", "bluetooth", "wi-fi direct", "wifi direct", "kernel debug", "npcap", "pcap",
+        "teredo", "isatap", "6to4", "tunnel", "microsoft wi-fi", "apple mobile device ethernet", "pseudo"
+    };
+    for (const char* pat : kSkip) if (lower.find(pat) != std::string::npos) return false;
+    static const char* const kKeep[] = {
+        "realtek", "intel", "ethernet", "wireless", "wi-fi", "wifi", "802.11", "gbe", "gigabit",
+        "killer", "broadcom", "atheros", "mediatek", "marvell", "usb gbe"
+    };
+    for (const char* pat : kKeep) if (lower.find(pat) != std::string::npos) return true;
+    return false;
+}
+
 std::string hexEncode(const std::vector<uint8_t>& data)
 {
     static const char digits[] = "0123456789abcdef";

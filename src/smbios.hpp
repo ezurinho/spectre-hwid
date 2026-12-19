@@ -12,6 +12,9 @@ struct SmbiosPatchResult {
     int serialsPatched = 0;
     int processorIdsPatched = 0;
     int checksumPatched = 0;     // 1.3: set when the header Length had to be fixed
+    int placeholdersSkipped = 0; // 1.8: vendor placeholder serials left alone ("Default string", ...)
+    int memorySerialsPatched = 0; // 1.8: type 17 memory serial / part / asset strings
+    int oemStringsPatched = 0;   // 1.8: type 11 OEM strings
 };
 
 // Patches a raw SMBIOS table (the SMBiosData registry blob: the 8 byte
@@ -24,6 +27,23 @@ struct SmbiosPatchResult {
 // parsing the table still walk it correctly.
 bool patchSmbiosTable(std::vector<uint8_t>& blob, SmbiosPatchResult& result,
     std::string& message);
+
+// 1.8: same patch with opt-in switches. Processor ID randomization is off by
+// default because a random 8-byte CPUID disagrees with the live CPU and is an
+// obvious "fake platform" signal (docs/KERNEL-RESEARCH.md rank 2, F5).
+struct SmbiosPatchOptions {
+    bool processorId = false;
+    bool oemStrings = true;
+    bool memory = true;
+};
+bool patchSmbiosTableEx(std::vector<uint8_t>& blob, SmbiosPatchResult& result,
+    std::string& message, const SmbiosPatchOptions& options);
+
+// 1.8: pure validator for a raw SMBIOS table (RawSMBIOSData blob). Checks the
+// header length fits, each structure length >= 4, double-NUL string sets inside
+// the table, string indexes in range, and a type 127 end marker. Returns false
+// and fills error on the first violation.
+bool validateSmbiosTable(const std::vector<uint8_t>& blob, std::string& error);
 
 // Generates the 16 bytes of a version 4 UUID in SMBIOS wire order.
 void fillSmbiosUuid(uint8_t out[16]);

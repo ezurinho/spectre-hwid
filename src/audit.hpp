@@ -1,0 +1,54 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+// 1.8: audit model for `spectre --audit`. What a fingerprinter reads on this
+// machine, what is currently spoofed, and what is hardware/firmware-backed so
+// it can stay the same after a user-mode spoof (the gap kernel/EFI spoofers
+// cover). Pure helpers live here so tests.cpp covers them without a window.
+namespace spectre {
+
+struct AuditEntry {
+    std::string label;
+    std::string value;
+    bool present = false; // false when the value is missing ("(not set)")
+};
+
+struct AuditCounts {
+    int userMode = 0;     // registry / SMBIOS cache / volume / MAC override / hostname
+    int hardware = 0;     // firmware, WMI, disk serial, TPM, GPU (not changed in user mode)
+    int present = 0;
+    int missing = 0;
+};
+
+// Classifies an audit label into the "user-mode writable" bucket or the
+// "hardware / firmware backed" bucket. Unknown labels count as hardware.
+bool auditIsUserMode(const std::string& label);
+
+// Counts present vs missing entries and how many of each bucket there are.
+AuditCounts auditSummarize(const std::vector<AuditEntry>& entries);
+
+// Stable machine-readable one-line summary, e.g.
+// "entries 23, present 21, missing 2, user-mode 14, hardware 9".
+std::string auditSummaryLine(const AuditCounts& counts);
+
+// True when the value is a spoofable-id placeholder we never want to print
+// as if it were a real identifier (empty or the "(...)" markers).
+bool auditValueMissing(const std::string& value);
+
+// Formats the full audit report (plain text, ASCII) for `--audit`.
+std::string auditFormat(const std::vector<AuditEntry>& entries);
+
+// 1.8: formats a storage descriptor device string (already trimmed) into
+// "vendorProduct revision" or empty when all parts are blank. Pure helper.
+std::string storageDeviceLabel(const std::string& vendor, const std::string& product,
+    const std::string& revision);
+
+// 1.8: true when an SMBIOS serial string looks like a placeholder/vendor
+// default that no spoofer needs to touch ("To Be Filled By O.E.M.", "Default
+// string", "System Serial Number", "None", "0", ...). Pure helper.
+bool isPlaceholderSerial(const std::string& serial);
+
+} // namespace spectre

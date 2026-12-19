@@ -18,6 +18,7 @@ void usage()
         "spectre - HWID spoofer (user mode)\n"
         "\n"
         "  spectre --list                 show the identifiers a fingerprinter reads\n"
+        "  spectre --audit                what a fingerprinter sees now: user-mode IDs vs hardware/firmware\n"
         "  spectre --spoof [options]      randomize IDs (backup is written first)\n"
         "      --profile <name>           full | quick | stealth (ignored when --only is given)\n"
         "                                   full    registry, smbios, volume, mac, hostname, traces\n"
@@ -27,6 +28,8 @@ void usage()
         "      --hostname                 also rename the computer\n"
         "      --traces                   also clean local traces after spoofing\n"
         "      --dry-run                  report what would change, write nothing\n"
+        "      --cpu-id                   also randomize the SMBIOS type 4 processor ID (off by default:\n"
+        "                                   a random CPUID disagrees with the live CPU)\n"
         "  spectre --gui                  open the Windows dialog (profiles, preview, spoof, clean, restore)\n"
         "  spectre --version              print the version and exit\n"
         "  spectre --check-update         ask GitHub for the latest release and compare versions (read-only)\n"
@@ -313,12 +316,14 @@ int main(int argc, char** argv)
     bool flagHostname = false;
     bool flagTraces = false;
     bool flagDryRun = false;
+    bool flagCpuId = false;
     std::string profileSave;
     std::string profileDelete;
 
     for (int i = 1; i < argc; ++i) {
         const char* arg = argv[i];
         if (std::strcmp(arg, "--list") == 0) mode = "list";
+        else if (std::strcmp(arg, "--audit") == 0) mode = "audit";
         else if (std::strcmp(arg, "--spoof") == 0) mode = "spoof";
         else if (std::strcmp(arg, "--restore") == 0) mode = "restore";
         else if (std::strcmp(arg, "--clean") == 0) mode = "clean";
@@ -339,6 +344,7 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--hostname") == 0) flagHostname = true;
         else if (std::strcmp(arg, "--traces") == 0) flagTraces = true;
         else if (std::strcmp(arg, "--dry-run") == 0) flagDryRun = true;
+        else if (std::strcmp(arg, "--cpu-id") == 0) flagCpuId = true;
         else if (std::strcmp(arg, "--profile") == 0) {
             if (i + 1 >= argc) { std::printf("[!] --profile needs a name (full, quick, stealth)\n"); return 1; }
             profile = argv[++i];
@@ -368,6 +374,7 @@ int main(int argc, char** argv)
         opt.hostname = flagHostname || parsed.hostname;
         opt.traces = flagTraces;
         opt.dryRun = flagDryRun;
+        opt.smbiosProcessorId = flagCpuId;
     } else if (!profile.empty()) {
         if (!applyProfile(profile, opt)) {
             std::printf("[!] unknown profile: %s (use full, quick or stealth)\n", profile.c_str());
@@ -376,10 +383,12 @@ int main(int argc, char** argv)
         opt.hostname = opt.hostname || flagHostname;
         opt.traces = opt.traces || flagTraces;
         opt.dryRun = flagDryRun;
+        opt.smbiosProcessorId = flagCpuId;
     } else {
         opt.hostname = flagHostname;
         opt.traces = flagTraces;
         opt.dryRun = flagDryRun;
+        opt.smbiosProcessorId = flagCpuId;
     }
 
     if (mode == "version") {
@@ -390,6 +399,12 @@ int main(int argc, char** argv)
         std::printf("%s", banner().c_str());
         printIdentifiers();
         return 0;
+    }
+    if (mode == "audit") {
+        std::printf("%s", banner().c_str());
+        const std::vector<AuditEntry> entries = collectAudit();
+        std::printf("\n%s", auditFormat(entries).c_str());
+        return auditSummaryLine(auditSummarize(entries)).empty() ? 1 : 0;
     }
     if (mode == "profiles") return doProfiles();
     if (!profileSave.empty()) return doProfileSave(profileSave, opt);

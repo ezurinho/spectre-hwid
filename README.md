@@ -4,6 +4,7 @@ User-mode HWID spoofer for Windows 10/11 (x64). One console exe, no driver, no s
 Every value it changes is backed up first, and `--restore` puts the machine back exactly as it was.
 
 ```
+spectre --audit                what a fingerprinter sees now: user-mode IDs vs hardware/firmware
 spectre --gui                  open the Windows dialog (profile picker, dry run, clean, restore)
 spectre --version              print the version and exit
 spectre --check-update         ask GitHub for the latest release and compare versions
@@ -25,6 +26,38 @@ spectre                        interactive menu
 `--profile` sets the option set; `--only` takes precedence when both are given. `--hostname`,
 `--traces` and `--dry-run` can still be added on top of a profile.
 
+## Audit mode, deeper SMBIOS, safer MAC/CHID (1.8)
+
+Built from the kernel/EFI spoofer survey in `docs/KERNEL-RESEARCH.md` (EASY-HWID-SPOOFER,
+btbd/hwid, mutante, negativespoofer, wmi-static-spoofer, Monotone; source-pinned constants):
+
+- **`spectre --audit`** (read-only, no elevation): one snapshot of every identifier a
+  fingerprinter reads, tagged `[u]` (spectre changes it in user mode) or `[h]` (hardware /
+  firmware / WMI / disk / TPM, survives a user-mode spoof). Includes registry IDs, cached
+  SMBIOS (types 0/1/2/3/11/17), **live firmware SMBIOS vs the cached table** (`GetSystemFirmwareTable`
+  + a `DIFFERS`/`same` line), NTFS volume serials, physical disk storage descriptor + serial
+  (`IOCTL_STORAGE_QUERY_PROPERTY`), USBSTOR devices, NIC overrides, hostname, CHID UUID shape,
+  Windows build/edition/install and CPU count. Summary line: entries / present / missing /
+  user-mode / hardware.
+- **SMBIOS**: type 17 memory serial / asset / part number and type 11 OEM strings are patched
+  in place (same length, same string index); vendor placeholders (`Default string`,
+  `To Be Filled By O.E.M.`, `0`, ...) are skipped instead of "spoofed" into a fake-looking
+  serial; a new `validateSmbiosTable()` checks bounds, structure lengths, string sets,
+  string indexes and the type 127 end marker before a patched table is allowed to be written.
+- **Type 4 processor ID** is now opt-in (`--cpu-id`): a random 8-byte CPUID disagrees with
+  the live CPU and is a fake-platform signal (research F5).
+- **CHID**: `ComputerHardwareIds` entries are deterministic RFC 4122 **UUID v5** (SHA-1)
+  values derived from the patched SMBIOS serial (`chidV5`, `derivedChid`) instead of random
+  v4 GUIDs; same serial -> same GUID. Shape now matches real Windows CHIDs (v5), the count
+  stays 2-4.
+- **MAC**: only real Ethernet/Wi-Fi adapters are touched (`shouldSpoofNic` skips VPN, TAP,
+  Bluetooth, Wi-Fi Direct, kernel debug, Npcap, WAN miniport, virtual); the real vendor OUI
+  of a universal NIC is preserved and only the last 3 bytes are randomized (`deriveMacFromOriginal`),
+  so the result no longer looks like a `02:` locally-administered spoof marker.
+- Tests: audit helpers, `chidV5` (RFC 4122 known vector), `validateSmbiosTable`, opt-in CPUID,
+  `parseMac`/`deriveMacFromOriginal`/`shouldSpoofNic`, type 17/11 patching, placeholder skip.
+  Total **1340 checks, 0 failures**.
+
 ## Dark modern GUI and elevation fix (1.7)
 
 The Windows dialog (`spectre --gui`) is now a dark, DPI-aware Win32 UI with the nightfall palette
@@ -45,7 +78,7 @@ profile is available, the window title comes from `guiTitle()`, and refreshing t
 re-syncs the summary and button states.
 
 Tests: `guiLogTone`, `guiControlIds` (uniqueness), `guiStatusChips` and the existing GUI helpers cover
-this without opening a window (841 checks total).
+this without opening a window (1343 checks total).
 
 ## Pattern-preserving serials (1.6)
 
@@ -53,7 +86,7 @@ SMBIOS type 1/2/3 serials and asset tags are now replaced with `randomSerialLike
 the original character classes (digits stay digits, uppercase stays uppercase, hex stays hex,
 separators and padding stay) and is guaranteed to differ from the original, so OEM serial shapes still
 look native while the identifier is new. Tests: `randomSerialLike` class/pattern checks are in
-`tests.cpp` (841 checks total). `--list` can also read volume serials through a read-only handle
+`tests.cpp` (1343 checks total). `--list` can also read volume serials through a read-only handle
 fallback when the read/write handle is denied, so it reports more without elevation.
 
 ## Dialog polish (1.5)
@@ -95,7 +128,7 @@ over HTTPS (WinHTTP, 6-8 s timeouts), compares the tag with the version built in
 next to the running exe and swaps it in (`spectre.exe` is renamed to `spectre.exe.old` first, so a
 failed swap rolls back and the old file stays available). The dialog has the same two buttons
 (**Check for updates**, **Download and update**); the log box reports the result and reminds you to restart
-spectre. Offline or rate-limited, the check fails cleanly and changes nothing. Tests: 841 checks.
+spectre. Offline or rate-limited, the check fails cleanly and changes nothing. Tests: 1343 checks.
 
 ## SMBIOS header hygiene (1.3)
 
@@ -132,17 +165,20 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 | `SusClientId` / `SusClientIdValidation` | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate` | new GUID when the value exists |
 | SMBIOS UUID | `HKLM\SYSTEM\CurrentControlSet\Services\mssmbios\Data\SMBiosData` | 16-byte version-4 UUID in place, SMBIOS byte order |
 | SMBIOS serials | same blob, types 1 / 2 / 3 | system serial, baseboard serial + asset tag, chassis serial + asset tag; same length, printable, same string index |
-| SMBIOS processor ID | same blob, type 4 offset `0x08..0x0F` | 8 random bytes (never all 0x00 / all 0xFF); the 8-byte CPUID field, visible after reboot |
-| `ComputerHardwareIds` | `HKLM\SYSTEM\CurrentControlSet\Control\SystemInformation` | written with the SMBIOS spoof: 2-4 new random CHID GUIDs (`{XXXXXXXX-XXXX-4XXX-YXXX-XXXXXXXXXXXX}`, uppercase, REG_MULTI_SZ), only when the value already exists; backed up |
+| SMBIOS processor ID | same blob, type 4 offset `0x08..0x0F` | opt-in with `--cpu-id`: 8 random bytes (never all 0x00 / all 0xFF); off by default (F5) |
+| SMBIOS memory | same blob, type 17 offsets `0x18/0x19/0x1A` | serial, asset tag and part number (same length, placeholder strings skipped) |
+| SMBIOS OEM strings | same blob, type 11 | printable OEM strings replaced with same-shape values |
+| `ComputerHardwareIds` | `HKLM\SYSTEM\CurrentControlSet\Control\SystemInformation` | written with the SMBIOS spoof: 2-4 deterministic UUID v5 CHIDs derived from the patched serial (`{XXXXXXXX-XXXX-5XXX-YXXX-XXXXXXXXXXXX}`, uppercase, REG_MULTI_SZ), only when the value already exists; backed up |
 | Volume serial | NTFS boot sector, offset `0x48` | new 32-bit serial, verified by re-reading the sector |
-| MAC address | `NetworkAddress` on every NIC class entry | new locally administered unicast MAC (`02:xx:...`) |
+| MAC address | `NetworkAddress` on real Ethernet/Wi-Fi NIC class entries only | real vendor OUI kept for universal NICs, last 3 bytes randomized; LAA NICs keep the LAA bit; virtual/VPN/Bluetooth/debug adapters skipped |
 | Hostname (opt-in, `--hostname`) | `SetComputerNameExW` | `DESKTOP-XXXXXXX` |
 | Traces (`--traces`) | `%TEMP%`, `%LOCALAPPDATA%\Temp`, `C:\Windows\Temp`, `Prefetch`, `%LOCALAPPDATA%\D3DSCache`, `CrashDumps`, WER report archive/queue, `Recent`, `%LOCALAPPDATA%\Microsoft\Windows\Explorer\thumbcache_*.db` + `iconcache_*.db`, DNS, ARP, RDP MRU | best-effort delete + cache flush |
 | Registry traces | `RunMRU`, `RecentDocs`, `UserAssist`, `MountPoints2`, `bam\State\UserSettings\*` | values / keys removed (backup not needed, they are usage history) |
 | Network history | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkList\Profiles`, `Signatures\Unmanaged`, `Signatures\Managed` | subkeys removed (SSID / gateway MAC / timestamps); the machine reconnects as a new network profile. Not restored by `--restore` |
 | Event logs | Application, System | `ClearEventLog` best effort (Security is skipped; it needs extra rights) |
 
-Options: `--profile full,quick,stealth`, `--only registry,smbios,mac,volume,hostname`, `--dry-run`, `--traces`.
+Options: `--profile full,quick,stealth`, `--only registry,smbios,mac,volume,hostname`, `--dry-run`, `--traces`, `--cpu-id`.
+Read-only: `--list`, `--audit`.
 
 ## Safety
 
@@ -180,9 +216,9 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.7** (dark modern DPI-aware GUI + elevation button ID fix + auto update + SMBIOS hygiene + pattern-preserving serials + atomic backup + dialog polish + custom profiles). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
-- Tests: `tests.bat` covers SMBIOS table patching (types 1/2/3 and the type 4 processor
-  ID), UUID shape, serial/MAC/product-id generators and hex encoding. They do not touch the
-  registry or disk.
+- Version: **1.8** (audit mode firmware-vs-cache + deeper SMBIOS type 17/11 + validator + deterministic UUID v5 CHID + OUI-preserving MAC + opt-in CPUID + all 1.7 work). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Tests: `tests.bat` covers SMBIOS table patching (types 1/2/3/4/11/17), the validator,
+  audit helpers, UUID v4/v5 shape and vectors, MAC OUI helpers, CHID derivation, serial/product-id
+  generators and hex encoding. They do not touch the registry or disk.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
-- Test count: `build\spectre-tests.exe` prints `841 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `1343 checks, 0 failures`.

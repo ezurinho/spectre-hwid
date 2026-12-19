@@ -32,8 +32,28 @@ std::string randomSerialLike(const std::string& original);
 std::string randomGuid();                       // {xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx}
 std::string randomGuidPlain();                  // xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx (MachineGuid, SusClientId)
 std::string randomMac(bool colon);              // locally administered, unicast
+// 1.8: MAC helpers for vendor-OUI-preserving spoofing (docs/KERNEL-RESEARCH.md
+// rank 4). A physical NIC keeps its real OUI if it is a universal unicast
+// address; only the last 3 bytes are randomized. Already locally-administered
+// adapters keep the LAA bit and randomize the suffix.
+bool parseMac(const std::string& text, uint8_t out[6]);
+std::string formatMac(const uint8_t mac[6], bool colon);
+bool macIsMulticast(const uint8_t mac[6]);
+bool macIsLocallyAdministered(const uint8_t mac[6]);
+std::string deriveMacFromOriginal(const std::string& original, bool colon);
+// 1.8: adapters a user-mode spoofer should never touch (virtual, VPN, tunnel,
+// Bluetooth, Wi-Fi Direct, Npcap, kernel debug, WAN miniport).
+bool shouldSpoofNic(const std::string& description);
 std::string randomProductId();
 std::string randomChid();                       // {XXXXXXXX-XXXX-4XXX-YXXX-XXXXXXXXXXXX} uppercase
+// 1.8: deterministic CHID derived from a serial: the same serial always yields
+// the same GUID, so the cached list can be regenerated without drifting from
+// what Windows would compute for the SMBIOS table. UUID v4 shape.
+std::string derivedChid(const std::string& seed);
+// 1.8: RFC 4122 UUID v5 (SHA-1) formatter over a namespace + name, used for
+// ComputerHardwareIds entries. Real CHIDs are v5-shaped; v4-shaped FIPS/serial
+// hashes are an anomaly (docs/KERNEL-RESEARCH.md rank 3). Pure helper.
+std::string chidV5(const std::string& namespaceId, const std::string& name);
 
 std::string hexEncode(const std::vector<uint8_t>& data);
 std::vector<uint8_t> hexDecode(const std::string& text);

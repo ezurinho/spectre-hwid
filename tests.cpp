@@ -1,5 +1,6 @@
 // Pure-helper tests: no registry, no disk, no elevation needed.
 #include "smbios.hpp"
+#include "audit.hpp"
 #include "config.hpp"
 #include "gui.hpp"
 #include "selfupdate.hpp"
@@ -165,7 +166,18 @@ static void testProcessorId()
 
     SmbiosPatchResult result;
     std::string message;
-    CHECK(patchSmbiosTable(blob, result, message));
+    // 1.8: type 4 CPUID is opt-in (F5): default patch leaves it alone.
+    {
+        std::vector<uint8_t> plain = blob;
+        SmbiosPatchResult untouched;
+        std::string plainMsg;
+        CHECK(patchSmbiosTable(plain, untouched, plainMsg));
+        CHECK(untouched.processorIdsPatched == 0);
+        CHECK(plain.size() == originalSize);
+    }
+    SmbiosPatchOptions withCpu;
+    withCpu.processorId = true;
+    CHECK(patchSmbiosTableEx(blob, result, message, withCpu));
     CHECK(blob.size() == originalSize);
     CHECK(result.structures == 3);
     CHECK(result.uuidPatched == 1);
@@ -184,6 +196,132 @@ static void testProcessorId()
         CHECK(blob[t4] == 4 && blob[t4 + 1] == 0x20); // layout untouched
         CHECK(message.find("processor ids 1") != std::string::npos);
     }
+}
+
+
+static void testSmbiosMemoryAndOem()
+{
+    std::vector<uint8_t> blob(8, 0);
+    blob[1] = 3;
+    blob[2] = 4;
+
+    // Type 1 with a placeholder serial that must be left alone.
+    std::vector<uint8_t> t1(0x1B, 0);
+    t1[0] = 1;
+    t1[1] = 0x1B;
+    t1[0x07] = 1;
+    blob.insert(blob.end(), t1.begin(), t1.end());
+    appendString(blob, "Default string");
+    blob.push_back(0);
+
+    // Type 11 OEM Strings: count 2, string indices 1 and 2.
+    std::vector<uint8_t> t11(0x07, 0);
+    t11[0] = 11;
+    t11[1] = 0x07;
+    t11[0x04] = 2;
+    t11[0x05] = 1;
+    t11[0x06] = 2;
+    blob.insert(blob.end(), t11.begin(), t11.end());
+    appendString(blob, "OEM-TAG1");
+    appendString(blob, "Lenovo");
+    blob.push_back(0);
+
+    // Type 17 Memory Device length 0x1C: serial 0x18, asset 0x19, part 0x1A.
+    std::vector<uint8_t> t17(0x1C, 0);
+    t17[0] = 17;
+    t17[1] = 0x1C;
+    t17[0x18] = 1;
+    t17[0x19] = 2;
+    t17[0x1A] = 3;
+    blob.insert(blob.end(), t17.begin(), t17.end());
+    appendString(blob, "1234ABCD");
+    appendString(blob, "Asset-77");
+    appendString(blob, "TEAMGROUP-UD4-3200");
+    blob.push_back(0);
+
+    blob.push_back(127);
+    blob.push_back(4);
+    blob.push_back(0);
+    blob.push_back(0);
+    blob.push_back(0);
+    blob.push_back(0);
+    const uint32_t length = static_cast<uint32_t>(blob.size() - 8);
+    std::memcpy(blob.data() + 4, &length, sizeof(length));
+
+    const std::vector<uint8_t> before = blob;
+    SmbiosPatchResult result;
+    std::string message;
+    CHECK(patchSmbiosTable(blob, result, message));
+    CHECK(result.placeholdersSkipped >= 1);
+    CHECK(result.oemStringsPatched == 2);
+    CHECK(result.memorySerialsPatched == 3);
+    CHECK(blob.size() == before.size());
+    CHECK(message.find("memory ids 3") != std::string::npos);
+    CHECK(message.find("OEM strings 2") != std::string::npos);
+    // The placeholder serial is untouched: find "Default string" still in the blob.
+    const std::string raw(reinterpret_cast<const char*>(blob.data()), blob.size());
+    CHECK(raw.find("Default string") != std::string::npos);
+    CHECK(raw.find("OEM-TAG1") == std::string::npos);
+    CHECK(raw.find("TEAMGROUP-UD4-3200") == std::string::npos);
+    // OEM strings keep their shape (same length).
+    const size_t t11pos = raw.find("OEM-TAG1");
+    CHECK(t11pos == std::string::npos);
+}
+
+static void testAuditHelpers()
+{
+    CHECK(auditIsUserMode("registry MachineGuid"));
+    CHECK(auditIsUserMode("smbios System UUID"));
+    CHECK(auditIsUserMode("Volume C:"));
+    CHECK(auditIsUserMode("NIC Realtek"));
+    CHECK(auditIsUserMode("Hostname"));
+    CHECK(auditIsUserMode("ComputerHardwareIds"));
+    CHECK(!auditIsUserMode("hw CPU cores"));
+    CHECK(!auditIsUserMode("hw BIOS"));
+    CHECK(!auditIsUserMode("disk0 storage"));
+    CHECK(!auditIsUserMode("hw USB disk"));
+    CHECK(!auditIsUserMode("unknown label"));
+
+    CHECK(auditValueMissing(""));
+    CHECK(auditValueMissing("(not set)"));
+    CHECK(auditValueMissing("(hardware MAC)"));
+    CHECK(!auditValueMissing("9e05ec15-5d3a-a91b-809b-c84c79c4c38c"));
+    CHECK(!auditValueMissing("ABC1234"));
+
+    std::vector<AuditEntry> entries;
+    entries.push_back(AuditEntry{ "registry MachineGuid", "abc", true });
+    entries.push_back(AuditEntry{ "smbios System UUID", "", false });
+    entries.push_back(AuditEntry{ "hw CPU cores", "16", true });
+    entries.push_back(AuditEntry{ "disk0 serial", "(not set)", true });
+    entries.push_back(AuditEntry{ "Hostname", "DESKTOP-1", true });
+    const AuditCounts counts = auditSummarize(entries);
+    CHECK(counts.userMode == 3);
+    CHECK(counts.hardware == 2);
+    CHECK(counts.present == 3);
+    CHECK(counts.missing == 2);
+    const std::string line = auditSummaryLine(counts);
+    CHECK(line == "entries 5, present 3, missing 2, user-mode 3, hardware 2");
+    const std::string formatted = auditFormat(entries);
+    CHECK(formatted.find("[u] registry MachineGuid") != std::string::npos);
+    CHECK(formatted.find("[h] hw CPU cores") != std::string::npos);
+    CHECK(formatted.find("[h] disk0 serial") != std::string::npos);
+    CHECK(formatted.find("(not set)") != std::string::npos);
+    CHECK(formatted.find(line) != std::string::npos);
+
+    CHECK(isPlaceholderSerial("Default string"));
+    CHECK(isPlaceholderSerial("  Default string "));
+    CHECK(isPlaceholderSerial("To Be Filled By O.E.M."));
+    CHECK(isPlaceholderSerial("System Serial Number"));
+    CHECK(isPlaceholderSerial(""));
+    CHECK(isPlaceholderSerial("0"));
+    CHECK(!isPlaceholderSerial("ABC1234"));
+    CHECK(!isPlaceholderSerial("5CG1234AB"));
+    CHECK(!isPlaceholderSerial("TEAMGROUP-UD4-3200"));
+
+    CHECK(storageDeviceLabel("", "", "").empty());
+    CHECK(storageDeviceLabel("Samsung", "SSD 980", "1B6Q") == "Samsung SSD 980 1B6Q");
+    CHECK(storageDeviceLabel(" Samsung ", "", " 1B6Q ") == "Samsung 1B6Q");
+    CHECK(storageDeviceLabel("", "SSD", "") == "SSD");
 }
 
 int main()
@@ -251,6 +389,55 @@ int main()
     // ---- SMBIOS type 4 processor ID ---------------------------------------------
     testProcessorId();
 
+    // ---- 1.8: SMBIOS type 17 memory ids + type 11 OEM strings --------------------
+    testSmbiosMemoryAndOem();
+
+    // ---- 1.8: audit report helpers ------------------------------------------------
+    testAuditHelpers();
+
+    // ---- 1.8: SMBIOS validator and opt-in processor id ----------------------------
+    {
+        std::string err;
+        std::vector<uint8_t> valid = makeBlob();
+        CHECK(validateSmbiosTable(valid, err));
+        CHECK(err.empty());
+        std::vector<uint8_t> tooSmall(6, 0);
+        CHECK(!validateSmbiosTable(tooSmall, err));
+        CHECK(!err.empty());
+        // header length past blob
+        std::vector<uint8_t> badLen = makeBlob();
+        const uint32_t huge = 9999;
+        std::memcpy(badLen.data() + 4, &huge, sizeof(huge));
+        CHECK(!validateSmbiosTable(badLen, err));
+        CHECK(err.find("Length") != std::string::npos);
+        // no type 127
+        std::vector<uint8_t> noEnd = makeBlob();
+        // zero the last 6 bytes (the 127 record)
+        for (size_t i = noEnd.size() - 6; i < noEnd.size(); ++i) noEnd[i] = 0;
+        uint32_t len2 = static_cast<uint32_t>(noEnd.size() - 8 - 2); // drop trailing bytes
+        noEnd.resize(noEnd.size() - 2);
+        std::memcpy(noEnd.data() + 4, &len2, sizeof(len2));
+        CHECK(!validateSmbiosTable(noEnd, err));
+        // processor id opt-in: default leaves type 4 untouched, opt-in patches it
+        std::vector<uint8_t> procBlob = makeProcessorBlob();
+        std::vector<uint8_t> untouched = procBlob;
+        SmbiosPatchResult r1;
+        std::string msg;
+        CHECK(patchSmbiosTable(untouched, r1, msg));
+        CHECK(r1.processorIdsPatched == 0);
+        std::vector<uint8_t> opt = procBlob;
+        SmbiosPatchOptions o;
+        o.processorId = true;
+        SmbiosPatchResult r2;
+        CHECK(patchSmbiosTableEx(opt, r2, msg, o));
+        CHECK(r2.processorIdsPatched == 1);
+        CHECK(opt != untouched);
+        // position of the type 4 id is the same 8 bytes before/after
+        bool idChanged = false;
+        for (size_t i = 0; i < procBlob.size() && !idChanged; ++i) if (procBlob[i] != opt[i]) idChanged = true;
+        CHECK(idChanged);
+    }
+
     // ---- randomness -------------------------------------------------------------
     const std::string guid = randomGuid();
     CHECK(guid.size() == 38);
@@ -276,6 +463,62 @@ int main()
         CHECK((firstOctet & 1) == 0);  // unicast
         CHECK((firstOctet & 2) == 2);  // locally administered
         CHECK(randomMac(true).size() == 17);
+    }
+
+    // 1.8: MAC helpers: vendor OUI preserved, unicast enforced, virtual adapters skipped.
+    {
+        uint8_t m[6]{};
+        CHECK(parseMac("D0:50:99:AA:BB:CC", m));
+        CHECK(m[0] == 0xD0 && m[5] == 0xCC);
+        CHECK(!parseMac("D0:50:99", m));
+        CHECK(!parseMac("D0:50:99:AA:BB:GG", m));
+        CHECK(parseMac("D0-50-99-AA-BB-CC", m));
+        CHECK(formatMac(m, true) == "D0:50:99:AA:BB:CC");
+        CHECK(formatMac(m, false) == "D05099AABBCC");
+        const uint8_t unicast[6] = { 0xD0, 0x50, 0x99, 0xAA, 0xBB, 0xCC };
+        const uint8_t multicast[6] = { 0xD1, 0x50, 0x99, 0xAA, 0xBB, 0xCC };
+        const uint8_t laa[6] = { 0xD2, 0x50, 0x99, 0xAA, 0xBB, 0xCC };
+        CHECK(!macIsMulticast(unicast) && macIsMulticast(multicast));
+        CHECK(!macIsLocallyAdministered(unicast) && macIsLocallyAdministered(laa));
+        bool sawLaa = false, sawUniversal = false;
+        for (int i = 0; i < 40; ++i) {
+            const std::string derived = deriveMacFromOriginal("D0:50:99:AA:BB:CC", false);
+            CHECK(derived.size() == 12);
+            uint8_t d[6]{};
+            CHECK(parseMac(derived, d));
+            CHECK(d[0] == 0xD0 && d[1] == 0x50 && d[2] == 0x99);
+            CHECK(!macIsMulticast(d));
+            CHECK(!macIsLocallyAdministered(d));
+            CHECK(derived != "D05099AABBCC");
+            if (macIsLocallyAdministered(d)) sawLaa = true; else sawUniversal = true;
+        }
+        CHECK(sawUniversal && !sawLaa);
+        for (int i = 0; i < 40; ++i) {
+            const std::string derived = deriveMacFromOriginal("02:50:99:AA:BB:CC", false);
+            uint8_t d[6]{};
+            CHECK(parseMac(derived, d));
+            CHECK(macIsLocallyAdministered(d));
+            CHECK(d[0] == 0x02 && d[1] == 0x50 && d[2] == 0x99);
+            CHECK(derived != "025099AABBCC");
+        }
+        // Invalid input falls back to a random unicast LAA mac.
+        const std::string fallback = deriveMacFromOriginal("bogus", false);
+        CHECK(fallback.size() == 12);
+        CHECK(parseMac(fallback, m));
+        CHECK(!macIsMulticast(m));
+        // Virtual/tunnel adapters are skipped; real Ethernet/Wi-Fi kept.
+        CHECK(!shouldSpoofNic("WAN Miniport (IP)"));
+        CHECK(!shouldSpoofNic("Microsoft Kernel Debug Network Adapter"));
+        CHECK(!shouldSpoofNic("TAP-Windows Adapter V9"));
+        CHECK(!shouldSpoofNic("Microsoft Wi-Fi Direct Virtual Adapter"));
+        CHECK(!shouldSpoofNic("Bluetooth Device (Personal Area Network)"));
+        CHECK(!shouldSpoofNic("Hyper-V Virtual Ethernet Adapter"));
+        CHECK(!shouldSpoofNic("Npcap Loopback Adapter"));
+        CHECK(shouldSpoofNic("Realtek PCIe GbE Family Controller"));
+        CHECK(shouldSpoofNic("Realtek 8821CE Wireless LAN 802.11ac"));
+        CHECK(shouldSpoofNic("Intel(R) Wi-Fi 6 AX201 160MHz"));
+        CHECK(shouldSpoofNic("Intel(R) Ethernet Connection (2) I219-V"));
+        CHECK(!shouldSpoofNic("Some Unknown Thing"));
     }
 
     // 1.6: randomSerialLike keeps character classes and punctuation.
@@ -322,6 +565,33 @@ int main()
     }
     CHECK(chidShapeOk);
     CHECK(randomChid() != chid);
+
+    // 1.8: deterministic CHID: same serial -> same GUID, different serial -> different GUID.
+    {
+        const std::string a1 = derivedChid("5CG1234AB");
+        const std::string a2 = derivedChid("5CG1234AB");
+        const std::string b1 = derivedChid("5CG1234AC");
+        CHECK(a1 == a2);
+        CHECK(a1 != b1);
+        CHECK(a1.size() == 38);
+        CHECK(a1.front() == '{' && a1.back() == '}');
+        CHECK(a1[15] == '5'); // RFC 4122 UUID v5 (SHA-1), matching real CHID shape
+        CHECK(a1[20] == '8' || a1[20] == '9' || a1[20] == 'A' || a1[20] == 'B');
+        CHECK(a1[9] == '-' && a1[14] == '-' && a1[19] == '-' && a1[24] == '-');
+        bool shapeOk = true;
+        for (size_t i = 1; i + 1 < a1.size(); ++i) {
+            const char c = a1[i];
+            if (i == 9 || i == 14 || i == 19 || i == 24) continue;
+            if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'))) shapeOk = false;
+        }
+        CHECK(shapeOk);
+        // RFC 4122 known vector: UUID v5 of DNS namespace + "www.example.com".
+        const std::string vec = chidV5("{6ba7b810-9dad-11d1-80b4-00c04fd430c8}", "www.example.com");
+        CHECK(vec == "{2ED6657D-E927-568B-95E1-2665A8AEA6A2}");
+        const std::string vec2 = chidV5("6ba7b8109dad11d180b400c04fd430c8", "www.example.com");
+        CHECK(vec2 == vec);
+        CHECK(chidV5("{00000000-0000-0000-0000-000000000000}", "www.example.com") != vec);
+    }
 
     const std::string serial = randomSerial(12);
     CHECK(serial.size() == 12);
@@ -381,7 +651,7 @@ int main()
 
     // 1.3: auto update helpers (release JSON, version compare, checksum line).
     {
-        CHECK(std::string(versionString()) == "1.7");
+        CHECK(std::string(versionString()) == "1.8");
         CHECK(normalizeVersion("v1.2") == "1.2");
         CHECK(normalizeVersion("V2.0.1") == "2.0.1");
         CHECK(normalizeVersion("1.3") == "1.3");
