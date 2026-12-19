@@ -190,4 +190,55 @@ std::string auditScoreLine(const AuditScore& score)
     return buffer;
 }
 
+
+std::vector<AuditDiffLine> auditDiff(const std::vector<AuditEntry>& before,
+    const std::vector<AuditEntry>& after, int* drift)
+{
+    std::vector<AuditDiffLine> lines;
+    int changes = 0;
+    for (const AuditEntry& b : before) {
+        bool found = false;
+        for (const AuditEntry& a : after) {
+            if (a.label != b.label) continue;
+            found = true;
+            const bool same = (b.present == a.present) && (b.value == a.value);
+            lines.push_back(AuditDiffLine{ b.label, b.value, a.value, same ? "same" : "changed" });
+            if (!same) ++changes;
+            break;
+        }
+        if (!found) {
+            lines.push_back(AuditDiffLine{ b.label, b.value, "", "removed" });
+            ++changes;
+        }
+    }
+    for (const AuditEntry& a : after) {
+        bool found = false;
+        for (const AuditEntry& b : before) if (b.label == a.label) { found = true; break; }
+        if (!found) {
+            lines.push_back(AuditDiffLine{ a.label, "", a.value, "added" });
+            ++changes;
+        }
+    }
+    if (drift) *drift = changes;
+    return lines;
+}
+
+std::string auditDiffFormat(const std::vector<AuditDiffLine>& lines)
+{
+    std::string out;
+    for (const AuditDiffLine& line : lines) {
+        if (line.kind == "same") continue;
+        out += "  " + line.kind;
+        if (line.kind == "changed") {
+            out += "  " + line.label + ": " + line.before + " -> " + line.after;
+        } else if (line.kind == "added") {
+            out += "  " + line.label + ": " + line.after;
+        } else {
+            out += "  " + line.label + ": " + line.before;
+        }
+        out += "\n";
+    }
+    return out;
+}
+
 } // namespace spectre

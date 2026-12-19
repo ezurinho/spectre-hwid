@@ -1,6 +1,7 @@
 // Pure-helper tests: no registry, no disk, no elevation needed.
 #include "smbios.hpp"
 #include "audit.hpp"
+#include <fstream>
 #include "config.hpp"
 #include "gui.hpp"
 #include "selfupdate.hpp"
@@ -303,6 +304,30 @@ static void testAuditHelpers()
         CHECK(json.find("\"score\": 0") != std::string::npos);
         CHECK(json.find("\"userMode\": true") != std::string::npos);
         CHECK(json.find("\"label\": \"smbios System serial\"") != std::string::npos);
+    }
+    // 1.14: audit diff (same / changed / added / removed) + drift count + format
+    {
+        std::vector<AuditEntry> a;
+        a.push_back(AuditEntry{ "registry MachineGuid", "AAA", true });
+        a.push_back(AuditEntry{ "NIC Realtek", "11:22:33:44:55:66", true });
+        a.push_back(AuditEntry{ "trace EAC logs", "old", true });
+        std::vector<AuditEntry> b;
+        b.push_back(AuditEntry{ "registry MachineGuid", "AAA", true });
+        b.push_back(AuditEntry{ "NIC Realtek", "(not set)", false });
+        b.push_back(AuditEntry{ "smbios System serial", "NEW", true });
+        int drift = 0;
+        const std::vector<AuditDiffLine> lines = auditDiff(a, b, &drift);
+        CHECK(drift == 3);
+        CHECK(lines.size() == 4);
+        const std::string text = auditDiffFormat(lines);
+        CHECK(text.find("same") == std::string::npos);
+        CHECK(text.find("changed  NIC Realtek: 11:22:33:44:55:66 -> (not set)") != std::string::npos);
+        CHECK(text.find("removed  trace EAC logs") != std::string::npos);
+        CHECK(text.find("added  smbios System serial: NEW") != std::string::npos);
+        int sameDrift = 0;
+        CHECK(auditDiff(a, a, &sameDrift).size() == 3);
+        CHECK(sameDrift == 0);
+        CHECK(auditDiffFormat(auditDiff(a, a)).empty());
     }
     CHECK(!auditIsUserMode("hw CPU cores"));
     CHECK(!auditIsUserMode("hw BIOS"));
@@ -755,7 +780,55 @@ int main()
 
     // 1.3: auto update helpers (release JSON, version compare, checksum line).
     {
-        CHECK(std::string(versionString()) == "1.13");
+        // 1.14: identity bundle export -> import round trip and rejects.
+    {
+        const std::string bundle = "test-identity-bundle.txt";
+        std::string error;
+        // make sure a seed exists (creates one only when missing)
+        const uint64_t seed = loadOrCreateIdentitySeed(false, nullptr);
+        CHECK(seed != 0);
+        CHECK(exportIdentityBundle(bundle, error));
+        {
+            std::ifstream in(bundle);
+            std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            CHECK(text.find("spectre-identity v1") != std::string::npos);
+            CHECK(text.find("seed=") != std::string::npos);
+        }
+        clearIdentitySeed();
+        CHECK(importIdentityBundle(bundle, error));
+        std::remove(bundle.c_str());
+        std::string badError;
+        const std::string bad = "test-identity-bad.txt";
+        {
+            std::ofstream out(bad);
+            out << "seed=not-a-seed\n";
+        }
+        CHECK(!importIdentityBundle(bad, badError));
+        CHECK(badError.find("header") != std::string::npos);
+        std::remove(bad.c_str());
+        clearIdentitySeed();
+    }
+    // 1.14: verifyUpdate rejects bad payloads and reports the right error.
+    {
+        UpdateInfo info;
+        info.checked = false;
+        info.error = "offline";
+        std::string message;
+        CHECK(!verifyUpdate(info, message));
+        CHECK(message.find("offline") != std::string::npos);
+        UpdateInfo empty;
+        empty.checked = true;
+        CHECK(!verifyUpdate(empty, message));
+        CHECK(message.find("no spectre.exe asset") != std::string::npos);
+        UpdateInfo noSums;
+        noSums.checked = true;
+        noSums.exeUrl = ""; // same guard as above; set exeUrl to test the sums branch
+        noSums.exeUrl = "https://example.invalid/spectre.exe";
+        noSums.sumsUrl = "";
+        CHECK(!verifyUpdate(noSums, message));
+        CHECK(message.find("SHA256SUMS") != std::string::npos);
+    }
+    CHECK(std::string(versionString()) == "1.14");
         CHECK(normalizeVersion("v1.2") == "1.2");
         CHECK(normalizeVersion("V2.0.1") == "2.0.1");
         CHECK(normalizeVersion("1.3") == "1.3");

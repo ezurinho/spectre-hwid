@@ -6,6 +6,7 @@ Every value it changes is backed up first, and `--restore` puts the machine back
 ```
 spectre --audit                what a fingerprinter sees now: user-mode IDs vs hardware/firmware
 spectre --audit-json           same audit as JSON (score, verdict, entries) for scripts
+spectre --diff FILE            compare the current audit against a saved --audit-json snapshot
 spectre --gui                  open the Windows dialog (profile picker, dry run, clean, restore)
 spectre --version              print the version and exit
 spectre --check-update         ask GitHub for the latest release and compare versions
@@ -27,6 +28,19 @@ spectre                        open the Windows GUI (default)
 `--profile` sets the option set; `--only` takes precedence when both are given. `--hostname`,
 `--traces`, `--dry-run` and `--new-identity` can still be added on top of a profile.
 
+## Audit diff, identity bundles, verified updates (1.14)
+
+- `spectre --diff FILE`: compares the live audit against a saved `--audit-json` snapshot
+  and prints only the drift (`changed`, `added`, `removed`) plus a drift count. Useful to
+  confirm what a spoof actually changed and to re-check after a game patch.
+- `spectre --export FILE` / `spectre --import FILE`: portable identity bundle
+  (`spectre-identity v1` header + `seed=<16 hex>`). Export fails when no identity profile
+  exists yet; import validates the header and hex seed before writing it atomically to
+  `%ProgramData%\Spectre\identity.seed`.
+- `spectre --verify-update`: runs the full update path (check, download, SHA256 verify)
+  and writes nothing to disk, so you can confirm a release before applying it.
+- Tests: 1409 checks, 0 failures.
+
 ## Audit JSON + realism score (1.13)
 
 - `spectre --audit` now ends with a realism line: `realism 44/100  verdict factory  suspicious 3  missing 23`.
@@ -35,7 +49,7 @@ spectre                        open the Windows GUI (default)
 - `spectre --audit-json` prints the same audit as JSON (`summary`, `score`, `suspicious`,
   `verdict`, `entries[]` with `label`, `value`, `present`, `userMode`) for scripts and CI.
 - Pure helpers `auditScore` / `auditScoreLine` / `auditJson` in `src/audit.cpp`, covered by tests
-  (1387 checks, 0 failures).
+  (1409 checks, 0 failures).
 
 ## GUI-first release exe (1.12)
 
@@ -52,7 +66,7 @@ spectre                        open the Windows GUI (default)
     Download and update row, and Copy log / Save log / Run elevated row.
 - `spectre --cli` keeps the classic interactive terminal menu; `spectre --gui` is an
   explicit alias for the window. `spectre --help` lists both.
-- Tests: 1387 checks, 0 failures.
+- Tests: 1409 checks, 0 failures.
 
 ## Stable identity (1.11)
 
@@ -309,4 +323,4 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   audit helpers, UUID v4/v5 shape and vectors, MAC OUI helpers, CHID derivation, serial/product-id
   generators and hex encoding. They do not touch the registry or disk.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
-- Test count: `build\spectre-tests.exe` prints `1387 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `1409 checks, 0 failures`.

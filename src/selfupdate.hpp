@@ -34,6 +34,8 @@ bool isNewerVersion(const std::string& candidate, const std::string& current);
 bool parseLatestRelease(const std::string& json, UpdateInfo& info);
 // Picks the expected hash for `assetName` from a sha256sums file ("<hex>  <name>").
 std::string checksumFor(const std::string& sumsText, const std::string& assetName);
+// 1.14: dry-run of the update path: check + download + verify SHA256, write nothing.
+bool verifyUpdate(const UpdateInfo& info, std::string& message);
 
 // Real network lookup (HTTPS via WinHTTP). Never throws.
 UpdateInfo checkForUpdate();

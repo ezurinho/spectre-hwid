@@ -6,6 +6,8 @@
 
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <sstream>
 #include <string>
 
 using namespace spectre;
@@ -52,6 +54,10 @@ void usage()
         "  spectre --list                 show the identifiers a fingerprinter reads\n"
         "  spectre --audit                what a fingerprinter sees now: user-mode IDs vs hardware/firmware\n"
         "  spectre --audit-json           same audit as JSON (score, verdict, entries) for scripts\n"
+        "  spectre --diff FILE            compare the current audit against a saved --audit-json snapshot\n"
+        "  spectre --export FILE          export the identity seed bundle (portable, v1)\n"
+        "  spectre --import FILE          import an identity seed bundle written by --export\n"
+        "  spectre --verify-update        check + download + SHA256 verify the latest exe, write nothing\n"
         "  spectre --spoof [options]      randomize IDs (backup is written first)\n"
         "      --profile <name>           full | quick | stealth (ignored when --only is given)\n"
         "                                   full    registry, smbios, volume, mac, hostname, traces\n"
@@ -361,6 +367,10 @@ int main(int argc, char** argv)
     bool flagCpuId = false;
     bool flagNoCaches = false;
     bool flagNewIdentity = false;
+    bool flagVerifyUpdate = false;
+    std::string diffPath;
+    std::string exportPath;
+    std::string importPath;
     std::string profileSave;
     std::string profileDelete;
 
@@ -393,6 +403,19 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--cpu-id") == 0) flagCpuId = true;
         else if (std::strcmp(arg, "--no-caches") == 0) flagNoCaches = true;
         else if (std::strcmp(arg, "--new-identity") == 0) flagNewIdentity = true;
+        else if (std::strcmp(arg, "--verify-update") == 0) flagVerifyUpdate = true;
+        else if (std::strcmp(arg, "--diff") == 0) {
+            if (i + 1 >= argc) { std::printf("[!] --diff needs a JSON file\n"); return 1; }
+            diffPath = argv[++i];
+        }
+        else if (std::strcmp(arg, "--export") == 0) {
+            if (i + 1 >= argc) { std::printf("[!] --export needs a file path\n"); return 1; }
+            exportPath = argv[++i];
+        }
+        else if (std::strcmp(arg, "--import") == 0) {
+            if (i + 1 >= argc) { std::printf("[!] --import needs a file path\n"); return 1; }
+            importPath = argv[++i];
+        }
         else if (std::strcmp(arg, "--profile") == 0) {
             if (i + 1 >= argc) { std::printf("[!] --profile needs a name (full, quick, stealth)\n"); return 1; }
             profile = argv[++i];
@@ -467,6 +490,99 @@ int main(int argc, char** argv)
         const std::vector<AuditEntry> entries = collectAudit();
         std::printf("%s", auditJson(entries).c_str());
         return 0;
+    }
+    if (!diffPath.empty()) {
+        std::ifstream in(widen(diffPath));
+        if (!in) {
+            std::printf("[diff] cannot read %s\n", diffPath.c_str());
+            return 1;
+        }
+        std::stringstream buffer;
+        buffer << in.rdbuf();
+        const std::string text = buffer.str();
+        std::vector<AuditEntry> before;
+        auto jsonEscape = [](const std::string& s) {
+            std::string o;
+            for (char c : s) {
+                if (c == '"' || c == '\\') { o += '\\'; o += c; }
+                else if (static_cast<unsigned char>(c) >= 0x20) o += c;
+                else o += ' ';
+            }
+            return o;
+        };
+        size_t pos = 0;
+        int parsed = 0;
+        while ((pos = text.find("\"label\"", pos)) != std::string::npos) {
+            auto readString = [&](size_t& cursor, std::string& out) -> bool {
+                size_t quote = text.find('"', cursor);
+                if (quote == std::string::npos) return false;
+                ++quote;
+                out.clear();
+                while (quote < text.size()) {
+                    const char c = text[quote];
+                    if (c == '\\' && quote + 1 < text.size()) { out.push_back(text[quote + 1]); quote += 2; continue; }
+                    if (c == '"') { cursor = quote + 1; return true; }
+                    out.push_back(c);
+                    ++quote;
+                }
+                return false;
+            };
+            size_t cursor = pos + 7;
+            std::string label;
+            if (!readString(cursor, label)) break;
+            const size_t valuePos = text.find("\"value\"", cursor);
+            if (valuePos == std::string::npos) break;
+            size_t vcur = valuePos + 7;
+            std::string value;
+            if (!readString(vcur, value)) break;
+            const size_t presentPos = text.find("\"present\"", vcur);
+            bool present = false;
+            if (presentPos != std::string::npos) {
+                const size_t after = text.find("true", presentPos);
+                const size_t before = text.find("false", presentPos);
+                present = after != std::string::npos && (before == std::string::npos || after < before);
+            }
+            before.push_back(AuditEntry{ label, value, present });
+            ++parsed;
+            pos = vcur;
+        }
+        if (parsed == 0) {
+            std::printf("[diff] no entries found in %s (expected --audit-json output)\n", diffPath.c_str());
+            return 1;
+        }
+        const std::vector<AuditEntry> after = collectAudit();
+        int drift = 0;
+        const std::vector<AuditDiffLine> lines = auditDiff(before, after, &drift);
+        std::printf("%s", banner().c_str());
+        std::printf("\nDIFF  %s vs current (%zu saved entries, drift %d)\n", diffPath.c_str(), before.size(), drift);
+        const std::string textDiff = auditDiffFormat(lines);
+        std::printf("%s", textDiff.empty() ? "  no changes\n" : textDiff.c_str());
+        return 0;
+    }
+    if (!exportPath.empty()) {
+        std::string error;
+        if (!exportIdentityBundle(exportPath, error)) {
+            std::printf("[export] %s\n", error.c_str());
+            return 1;
+        }
+        std::printf("[export] identity bundle written to %s\n", exportPath.c_str());
+        return 0;
+    }
+    if (!importPath.empty()) {
+        std::string error;
+        if (!importIdentityBundle(importPath, error)) {
+            std::printf("[import] %s\n", error.c_str());
+            return 1;
+        }
+        std::printf("[import] identity bundle loaded from %s\n", importPath.c_str());
+        return 0;
+    }
+    if (flagVerifyUpdate) {
+        const UpdateInfo info = checkForUpdate();
+        std::string message;
+        const bool ok = verifyUpdate(info, message);
+        std::printf("[verify-update] %s\n", message.c_str());
+        return ok ? 0 : 1;
     }
     if (mode == "profiles") return doProfiles();
     if (!profileSave.empty()) return doProfileSave(profileSave, opt);

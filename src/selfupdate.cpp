@@ -14,7 +14,7 @@ namespace spectre {
 
 const char* versionString()
 {
-    return "1.13";
+    return "1.14";
 }
 
 namespace {
@@ -337,6 +337,41 @@ UpdateInfo checkForUpdate()
     info.checked = true;
     info.available = isNewerVersion(info.latest, info.current) && !info.exeUrl.empty();
     return info;
+}
+
+bool verifyUpdate(const UpdateInfo& info, std::string& message)
+{
+    if (!info.checked) {
+        message = "update check failed: " + info.error;
+        return false;
+    }
+    if (info.exeUrl.empty()) {
+        message = "release has no spectre.exe asset";
+        return false;
+    }
+    std::string sumsText, error;
+    if (info.sumsUrl.empty() || !winHttpGet(widen(info.sumsUrl), sumsText, error, 256 * 1024)) {
+        message = "SHA256SUMS.txt could not be downloaded" + (error.empty() ? std::string() : " (" + error + ")");
+        return false;
+    }
+    const std::string expected = checksumFor(sumsText, "spectre.exe");
+    if (expected.empty()) {
+        message = "SHA256SUMS.txt has no line for spectre.exe";
+        return false;
+    }
+    std::string binary;
+    if (!winHttpGet(widen(info.exeUrl), binary, error, 32 * 1024 * 1024)) {
+        message = "spectre.exe download failed (" + error + ")";
+        return false;
+    }
+    const std::string actual = sha256Hex(binary);
+    if (actual.empty() || lower(actual) != expected) {
+        message = "checksum mismatch: expected " + expected + ", got " + (actual.empty() ? "?" : actual);
+        return false;
+    }
+    message = "verified " + (info.latest.empty() ? std::string("latest") : info.latest)
+        + " (" + std::to_string(binary.size()) + " bytes, sha256 " + actual.substr(0, 12) + "...)";
+    return true;
 }
 
 bool applyUpdate(const UpdateInfo& info, std::string& message)

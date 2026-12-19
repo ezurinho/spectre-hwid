@@ -39,6 +39,10 @@ SpoofReport runRestore(Backup& backup);
 std::string identitySeedPath();
 uint64_t loadOrCreateIdentitySeed(bool rotate, bool* created = nullptr);
 void clearIdentitySeed();
+// 1.14: portable identity bundle: export writes the seed (+ version/timestamp)
+// to a file; import validates the 16-hex seed and replaces the local one.
+bool exportIdentityBundle(const std::string& path, std::string& error);
+bool importIdentityBundle(const std::string& path, std::string& error);
 
 // Prints the values a fingerprinter reads first. Read-only.
 void printIdentifiers();

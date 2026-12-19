@@ -46,6 +46,17 @@ struct AuditScore {
 };
 AuditScore auditScore(const std::vector<AuditEntry>& entries);
 std::string auditScoreLine(const AuditScore& score);
+// 1.14: compare two audits entry by entry (before / after spoof).
+// kind: "same" | "changed" | "added" | "removed"; drift counts changed/added/removed.
+struct AuditDiffLine {
+    std::string label;
+    std::string before;
+    std::string after;
+    std::string kind;
+};
+std::vector<AuditDiffLine> auditDiff(const std::vector<AuditEntry>& before,
+    const std::vector<AuditEntry>& after, int* drift = nullptr);
+std::string auditDiffFormat(const std::vector<AuditDiffLine>& lines);
 
 // True when the value is a spoofable-id placeholder we never want to print
 // as if it were a real identifier (empty or the "(...)" markers).

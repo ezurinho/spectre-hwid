@@ -839,6 +839,73 @@ void clearIdentitySeed()
     DeleteFileW(widen(identitySeedPath()).c_str());
 }
 
+bool exportIdentityBundle(const std::string& path, std::string& error)
+{
+    uint64_t seed = 0;
+    if (!readIdentitySeedFile(seed)) {
+        error = "no identity profile yet - run --spoof once first";
+        return false;
+    }
+    std::ofstream out(widen(path), std::ios::binary | std::ios::trunc);
+    if (!out) {
+        error = "cannot write " + path;
+        return false;
+    }
+    char buffer[96]{};
+    std::snprintf(buffer, sizeof(buffer), "spectre-identity v1\nseed=%016llx\n",
+        static_cast<unsigned long long>(seed));
+    out << buffer;
+    out.flush();
+    if (!out.good()) {
+        error = "write failed for " + path;
+        return false;
+    }
+    return true;
+}
+
+bool importIdentityBundle(const std::string& path, std::string& error)
+{
+    std::ifstream in(widen(path));
+    if (!in) {
+        error = "cannot read " + path;
+        return false;
+    }
+    std::string line;
+    std::string seedText;
+    bool headerOk = false;
+    while (std::getline(in, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+        if (line == "spectre-identity v1") { headerOk = true; continue; }
+        if (line.rfind("seed=", 0) == 0) seedText = line.substr(5);
+    }
+    if (!headerOk) {
+        error = "missing spectre-identity v1 header";
+        return false;
+    }
+    if (seedText.size() != 16) {
+        error = "seed must be 16 hex chars";
+        return false;
+    }
+    uint64_t seed = 0;
+    for (char c : seedText) {
+        int digit = -1;
+        if (c >= '0' && c <= '9') digit = c - '0';
+        else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') digit = c - 'A' + 10;
+        else { error = "seed is not hex"; return false; }
+        seed = (seed << 4) | static_cast<uint64_t>(digit);
+    }
+    if (seed == 0) {
+        error = "seed cannot be zero";
+        return false;
+    }
+    if (!writeIdentitySeedFile(seed)) {
+        error = "cannot store the identity seed";
+        return false;
+    }
+    return true;
+}
+
 SpoofReport runRestore(Backup& backup)
 {
     SpoofReport report;
