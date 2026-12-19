@@ -325,8 +325,29 @@ static void testAuditHelpers()
     CHECK(storageDeviceLabel("", "SSD", "") == "SSD");
 }
 
+static void testStableIdentityRng()
+{
+    // 1.11: stable identity RNG - same seed yields the same identity values.
+    CHECK(!randomSeedActive());
+    setRandomSeed(42);
+    CHECK(randomSeedActive());
+    const std::string g1 = randomGuid();
+    const std::string h1 = randomHex(32);
+    const std::string m1 = randomMac(true);
+    setRandomSeed(42);
+    CHECK(randomGuid() == g1);
+    CHECK(randomHex(32) == h1);
+    CHECK(randomMac(true) == m1);
+    setRandomSeed(43);
+    CHECK(randomGuid() != g1);
+    clearRandomSeed();
+    CHECK(!randomSeedActive());
+    CHECK(newRandomSeed() != 0);
+}
+
 int main()
 {
+    testStableIdentityRng();
     // ---- SMBIOS -----------------------------------------------------------------
     std::vector<uint8_t> blob = makeBlob();
     const size_t originalSize = blob.size();
@@ -694,7 +715,7 @@ int main()
 
     // 1.3: auto update helpers (release JSON, version compare, checksum line).
     {
-        CHECK(std::string(versionString()) == "1.10");
+        CHECK(std::string(versionString()) == "1.11");
         CHECK(normalizeVersion("v1.2") == "1.2");
         CHECK(normalizeVersion("V2.0.1") == "2.0.1");
         CHECK(normalizeVersion("1.3") == "1.3");

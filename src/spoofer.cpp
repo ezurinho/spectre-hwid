@@ -1,5 +1,7 @@
 #include "spoofer.hpp"
 
+#include <fstream>
+
 #include "smbios.hpp"
 
 #include <winioctl.h>
@@ -683,6 +685,24 @@ void printValue(const char* label, HKEY root, const wchar_t* path, const wchar_t
 SpoofReport runSpoof(const SpoofOptions& options, Backup& backup)
 {
     SpoofReport report;
+    // 1.11: deterministic identity. Real hardware keeps the same anchors across
+    // sessions; rotating every value on each spoof looks like a wholesale
+    // rotation to a composite HWID scorer. The seed lives on disk; --new-identity
+    // rotates it on purpose, dry-run touches nothing.
+    struct SeedGuard {
+        bool active = false;
+        ~SeedGuard() { if (active) clearRandomSeed(); }
+    } seedGuard;
+    if (!options.dryRun) {
+        bool created = false;
+        const uint64_t seed = loadOrCreateIdentitySeed(options.newIdentity, &created);
+        setRandomSeed(seed);
+        seedGuard.active = true;
+        char line[80]{};
+        std::snprintf(line, sizeof(line), "identity profile %016llx (%s)",
+            static_cast<unsigned long long>(seed), created ? "new" : "reused");
+        report.applied.push_back(line);
+    }
     if (options.registry) spoofRegistryIds(backup, options, report);
     if (options.smbios) {
         const size_t failedBefore = report.failed.size();
@@ -745,6 +765,80 @@ SpoofReport runSpoof(const SpoofOptions& options, Backup& backup)
     return report;
 }
 
+std::string identitySeedPath()
+{
+    return dataDir() + "\\identity.seed";
+}
+
+namespace {
+
+bool readIdentitySeedFile(uint64_t& out)
+{
+    std::ifstream in(identitySeedPath());
+    if (!in) return false;
+    std::string text;
+    in >> text;
+    if (text.empty() || text.size() > 16) return false;
+    uint64_t value = 0;
+    for (char c : text) {
+        int digit = -1;
+        if (c >= '0' && c <= '9') digit = c - '0';
+        else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') digit = c - 'A' + 10;
+        else return false;
+        value = (value << 4) | static_cast<uint64_t>(digit);
+    }
+    if (value == 0) return false;
+    out = value;
+    return true;
+}
+
+bool writeIdentitySeedFile(uint64_t seed)
+{
+    if (!ensureDir(dataDir())) return false;
+    const std::wstring tmp = widen(identitySeedPath() + ".tmp");
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) return false;
+        char buffer[32]{};
+        std::snprintf(buffer, sizeof(buffer), "%016llx", static_cast<unsigned long long>(seed));
+        out << buffer;
+        out.flush();
+        if (!out.good()) {
+            out.close();
+            DeleteFileW(tmp.c_str());
+            return false;
+        }
+    }
+    if (!MoveFileExW(tmp.c_str(), widen(identitySeedPath()).c_str(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
+uint64_t loadOrCreateIdentitySeed(bool rotate, bool* created)
+{
+    uint64_t seed = 0;
+    if (!rotate && readIdentitySeedFile(seed) && seed != 0) {
+        if (created) *created = false;
+        return seed;
+    }
+    seed = newRandomSeed();
+    if (seed == 0) seed = 0xA5A5A5A5A5A5A5A5ull;
+    writeIdentitySeedFile(seed);
+    if (created) *created = true;
+    return seed;
+}
+
+void clearIdentitySeed()
+{
+    DeleteFileW(widen(identitySeedPath()).c_str());
+}
+
 SpoofReport runRestore(Backup& backup)
 {
     SpoofReport report;
@@ -756,7 +850,11 @@ SpoofReport runRestore(Backup& backup)
     restoreRegistry(backup, report);
     restoreBootSectors(backup, report);
     restoreHostname(backup, report);
-    if (report.ok()) backup.clearRestored();
+    if (report.ok()) {
+        backup.clearRestored();
+        clearIdentitySeed();
+        report.applied.push_back("stable identity profile cleared");
+    }
     return report;
 }
 

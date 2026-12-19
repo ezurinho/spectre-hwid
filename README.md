@@ -24,7 +24,24 @@ spectre                        interactive menu
 ```
 
 `--profile` sets the option set; `--only` takes precedence when both are given. `--hostname`,
-`--traces` and `--dry-run` can still be added on top of a profile.
+`--traces`, `--dry-run` and `--new-identity` can still be added on top of a profile.
+
+## Stable identity (1.11)
+
+An EAC-class HWID composite tolerates a single drifting anchor (a swapped GPU) but
+flags wholesale rotation across every anchor. Repeated spoofs used to draw fresh values
+each run, which looks exactly like that rotation. 1.11 adds a persisted identity seed
+(`%ProgramData%\Spectre\identity.seed`):
+
+- `--spoof` reuses the same seed, so every derived value (GUIDs, serials, MACs, CHIDs,
+  EFI ids, DUID) stays identical run after run and internally consistent with the
+  patched SMBIOS serial the CHIDs are derived from.
+- `--new-identity` rotates the seed on purpose (generates a fresh identity on the next
+  spoof). `--dry-run` never creates or changes the seed, and `--restore` clears it.
+- The seed drives a SplitMix64 + xoshiro256** deterministic stream in `util.cpp`; all
+  `random*` helpers keep their exact formats and only become pure functions of the seed
+  while it is active. Outside a spoof run they fall back to the OS CSPRNG.
+- Tests: 1368 checks, 0 failures.
 
 ## EAC trace awareness (1.10)
 
@@ -220,7 +237,7 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 | Network history | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkList\Profiles`, `Signatures\Unmanaged`, `Signatures\Managed` | subkeys removed (SSID / gateway MAC / timestamps); the machine reconnects as a new network profile. Not restored by `--restore` |
 | Event logs | Application, System | `ClearEventLog` best effort (Security is skipped; it needs extra rights) |
 
-Options: `--profile full,quick,stealth`, `--only registry,smbios,mac,volume,hostname`, `--dry-run`, `--traces`, `--cpu-id`, `--no-caches`.
+Options: `--profile full,quick,stealth`, `--only registry,smbios,mac,volume,hostname`, `--dry-run`, `--traces`, `--new-identity`, `--cpu-id`, `--no-caches`.
 Read-only: `--list`, `--audit`.
 
 ## Safety
@@ -259,9 +276,9 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.10** (EAC trace audit + cleaner paths, EAC emulator research doc + all 1.9 work). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.11** (stable identity seed: repeated spoofs reuse one consistent identity, `--new-identity` rotates, `--restore` clears + all 1.10 work). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 1/2/3/4/11/17), the validator,
   audit helpers, UUID v4/v5 shape and vectors, MAC OUI helpers, CHID derivation, serial/product-id
   generators and hex encoding. They do not touch the registry or disk.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
-- Test count: `build\spectre-tests.exe` prints `1360 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `1368 checks, 0 failures`.

@@ -5,7 +5,9 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
+#include <mutex>
 #include <vector>
 
 namespace spectre {
@@ -88,8 +90,104 @@ std::string winError(DWORD code)
 
 // ---- randomness -------------------------------------------------------------
 
+namespace {
+
+struct IdentityRng {
+    bool active = false;
+    uint64_t state[4]{};
+};
+
+IdentityRng& identityRng()
+{
+    static IdentityRng rng;
+    return rng;
+}
+
+std::mutex& identityMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+
+uint64_t splitmix64(uint64_t& x)
+{
+    uint64_t z = (x += 0x9E3779B97F4A7C15ull);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+
+uint64_t rotl64(uint64_t x, int k)
+{
+    return (x << k) | (x >> (64 - k));
+}
+
+uint64_t xoshiroNext(uint64_t s[4])
+{
+    const uint64_t result = rotl64(s[1] * 5, 7) * 9;
+    const uint64_t t = s[1] << 17;
+    s[2] ^= s[0];
+    s[3] ^= s[1];
+    s[1] ^= s[2];
+    s[0] ^= s[3];
+    s[2] ^= t;
+    s[3] = rotl64(s[3], 45);
+    return result;
+}
+
+} // namespace
+
+void setRandomSeed(uint64_t seed)
+{
+    std::lock_guard<std::mutex> lock(identityMutex());
+    IdentityRng& rng = identityRng();
+    uint64_t x = seed ? seed : 0x9E3779B97F4A7C15ull;
+    for (int i = 0; i < 4; ++i) rng.state[i] = splitmix64(x);
+    rng.active = true;
+}
+
+void clearRandomSeed()
+{
+    std::lock_guard<std::mutex> lock(identityMutex());
+    identityRng().active = false;
+}
+
+bool randomSeedActive()
+{
+    std::lock_guard<std::mutex> lock(identityMutex());
+    return identityRng().active;
+}
+
+uint64_t newRandomSeed()
+{
+    uint64_t seed = 0;
+    if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&seed), sizeof(seed),
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0 && seed != 0)
+        return seed;
+    LARGE_INTEGER qpc{};
+    QueryPerformanceCounter(&qpc);
+    seed = static_cast<uint64_t>(qpc.QuadPart) ^ (static_cast<uint64_t>(GetCurrentProcessId()) << 32)
+        ^ GetTickCount64();
+    return seed ? seed : 0xA5A5A5A5A5A5A5A5ull;
+}
+
 bool randomBytes(uint8_t* out, size_t count)
 {
+    if (count == 0) return true;
+    {
+        std::lock_guard<std::mutex> lock(identityMutex());
+        IdentityRng& rng = identityRng();
+        if (rng.active) {
+            size_t offset = 0;
+            while (offset < count) {
+                const uint64_t word = xoshiroNext(rng.state);
+                const size_t chunk = (count - offset < sizeof(word)) ? (count - offset) : sizeof(word);
+                std::memcpy(out + offset, &word, chunk);
+                offset += chunk;
+            }
+            return true;
+        }
+    }
     return BCryptGenRandom(nullptr, out, static_cast<ULONG>(count),
                BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
 }

@@ -31,6 +31,7 @@ void usage()
         "      --cpu-id                   also randomize the SMBIOS type 4 processor ID (off by default:\n"
         "                                   a random CPUID disagrees with the live CPU)\n"
         "      --no-caches                skip the launcher cache clean (Ubisoft, Riot, Epic, Discord, Xbox)\n"
+        "      --new-identity             rotate the stable identity seed (default: reuse it for consistency)\n"
         "  spectre --gui                  open the Windows dialog (profiles, preview, spoof, clean, restore)\n"
         "  spectre --version              print the version and exit\n"
         "  spectre --check-update         ask GitHub for the latest release and compare versions (read-only)\n"
@@ -321,6 +322,7 @@ int main(int argc, char** argv)
     bool flagDryRun = false;
     bool flagCpuId = false;
     bool flagNoCaches = false;
+    bool flagNewIdentity = false;
     std::string profileSave;
     std::string profileDelete;
 
@@ -350,6 +352,7 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--dry-run") == 0) flagDryRun = true;
         else if (std::strcmp(arg, "--cpu-id") == 0) flagCpuId = true;
         else if (std::strcmp(arg, "--no-caches") == 0) flagNoCaches = true;
+        else if (std::strcmp(arg, "--new-identity") == 0) flagNewIdentity = true;
         else if (std::strcmp(arg, "--profile") == 0) {
             if (i + 1 >= argc) { std::printf("[!] --profile needs a name (full, quick, stealth)\n"); return 1; }
             profile = argv[++i];
@@ -381,6 +384,7 @@ int main(int argc, char** argv)
         opt.dryRun = flagDryRun;
         opt.smbiosProcessorId = flagCpuId;
         opt.cleanCaches = !flagNoCaches;
+        opt.newIdentity = flagNewIdentity;
     } else if (!profile.empty()) {
         if (!applyProfile(profile, opt)) {
             std::printf("[!] unknown profile: %s (use full, quick or stealth)\n", profile.c_str());
@@ -391,12 +395,14 @@ int main(int argc, char** argv)
         opt.dryRun = flagDryRun;
         opt.smbiosProcessorId = flagCpuId;
         opt.cleanCaches = !flagNoCaches;
+        opt.newIdentity = flagNewIdentity;
     } else {
         opt.hostname = flagHostname;
         opt.traces = flagTraces;
         opt.dryRun = flagDryRun;
         opt.smbiosProcessorId = flagCpuId;
         opt.cleanCaches = !flagNoCaches;
+        opt.newIdentity = flagNewIdentity;
     }
 
     if (mode == "version") {

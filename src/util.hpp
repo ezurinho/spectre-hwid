@@ -22,6 +22,16 @@ bool enablePrivilege(const wchar_t* name);
 bool relaunchElevated(const std::wstring& args);
 std::string winError(DWORD code = GetLastError());
 
+// 1.11: stable identity RNG. When a seed is set, every random* helper below is
+// a pure function of that seed (SplitMix64 + xoshiro256**), so a spoof can
+// reproduce the same identity instead of rotating every hardware anchor on
+// each run (a wholesale rotation across anchors is a stronger anomaly than a
+// single drifting value). clearRandomSeed() restores the OS CSPRNG.
+void setRandomSeed(uint64_t seed);
+void clearRandomSeed();
+bool randomSeedActive();
+uint64_t newRandomSeed();
+
 bool randomBytes(uint8_t* out, size_t count);
 std::string randomHex(size_t count);
 std::string randomAlnum(size_t length);

@@ -19,6 +19,7 @@ struct SpoofOptions {
     bool smbiosProcessorId = false; // 1.8: opt-in only; random CPUID disagrees with the live CPU (F5)
     bool efi = true;          // 1.9: registry-cached EFI variables (boot order / vendor ids)
     bool cleanCaches = true;  // 1.9: launcher caches (Ubisoft / Riot / Epic / Discord / Xbox)
+    bool newIdentity = false; // 1.11: rotate the stable identity seed instead of reusing it
 };
 
 struct SpoofReport {
@@ -30,6 +31,14 @@ struct SpoofReport {
 
 SpoofReport runSpoof(const SpoofOptions& options, Backup& backup);
 SpoofReport runRestore(Backup& backup);
+
+// 1.11: stable identity seed persisted in %ProgramData%\Spectre\identity.seed.
+// Every spoof reuses the same seed so all derived anchors (GUIDs, serials, MACs,
+// CHIDs, EFI ids) stay consistent run after run; --new-identity rotates it and
+// --restore deletes it.
+std::string identitySeedPath();
+uint64_t loadOrCreateIdentitySeed(bool rotate, bool* created = nullptr);
+void clearIdentitySeed();
 
 // Prints the values a fingerprinter reads first. Read-only.
 void printIdentifiers();

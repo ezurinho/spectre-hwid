@@ -122,4 +122,7 @@ spoofing is explicitly called "the shallowest class".
   Fortnite, and stubbing/signing a driver is a much stronger detection signal than the
   user-mode ID changes spectre makes. Keeping spectre as a reversible user-mode ID
   randomizer is the honest scope.
+- spectre 1.11 keeps one stable identity across spoofs (persisted seed, `--new-identity`
+  rotates, `--restore` clears) precisely because the composite model flags wholesale
+  rotation across anchors harder than a single changed value.
 - nightfall stays external and read-only; see its README "Detection notes".
