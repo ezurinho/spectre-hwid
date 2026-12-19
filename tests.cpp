@@ -276,6 +276,7 @@ static void testAuditHelpers()
     CHECK(auditIsUserMode("NIC Realtek"));
     CHECK(auditIsUserMode("Hostname"));
     CHECK(auditIsUserMode("ComputerHardwareIds"));
+    CHECK(auditIsUserMode("trace EAC registry"));
     CHECK(!auditIsUserMode("hw CPU cores"));
     CHECK(!auditIsUserMode("hw BIOS"));
     CHECK(!auditIsUserMode("disk0 storage"));
@@ -693,7 +694,7 @@ int main()
 
     // 1.3: auto update helpers (release JSON, version compare, checksum line).
     {
-        CHECK(std::string(versionString()) == "1.9");
+        CHECK(std::string(versionString()) == "1.10");
         CHECK(normalizeVersion("v1.2") == "1.2");
         CHECK(normalizeVersion("V2.0.1") == "2.0.1");
         CHECK(normalizeVersion("1.3") == "1.3");

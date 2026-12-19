@@ -26,6 +26,24 @@ spectre                        interactive menu
 `--profile` sets the option set; `--only` takes precedence when both are given. `--hostname`,
 `--traces` and `--dry-run` can still be added on top of a profile.
 
+## EAC trace awareness (1.10)
+
+From the EAC emulator / trace research in `docs/EAC-RESEARCH.md` (public EAC emulator repos on
+GitHub, the Fortnite EAC/EOS signature chain, and the EAC on-disk/registry trace surface):
+
+- **`--audit`** now lists EAC artifacts read-only (`trace ...` entries): the
+  `HKLM\SOFTWARE\WOW6432Node\EasyAntiCheat_EOS` values (`ErrRpt_LastInitTime`,
+  `ProductsInstalled`, `Attestation\QuoteKeyStatus`), the Windows TPM quote key slot
+  (`PlatformQuoteKeys\EacQuoteKey`), and Fortnite/Epic/EAC log, crash and web-cache folders
+  under `%LOCALAPPDATA%` / `C:\ProgramData`.
+- **`--clean`** (traces) and `cleanLauncherCaches` also cover `FortniteGame\Saved\{Logs,Crashes,WebCache}`,
+  `EpicGamesLauncher\Saved\Logs`, `EasyAntiCheat_EOS\Cache`, `ProgramData\Epic\EpicGamesLauncher\Data\Logs`
+  and `ProgramData\Epic\EasyAntiCheat\Logs`.
+- spectre stays a reversible user-mode ID randomizer: no EAC emulator, DLL stub, driver or
+  service patch (public emulators do not work on live Fortnite in late 2026 and stubbing a
+  signed stack is a much stronger detection signal).
+- Tests: 1360 checks, 0 failures.
+
 ## User-mode coverage parity (1.9)
 
 Comparison against the popular open-source spoofers (EASY-HWID-SPOOFER, btbd/hwid, mutante,
@@ -241,9 +259,9 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.9** (user-mode coverage parity: Dhcpv6DUID, ComputerHardwareId, BIOS date, hostname mirrors, launcher caches, audit additions + all 1.8 work). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.10** (EAC trace audit + cleaner paths, EAC emulator research doc + all 1.9 work). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 1/2/3/4/11/17), the validator,
   audit helpers, UUID v4/v5 shape and vectors, MAC OUI helpers, CHID derivation, serial/product-id
   generators and hex encoding. They do not touch the registry or disk.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
-- Test count: `build\spectre-tests.exe` prints `1359 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `1360 checks, 0 failures`.

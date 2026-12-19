@@ -1177,6 +1177,88 @@ std::vector<AuditEntry> collectAudit()
     if (GetComputerNameExW(ComputerNamePhysicalDnsHostname, host, &size))
         addAuditEntry(out, "Hostname", utf8(std::wstring(host, size)));
 
+    // 1.10: Easy Anti-Cheat (EOS) on-disk and registry trace artifacts
+    // (docs/EAC-RESEARCH.md, sources pinned in jhon2f/fortnite-ac-reversal
+    // docs/58_cleaner_ban_traces.md). Read-only: presence and size only.
+    {
+        const std::wstring eacRoot = L"SOFTWARE\\WOW6432Node\\EasyAntiCheat_EOS";
+        std::vector<std::wstring> subkeys = regSubkeys(HKEY_LOCAL_MACHINE, eacRoot);
+        if (!subkeys.empty()) {
+            std::string summary;
+            for (const std::wstring& sub : subkeys) {
+                if (!summary.empty()) summary += ", ";
+                summary += sub.empty() ? "(values)" : utf8(sub);
+            }
+            addAuditEntry(out, "trace EAC registry", summary);
+        } else {
+            addAuditEntry(out, "trace EAC registry", "");
+        }
+        struct ValueProbe { const char* label; const wchar_t* path; const wchar_t* name; };
+        const ValueProbe probes[] = {
+            { "trace EAC ErrRpt_LastInitTime", L"SOFTWARE\\WOW6432Node\\EasyAntiCheat_EOS", L"ErrRpt_LastInitTime" },
+            { "trace EAC ProductsInstalled", L"SOFTWARE\\WOW6432Node\\EasyAntiCheat_EOS", L"ProductsInstalled" },
+            { "trace EAC QuoteKeyStatus", L"SOFTWARE\\WOW6432Node\\EasyAntiCheat_EOS\\Attestation", L"QuoteKeyStatus" },
+            { "trace EAC TPM quote key", L"SYSTEM\\CurrentControlSet\\Services\\Tpm\\PlatformQuoteKeys", L"EacQuoteKey" },
+        };
+        for (const ValueProbe& probe : probes) {
+            DWORD type = 0;
+            std::vector<uint8_t> data;
+            std::string value;
+            if (regRead(HKEY_LOCAL_MACHINE, probe.path, probe.name, type, data) && !data.empty()) {
+                if (type == REG_DWORD && data.size() == 4) {
+                    uint32_t n = 0;
+                    std::memcpy(&n, data.data(), sizeof(n));
+                    value = std::to_string(n);
+                } else if (type == REG_QWORD && data.size() == 8) {
+                    uint64_t n = 0;
+                    std::memcpy(&n, data.data(), sizeof(n));
+                    char buf[32]{};
+                    std::snprintf(buf, sizeof(buf), "0x%llX", static_cast<unsigned long long>(n));
+                    value = buf;
+                } else if (type == REG_SZ || type == REG_MULTI_SZ) {
+                    std::wstring text;
+                    if (regReadString(HKEY_LOCAL_MACHINE, probe.path, probe.name, text)) value = utf8(text);
+                }
+                if (value.empty()) value = std::to_string(data.size()) + " bytes";
+            }
+            addAuditEntry(out, probe.label, value);
+        }
+        auto envDir = [](const wchar_t* name) {
+            wchar_t buffer[MAX_PATH]{};
+            const DWORD n = GetEnvironmentVariableW(name, buffer, MAX_PATH);
+            return n ? std::wstring(buffer, n) : std::wstring();
+        };
+        struct DirProbe { const char* label; std::wstring path; };
+        const std::wstring local = envDir(L"LOCALAPPDATA");
+        const std::wstring appdata = envDir(L"APPDATA");
+        std::vector<DirProbe> dirs = {
+            { "trace EAC ProgramData", L"C:\\ProgramData\\EasyAntiCheat_EOS" },
+            { "trace EAC logs", L"C:\\ProgramData\\Epic\\EasyAntiCheat\\Logs" },
+            { "trace EAC local cache", local + L"\\EasyAntiCheat_EOS" },
+            { "trace Fortnite logs", local + L"\\FortniteGame\\Saved\\Logs" },
+            { "trace Fortnite crashes", local + L"\\FortniteGame\\Saved\\Crashes" },
+            { "trace Fortnite webcache", local + L"\\FortniteGame\\Saved\\WebCache" },
+            { "trace Epic device id cache", local + L"\\EpicGamesLauncher\\Saved\\DeviceIdCache" },
+        };
+        for (const DirProbe& probe : dirs) {
+            if (probe.path.size() <= 12) continue;
+            const DWORD attrs = GetFileAttributesW(probe.path.c_str());
+            if (attrs == INVALID_FILE_ATTRIBUTES) { addAuditEntry(out, probe.label, ""); continue; }
+            int files = 0;
+            std::error_code ec;
+            if (attrs & FILE_ATTRIBUTE_DIRECTORY) {
+                std::filesystem::recursive_directory_iterator it(std::filesystem::path(probe.path),
+                    std::filesystem::directory_options::skip_permission_denied, ec);
+                const std::filesystem::recursive_directory_iterator end;
+                for (; it != end && !ec && files < 10000; it.increment(ec))
+                    if (it->is_regular_file(ec)) ++files;
+            } else {
+                files = 1;
+            }
+            addAuditEntry(out, probe.label, files > 0 ? std::to_string(files) + " files" : "");
+        }
+    }
+
     // Hardware/OS facts a fingerprinter reads through WMI, TPM or system calls.
     // User-mode spectre never changes these; they are listed so the user sees
     // the part that survives a user-mode spoof.
@@ -1236,6 +1318,8 @@ int cleanLauncherCaches(std::vector<std::string>& notes)
         dirs.push_back(local + "\\Riot Games\\Riot Client\\Cache");
         dirs.push_back(local + "\\EpicGamesLauncher\\Saved\\WebCache");
         dirs.push_back(local + "\\FortniteGame\\Saved\\PersistentDownloadDir\\WebCache");
+        dirs.push_back(local + "\\FortniteGame\\Saved\\Logs");
+        dirs.push_back(local + "\\FortniteGame\\Saved\\Crashes");
         dirs.push_back(local + "\\Discord\\Cache");
         dirs.push_back(local + "\\Packages\\Microsoft.XboxApp_8wekyb3d8bbwe\\LocalState\\Cache");
     }
@@ -1283,6 +1367,17 @@ int cleanTraces(std::vector<std::string>& notes)
         dirs.push_back(local + "\\CrashDumps");
         dirs.push_back(local + "\\Microsoft\\Windows\\WER\\ReportArchive");
         dirs.push_back(local + "\\Microsoft\\Windows\\WER\\ReportQueue");
+        // 1.10: Fortnite / Epic / EAC trace folders (docs/EAC-RESEARCH.md).
+        dirs.push_back(local + "\\FortniteGame\\Saved\\Logs");
+        dirs.push_back(local + "\\FortniteGame\\Saved\\Crashes");
+        dirs.push_back(local + "\\FortniteGame\\Saved\\WebCache");
+        dirs.push_back(local + "\\EpicGamesLauncher\\Saved\\Logs");
+        dirs.push_back(local + "\\EasyAntiCheat_EOS\\Cache");
+    }
+    const std::string programData = envPath(L"ProgramData");
+    if (!programData.empty() && programData.size() > 5) {
+        dirs.push_back(programData + "\\Epic\\EpicGamesLauncher\\Data\\Logs");
+        dirs.push_back(programData + "\\Epic\\EasyAntiCheat\\Logs");
     }
 
     int removed = 0;
