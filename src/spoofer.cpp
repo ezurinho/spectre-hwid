@@ -717,7 +717,7 @@ SpoofReport runSpoof(const SpoofOptions& options, Backup& backup)
     } seedGuard;
     if (!options.dryRun) {
         bool created = false;
-        const uint64_t seed = loadOrCreateIdentitySeed(options.newIdentity, &created);
+        const uint64_t seed = loadOrCreateIdentitySeed(options.newIdentity || options.guard, &created);
         setRandomSeed(seed);
         seedGuard.active = true;
         char line[80]{};

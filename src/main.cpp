@@ -55,15 +55,17 @@ void usage()
         "  spectre --audit                what a fingerprinter sees now: user-mode IDs vs hardware/firmware\n"
         "  spectre --audit-json           same audit as JSON (score, verdict, entries) for scripts\n"
         "  spectre --diff FILE            compare the current audit against a saved --audit-json snapshot\n"
+        "  spectre --audit-compare A B    compare realism scores of two --audit-json snapshots\n"
         "  spectre --export FILE          export the identity seed bundle (portable, v1)\n"
         "  spectre --import FILE          import an identity seed bundle written by --export\n"
         "  spectre --verify-update        check + download + SHA256 verify the latest exe, write nothing\n"
         "  spectre --spoof [options]      randomize IDs (backup is written first)\n"
-        "      --profile <name>           full | quick | stealth | security (ignored when --only is given)\n"
+        "      --profile <name>           full | quick | stealth | security | guard (ignored when --only is given)\n"
         "                                   full    registry, smbios, volume, mac, hostname, traces\n"
         "                                   quick   registry, mac, volume\n"
         "                                   stealth registry, smbios, volume, mac, traces (keeps hostname)\n"
         "                                   security same IDs, no traces, BIOS date kept within +-3 years\n"
+        "                                   guard    security + traces, rotates the identity every run\n"
         "      --only <list>              comma list: registry,smbios,mac,volume,hostname\n"
         "      --hostname                 also rename the computer\n"
         "      --traces                   also clean local traces after spoofing\n"
@@ -73,6 +75,7 @@ void usage()
         "      --no-caches                skip the launcher cache clean (Ubisoft, Riot, Epic, Discord, Xbox)\n"
         "      --new-identity             rotate the stable identity seed (default: reuse it for consistency)\n"
         "      --tune-bounds              keep the spoofed BIOS date within +-3 years of the original\n"
+        "      --guard                    guard mode: same as --new-identity plus bios date tuned\n"
         "  spectre                        open the Windows GUI (default - no terminal)\n"
         "  spectre --gui                  open the Windows GUI\n"
         "  spectre --cli                  classic interactive terminal menu\n"
@@ -386,6 +389,9 @@ int main(int argc, char** argv)
     bool flagNewIdentity = false;
     bool flagVerifyUpdate = false;
     bool flagTuneBounds = false;
+    bool flagGuard = false;
+    std::string auditCompareA;
+    std::string auditCompareB;
     std::string diffPath;
     std::string exportPath;
     std::string importPath;
@@ -432,6 +438,12 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--no-caches") == 0) flagNoCaches = true;
         else if (std::strcmp(arg, "--new-identity") == 0) flagNewIdentity = true;
         else if (std::strcmp(arg, "--tune-bounds") == 0) flagTuneBounds = true;
+        else if (std::strcmp(arg, "--guard") == 0) flagGuard = true;
+        else if (std::strcmp(arg, "--audit-compare") == 0) {
+            if (i + 2 >= argc) { std::printf("[!] --audit-compare needs two JSON files\n"); return 1; }
+            auditCompareA = argv[++i];
+            auditCompareB = argv[++i];
+        }
         else if (std::strcmp(arg, "--verify-update") == 0) flagVerifyUpdate = true;
         else if (std::strcmp(arg, "--diff") == 0) {
             if (i + 1 >= argc) { std::printf("[!] --diff needs a JSON file\n"); return 1; }
@@ -498,6 +510,7 @@ int main(int argc, char** argv)
     }
 
     if (flagTuneBounds) opt.tuneBounds = true;
+    if (flagGuard) { opt.guard = true; opt.tuneBounds = true; }
 
     if (mode == "version") {
         std::printf("spectre %s\n", versionString());
@@ -606,6 +619,72 @@ int main(int argc, char** argv)
             return 1;
         }
         std::printf("[import] identity bundle loaded from %s\n", importPath.c_str());
+        return 0;
+    }
+    if (!auditCompareA.empty() && !auditCompareB.empty()) {
+        auto parseSnapshot = [](const std::string& path, std::vector<AuditEntry>& entries, bool& ok) {
+            ok = false;
+            std::ifstream in(widen(path));
+            if (!in) return false;
+            std::stringstream buffer;
+            buffer << in.rdbuf();
+            const std::string text = buffer.str();
+            auto readString = [&](size_t pos, std::string& out) -> size_t {
+                const size_t quote = text.find('"', pos);
+                if (quote == std::string::npos) return std::string::npos;
+                size_t cursor = quote + 1;
+                out.clear();
+                while (cursor < text.size()) {
+                    const char c = text[cursor];
+                    if (c == '\\' && cursor + 1 < text.size()) { out.push_back(text[cursor + 1]); cursor += 2; continue; }
+                    if (c == '"') return cursor + 1;
+                    out.push_back(c);
+                    ++cursor;
+                }
+                return std::string::npos;
+            };
+            size_t pos = 0;
+            while ((pos = text.find("\"label\"", pos)) != std::string::npos) {
+                size_t cursor = pos + 7;
+                std::string label;
+                cursor = readString(cursor, label);
+                if (cursor == std::string::npos) break;
+                const size_t valuePos = text.find("\"value\"", cursor);
+                if (valuePos == std::string::npos) break;
+                std::string value;
+                size_t vcur = readString(valuePos + 7, value);
+                if (vcur == std::string::npos) break;
+                const size_t presentPos = text.find("\"present\"", vcur);
+                bool present = false;
+                if (presentPos != std::string::npos) {
+                    const size_t after = text.find("true", presentPos);
+                    const size_t before = text.find("false", presentPos);
+                    present = after != std::string::npos && (before == std::string::npos || after < before);
+                }
+                entries.push_back(AuditEntry{ label, value, present });
+                pos = vcur;
+            }
+            ok = !entries.empty();
+            return ok;
+        };
+        std::vector<AuditEntry> a, b;
+        bool okA = false, okB = false;
+        parseSnapshot(auditCompareA, a, okA);
+        parseSnapshot(auditCompareB, b, okB);
+        if (!okA || !okB) {
+            std::printf("[audit-compare] cannot read entries from %s\n",
+                !okA ? auditCompareA.c_str() : auditCompareB.c_str());
+            return 1;
+        }
+        const AuditScore sa = auditScore(a);
+        const AuditScore sb = auditScore(b);
+        int delta = 0;
+        const std::string line = auditCompareLine(sa, sb, &delta);
+        std::printf("%s", banner().c_str());
+        std::printf("\n%s: realism %d/100 (%s)\n%s: realism %d/100 (%s)\n=> %s (delta %+d)\n",
+            auditCompareA.c_str(), sa.score, sa.verdict.c_str(),
+            auditCompareB.c_str(), sb.score, sb.verdict.c_str(),
+            line.c_str(), delta);
         return 0;
     }
     if (flagVerifyUpdate) {

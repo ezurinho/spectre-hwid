@@ -58,6 +58,11 @@ std::vector<AuditDiffLine> auditDiff(const std::vector<AuditEntry>& before,
     const std::vector<AuditEntry>& after, int* drift = nullptr);
 std::string auditDiffFormat(const std::vector<AuditDiffLine>& lines);
 
+// 1.19: compare two realism scores for `--audit-compare A.json B.json`.
+// Returns "improved by N", "regressed by N" or "unchanged" plus the delta
+// (B.score - A.score).
+std::string auditCompareLine(const AuditScore& before, const AuditScore& after, int* delta = nullptr);
+
 // True when the value is a spoofable-id placeholder we never want to print
 // as if it were a real identifier (empty or the "(...)" markers).
 bool auditValueMissing(const std::string& value);

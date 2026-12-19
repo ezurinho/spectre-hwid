@@ -291,6 +291,18 @@ static void testAuditHelpers()
         CHECK(s.score == 0);
         CHECK(s.verdict == "factory");
         CHECK(auditScoreLine(s).find("realism 0/100") != std::string::npos);
+    {
+        AuditScore before; before.score = 40; before.verdict = "factory";
+        AuditScore after; after.score = 72; after.verdict = "mixed";
+        int delta = 0;
+        CHECK(auditCompareLine(before, after, &delta) == "improved by 32");
+        CHECK(delta == 32);
+        CHECK(auditCompareLine(after, before, &delta) == "regressed by 32");
+        CHECK(delta == -32);
+        CHECK(auditCompareLine(after, after, &delta) == "unchanged");
+        CHECK(delta == 0);
+        CHECK(auditCompareLine(before, after) == "improved by 32");
+    }
         std::vector<AuditEntry> clean;
         clean.push_back(AuditEntry{ "registry MachineGuid", "9e05ec15-5d3a-a91b-809b-c84c79c4c38c", true });
         CHECK(auditScore(clean).verdict == "clean");
@@ -475,7 +487,7 @@ int main()
         o.cleanCaches = false;
         o.efi = true;
         const std::string flags = encodeOptions(o);
-        CHECK(flags.size() == 9); // 1.16: 9th flag 'b' (tune bounds), defaults to '-' for old profiles
+        CHECK(flags.size() == 10); // 1.19: 10th flag 'g' (guard), 6/8/9-char old profiles still load
         bool ok = false;
         const SpoofOptions back = decodeOptions(flags, ok);
         CHECK(ok && back.cleanCaches == false && back.efi == true && back.registry && back.smbios);
@@ -521,12 +533,31 @@ int main()
         SpoofOptions tuned;
         tuned.tuneBounds = true;
         const std::string flags = encodeOptions(tuned);
-        CHECK(flags.size() == 9 && flags.back() == 'b');
+        CHECK(flags.size() == 10 && flags[8] == 'b' && flags[9] == '-');
         bool ok = false;
         const SpoofOptions back = decodeOptions(flags, ok);
-        CHECK(ok && back.tuneBounds);
+        CHECK(ok && back.tuneBounds && !back.guard);
         const SpoofOptions eight = decodeOptions("rsvmhtce", ok);
         CHECK(ok && !eight.tuneBounds);
+        SpoofOptions guarded;
+        guarded.guard = true;
+        guarded.tuneBounds = true;
+        const std::string gflags = encodeOptions(guarded);
+        CHECK(gflags.size() == 10 && gflags[8] == 'b' && gflags[9] == 'g');
+        const SpoofOptions gback = decodeOptions(gflags, ok);
+        CHECK(ok && gback.tuneBounds && gback.guard);
+        const SpoofOptions nine = decodeOptions("rsvmhtceb", ok);
+        CHECK(ok && nine.tuneBounds && !nine.guard);
+        // 1.19: guard built-in exists with tuneBounds + guard set
+        bool hasGuard = false;
+        for (const ProfileEntry& entry : builtinProfiles()) {
+            if (entry.name == "guard") {
+                hasGuard = true;
+                CHECK(entry.options.tuneBounds && entry.options.guard && entry.options.traces);
+                CHECK(!entry.options.hostname);
+            }
+        }
+        CHECK(hasGuard);
     }
     // ---- 1.16: profile line round trip + export/import validators -------------------
     {
@@ -791,7 +822,7 @@ int main()
         CHECK(o.registry && o.mac && !o.smbios && !o.volume && !o.hostname);
         CHECK(!applyOnlyList("registry,bogus", o));
         const std::vector<ProfileEntry> builtins = builtinProfiles();
-        CHECK(builtins.size() == 4);
+        CHECK(builtins.size() == 5);
         bool hasFull = false, hasQuick = false, hasStealth = false;
         for (const auto& entry : builtins) {
             if (entry.name == "full") hasFull = entry.options.hostname && entry.options.traces;
@@ -921,7 +952,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.18");
+    CHECK(std::string(versionString()) == "1.19");
         CHECK(normalizeVersion("v1.2") == "1.2");
         CHECK(normalizeVersion("V2.0.1") == "2.0.1");
         CHECK(normalizeVersion("1.3") == "1.3");

@@ -241,4 +241,13 @@ std::string auditDiffFormat(const std::vector<AuditDiffLine>& lines)
     return out;
 }
 
+std::string auditCompareLine(const AuditScore& before, const AuditScore& after, int* delta)
+{
+    const int d = after.score - before.score;
+    if (delta) *delta = d;
+    if (d > 0) return "improved by " + std::to_string(d);
+    if (d < 0) return "regressed by " + std::to_string(-d);
+    return "unchanged";
+}
+
 } // namespace spectre

@@ -31,6 +31,18 @@ spectre                        open the Windows GUI (default)
 `--profile` sets the option set; `--only` takes precedence when both are given. `--hostname`,
 `--traces`, `--dry-run` and `--new-identity` can still be added on top of a profile.
 
+## Guard profile + audit compare (1.19)
+
+- **`guard` profile** (built-in, CLI `--profile guard` and GUI picker) and `--guard` flag:
+  registry + SMBIOS + volume + MAC + traces, BIOS date tuned within +-3 years, keeps the
+  hostname, and **rotates the identity seed on every spoof** (same behavior as
+  `--new-identity` plus `--tune-bounds`), so repeated spoofs leave no stable anchor to
+  correlate. Profile flags now carry a 10th char `g`; 6/8/9-char saved profiles still decode.
+- **`--audit-compare A.json B.json`**: compares the realism score of two `--audit-json`
+  snapshots and prints both scores, verdicts and `improved by N` / `regressed by N` /
+  `unchanged` with the signed delta. Pure helper `auditCompareLine` covered by tests.
+- Tests: 1465 checks, 0 failures.
+
 ## RGB accent cycle in the GUI (1.18)
 
 - New **RGB: on/off** button next to the Simple/Advanced toggle (always visible,
@@ -42,7 +54,7 @@ spectre                        open the Windows GUI (default)
   owner-draw children repaint only when the computed color changed.
 - Pure helpers `guiHueToRgb`, `guiRgbLabel`, `guiParseRgb` covered by tests; palette
   verified in real GUI captures (Advanced + Simple) at two points of the cycle.
-- Tests: 1452 checks, 0 failures.
+- Tests: 1465 checks, 0 failures.
 
 ## Silent update check + update button only when available (1.17)
 

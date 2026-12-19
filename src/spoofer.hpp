@@ -21,6 +21,7 @@ struct SpoofOptions {
     bool cleanCaches = true;  // 1.9: launcher caches (Ubisoft / Riot / Epic / Discord / Xbox)
     bool newIdentity = false; // 1.11: rotate the stable identity seed instead of reusing it
     bool tuneBounds = false;  // 1.16: widen BIOS date/year bounds so the spoofed date looks native
+bool guard = false;       // 1.19: guard mode, rotates the identity seed on every spoof
 };
 
 struct SpoofReport {

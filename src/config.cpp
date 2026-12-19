@@ -62,16 +62,17 @@ std::string encodeOptions(const SpoofOptions& o)
     out += o.cleanCaches ? 'c' : '-';
     out += o.efi ? 'e' : '-';
     out += o.tuneBounds ? 'b' : '-';
+    out += o.guard ? 'g' : '-';
     return out;
 }
 
 SpoofOptions decodeOptions(const std::string& text, bool& ok)
 {
     // 1.9: 8-char form adds caches (c) and efi (e); 6-char old profiles still load.
-    ok = text.size() == 6 || text.size() == 8 || text.size() == 9;
+    ok = text.size() == 6 || text.size() == 8 || text.size() == 9 || text.size() == 10;
     if (!ok) return SpoofOptions{};
     const char* chars = text.c_str();
-    const char* pattern = "rsvmhtceb";
+    const char* pattern = "rsvmhtcebg";
     for (size_t i = 0; i < text.size(); ++i) {
         if (chars[i] != '-' && chars[i] != pattern[i]) { ok = false; return SpoofOptions{}; }
     }
@@ -80,7 +81,8 @@ SpoofOptions decodeOptions(const std::string& text, bool& ok)
         on(4, 'h'), on(5, 't'), false);
     out.cleanCaches = text.size() >= 8 ? on(6, 'c') : true;
     out.efi = text.size() >= 8 ? on(7, 'e') : true;
-    out.tuneBounds = text.size() == 9 ? on(8, 'b') : false;
+    out.tuneBounds = text.size() >= 9 ? on(8, 'b') : false;
+    out.guard = text.size() == 10 ? on(9, 'g') : false;
     return out;
 }
 
@@ -95,8 +97,12 @@ std::vector<ProfileEntry> builtinProfiles()
             makeOptions(true, true, true, true, false, true, false), false},
         {"security", "registry + SMBIOS + volume + MAC + caches + EFI tweak, no traces, keeps hostname, bios date tuned",
             makeOptions(true, true, true, true, false, false, false), false},
+        {"guard", "registry + SMBIOS + volume + MAC + traces, BIOS date tuned, rotates the identity every run (lowest correlation)",
+            makeOptions(true, true, true, true, false, true, false), false},
     };
     profiles[3].options.tuneBounds = true;
+    profiles[4].options.tuneBounds = true;
+    profiles[4].options.guard = true;
     return profiles;
 }
 
