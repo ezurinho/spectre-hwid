@@ -31,11 +31,29 @@ bool Backup::loadOrCreate()
 
 bool Backup::save() const
 {
+    // 1.4: crash-safe write. The JSON goes to backup.json.tmp first and is then
+    // moved over backup.json with MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+    // so a crash or a full disk never leaves a half-written backup.
     if (!ensureDir(dataDir())) return false;
-    std::ofstream out(backupPath());
-    if (!out) return false;
-    out << data.dump(2);
-    return out.good();
+    const std::string target = backupPath();
+    const std::wstring tmpPath = widen(target + ".tmp");
+    {
+        std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
+        if (!out) return false;
+        out << data.dump(2);
+        out.flush();
+        if (!out.good()) {
+            out.close();
+            DeleteFileW(tmpPath.c_str());
+            return false;
+        }
+    }
+    if (!MoveFileExW(tmpPath.c_str(), widen(target).c_str(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmpPath.c_str());
+        return false;
+    }
+    return true;
 }
 
 bool Backup::exists() const

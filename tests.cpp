@@ -354,7 +354,7 @@ int main()
 
     // 1.3: auto update helpers (release JSON, version compare, checksum line).
     {
-        CHECK(std::string(versionString()) == "1.3");
+        CHECK(std::string(versionString()) == "1.4");
         CHECK(normalizeVersion("v1.2") == "1.2");
         CHECK(normalizeVersion("V2.0.1") == "2.0.1");
         CHECK(normalizeVersion("1.3") == "1.3");
@@ -373,12 +373,12 @@ int main()
         UpdateInfo info;
         info.current = versionString();
         const std::string feed =
-            "{\"tag_name\":\"v1.4\",\"name\":\"spectre 1.4\",\"body\":\"Auto update fixed.\\nSmaller table.\","
+            "{\"tag_name\":\"v9.9\",\"name\":\"spectre 9.9\",\"body\":\"Auto update fixed.\\nSmaller table.\","
             "\"assets\":[{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://example.test/SHA256SUMS.txt\"},"
             "{\"name\":\"README.md\",\"browser_download_url\":\"https://example.test/README.md\"},"
             "{\"name\":\"spectre.exe\",\"browser_download_url\":\"https://example.test/spectre.exe\"}]}";
         CHECK(parseLatestRelease(feed, info));
-        CHECK(info.tag == "v1.4" && info.latest == "1.4" && !info.exeUrl.empty());
+        CHECK(info.tag == "v9.9" && info.latest == "9.9" && !info.exeUrl.empty());
         CHECK(isNewerVersion(info.latest, info.current));
         CHECK(info.exeUrl == "https://example.test/spectre.exe");
         CHECK(info.sumsUrl == "https://example.test/SHA256SUMS.txt");

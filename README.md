@@ -24,6 +24,12 @@ spectre                        interactive menu
 `--profile` sets the option set; `--only` takes precedence when both are given. `--hostname`,
 `--traces` and `--dry-run` can still be added on top of a profile.
 
+## Atomic backup (1.4)
+
+`Backup::save()` now writes `%ProgramData%\Spectre\backup.json.tmp` and then moves it over
+`backup.json` with `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`, so a crash or a full disk
+never leaves a half-written backup behind (the old file stays valid until the new one is complete).
+
 ## Safer defaults (1.3)
 
 Following the reference research in `docs/RESEARCH-NOTES.md`:
@@ -135,7 +141,7 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.3** (auto update + SMBIOS header hygiene + Windows dialog + custom profiles). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.4** (auto update + SMBIOS header hygiene + atomic backup + Windows dialog + custom profiles). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 1/2/3 and the type 4 processor
   ID), UUID shape, serial/MAC/product-id generators and hex encoding. They do not touch the
   registry or disk.
