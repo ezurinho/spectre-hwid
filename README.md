@@ -20,11 +20,28 @@ spectre --spoof --profile quick    registry + MAC + volume (no SMBIOS, no traces
 spectre --spoof --profile stealth  registry + SMBIOS + volume + MAC + traces, keeps hostname
 spectre --restore              revert everything from the backup
 spectre --clean                clear local traces
-spectre                        interactive menu
+spectre                        open the Windows GUI (default)
 ```
 
 `--profile` sets the option set; `--only` takes precedence when both are given. `--hostname`,
 `--traces`, `--dry-run` and `--new-identity` can still be added on top of a profile.
+
+## GUI-first release exe (1.12)
+
+- **Double-click `spectre.exe` -> the Windows GUI opens directly, no terminal window.**
+  The exe is now built as a GUI-subsystem binary (`/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup`).
+  CLI flags still work from cmd / PowerShell: redirected stdout is inherited, a terminal
+  run attaches to the calling console, and an elevated CLI relaunch allocates its own
+  console when needed.
+- **Simple / Advanced view toggle** next to the profile picker (Simple by default,
+  remembered in `%ProgramData%\Spectre\ui.txt`):
+  - Simple: profile, summary, four big actions (Spoof now, Preview, Clean traces,
+    Restore backup), Close, and the full colour-coded log.
+  - Advanced: adds the Dry run checkbox, Refresh profiles / Check for updates /
+    Download and update row, and Copy log / Save log / Run elevated row.
+- `spectre --cli` keeps the classic interactive terminal menu; `spectre --gui` is an
+  explicit alias for the window. `spectre --help` lists both.
+- Tests: 1375 checks, 0 failures.
 
 ## Stable identity (1.11)
 
@@ -276,9 +293,9 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.11** (stable identity seed: repeated spoofs reuse one consistent identity, `--new-identity` rotates, `--restore` clears + all 1.10 work). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.12** (GUI-first exe: no terminal on double-click, Simple/Advanced view toggle remembered, `--cli` keeps the console menu + all 1.11 work). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 1/2/3/4/11/17), the validator,
   audit helpers, UUID v4/v5 shape and vectors, MAC OUI helpers, CHID derivation, serial/product-id
   generators and hex encoding. They do not touch the registry or disk.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
-- Test count: `build\spectre-tests.exe` prints `1368 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `1375 checks, 0 failures`.

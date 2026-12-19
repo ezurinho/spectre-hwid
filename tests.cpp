@@ -697,6 +697,19 @@ int main()
         CHECK(summary.find("caches=on") != std::string::npos);
         opt.cleanCaches = false;
         CHECK(guiSummaryText(opt).find("caches=off") != std::string::npos);
+    // 1.12: Simple / Advanced view toggle helpers (Simple default, persisted).
+    CHECK(guiParseMode("simple") == false);
+    CHECK(guiParseMode("advanced") == true);
+    CHECK(guiParseMode("Advanced") == true);
+    CHECK(guiParseMode("") == false);
+    CHECK(guiModeLabel(false) == "Mode: Simple");
+    CHECK(guiModeLabel(true) == "Mode: Advanced");
+    {
+        const std::vector<int> ids = guiControlIds();
+        bool hasMode = false;
+        for (int id : ids) if (id == 119) hasMode = true;
+        CHECK(hasMode);
+    }
         opt.dryRun = true;
         CHECK(guiSummaryText(opt).find("action: dry run") != std::string::npos);
         const std::vector<ProfileEntry> all = loadProfiles();
@@ -715,7 +728,7 @@ int main()
 
     // 1.3: auto update helpers (release JSON, version compare, checksum line).
     {
-        CHECK(std::string(versionString()) == "1.11");
+        CHECK(std::string(versionString()) == "1.12");
         CHECK(normalizeVersion("v1.2") == "1.2");
         CHECK(normalizeVersion("V2.0.1") == "2.0.1");
         CHECK(normalizeVersion("1.3") == "1.3");

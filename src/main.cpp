@@ -12,6 +12,38 @@ using namespace spectre;
 
 namespace {
 
+// 1.12: GUI-subsystem exe. Double-click (no args) opens the window with no
+// terminal; CLI invocations attach to the calling terminal so --help, --audit,
+// --version and friends still print. An elevated CLI relaunch allocates its own
+// console when the parent console cannot be attached.
+void attachConsole(bool allowAllocate)
+{
+    // A redirected stdout/stderr (pipe or file, e.g. script/CI capture) is
+    // inherited even by a GUI-subsystem exe: keep it and print straight to it.
+    const HANDLE outHandle = GetStdHandle(STD_OUTPUT_HANDLE);
+    const DWORD outType = (outHandle && outHandle != INVALID_HANDLE_VALUE)
+        ? GetFileType(outHandle) : FILE_TYPE_UNKNOWN;
+    if (outType == FILE_TYPE_PIPE || outType == FILE_TYPE_DISK) {
+        std::setvbuf(stdout, nullptr, _IONBF, 0);
+        return;
+    }
+    if (GetConsoleWindow() != nullptr) {
+        std::setvbuf(stdout, nullptr, _IONBF, 0);
+        return;
+    }
+    if (!AttachConsole(ATTACH_PARENT_PROCESS)) {
+        if (outType == FILE_TYPE_CHAR) return; // inherited console handle: write as-is
+        if (!allowAllocate || !AllocConsole()) return;
+    }
+    FILE* out = nullptr;
+    FILE* err = nullptr;
+    FILE* in = nullptr;
+    freopen_s(&out, "CONOUT$", "w", stdout);
+    freopen_s(&err, "CONOUT$", "w", stderr);
+    freopen_s(&in, "CONIN$", "r", stdin);
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+}
+
 void usage()
 {
     std::printf(
@@ -32,7 +64,9 @@ void usage()
         "                                   a random CPUID disagrees with the live CPU)\n"
         "      --no-caches                skip the launcher cache clean (Ubisoft, Riot, Epic, Discord, Xbox)\n"
         "      --new-identity             rotate the stable identity seed (default: reuse it for consistency)\n"
-        "  spectre --gui                  open the Windows dialog (profiles, preview, spoof, clean, restore)\n"
+        "  spectre                        open the Windows GUI (default - no terminal)\n"
+        "  spectre --gui                  open the Windows GUI\n"
+        "  spectre --cli                  classic interactive terminal menu\n"
         "  spectre --version              print the version and exit\n"
         "  spectre --check-update         ask GitHub for the latest release and compare versions (read-only)\n"
         "  spectre --update               download the latest spectre.exe, verify SHA256 and replace this exe\n"
@@ -48,7 +82,6 @@ void usage()
         "Registry IDs: MachineGuid, HwProfileGuid, ProductId, Setup\\Pid, SQM MachineId,\n"
         "SusClientId(+Validation), DigitalProductId (only when present).\n"
         "SMBIOS: type 1 UUID, type 1/2/3 serials, type 4 processor ID.\n"
-        "  spectre                        interactive menu\n"
         "\n"
         "Needs an elevated prompt. Backup file: %%ProgramData%%\\Spectre\\backup.json\n");
 }
@@ -309,6 +342,10 @@ int interactive()
 
 int main(int argc, char** argv)
 {
+    // 1.12: double-clicking the exe (no arguments) opens the GUI directly.
+    if (argc <= 1) return runGui();
+    const bool guiOnly = argc == 2 && (std::strcmp(argv[1], "--gui") == 0 || std::strcmp(argv[1], "--cli") == 0);
+    attachConsole(!guiOnly);
     SetConsoleOutputCP(CP_UTF8);
     std::setvbuf(stdout, nullptr, _IONBF, 0);
 
@@ -335,6 +372,7 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--clean") == 0) mode = "clean";
         else if (std::strcmp(arg, "--profiles") == 0) mode = "profiles";
         else if (std::strcmp(arg, "--gui") == 0) mode = "gui";
+        else if (std::strcmp(arg, "--cli") == 0) mode = "cli";
         else if (std::strcmp(arg, "--version") == 0) mode = "version";
         else if (std::strcmp(arg, "--check-update") == 0) mode = "check-update";
         else if (std::strcmp(arg, "--update") == 0) mode = "update";
@@ -424,8 +462,6 @@ int main(int argc, char** argv)
     if (!profileSave.empty()) return doProfileSave(profileSave, opt);
     if (!profileDelete.empty()) return doProfileDelete(profileDelete);
 
-    if (mode == "gui") return runGui();
-
     if (mode == "check-update" || mode == "update") {
         const UpdateInfo info = checkForUpdate();
         if (!info.checked) {
@@ -451,7 +487,8 @@ int main(int argc, char** argv)
         return 0;
     }
 
-    if (mode.empty()) {
+    if (mode.empty() || mode == "gui") return runGui();
+    if (mode == "cli") {
         if (!requireAdmin(argc, argv)) return isAdmin() ? 1 : 0;
         return interactive();
     }

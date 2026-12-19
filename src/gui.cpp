@@ -40,6 +40,7 @@ constexpr int kIdPreview = 115;
 constexpr int kIdUpdateApply = 116;
 constexpr int kIdTitle = 117;
 constexpr int kIdProfileLabel = 118;
+constexpr int kIdMode = 119;
 
 constexpr UINT_PTR kHoverTimer = 1;
 constexpr DWORD kWindowStyle = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME | WS_CLIPCHILDREN;
@@ -94,6 +95,7 @@ HBRUSH gBrush[BrCount]{};
 
 struct GuiState {
     HWND title = nullptr;
+    HWND btnMode = nullptr;
     HWND profileLabel = nullptr;
     HWND profile = nullptr;
     HWND dryRun = nullptr;
@@ -116,6 +118,7 @@ struct GuiState {
     int dpi = 96;
     bool adminFlag = false;
     bool backupExists = false;
+    bool advanced = false;
     HWND hover = nullptr;
     RECT logRect{};
     int logLineHeight = 0;
@@ -784,6 +787,27 @@ void allowDarkWindow(HWND hwnd)
     }
 }
 
+std::string uiModePath()
+{
+    return dataDir() + "\\ui.txt";
+}
+
+bool loadUiMode()
+{
+    std::ifstream in(widen(uiModePath()));
+    if (!in) return false;
+    std::string text;
+    in >> text;
+    return guiParseMode(text);
+}
+
+void saveUiMode(bool advanced)
+{
+    ensureDir(dataDir());
+    std::ofstream out(widen(uiModePath()), std::ios::binary | std::ios::trunc);
+    if (out) out << (advanced ? "advanced" : "simple");
+}
+
 void updateSummaryAndControls(HWND hwnd, GuiState& state)
 {
     const ProfileEntry* entry = selectedProfile(state.profile);
@@ -815,6 +839,17 @@ void updateSummaryAndControls(HWND hwnd, GuiState& state)
     enable(kIdPreview, entry != nullptr);
     enable(kIdElevate, !state.adminFlag);
     enable(kIdRestore, backupExists);
+    auto show = [&](HWND control, bool visible) {
+        if (control) ShowWindow(control, visible ? SW_SHOW : SW_HIDE);
+    };
+    const bool adv = state.advanced;
+    show(state.dryRun, adv);
+    show(state.btnRefresh, adv);
+    show(state.btnUpdate, adv);
+    show(state.btnUpdateApply, adv);
+    show(state.btnCopyLog, adv);
+    show(state.btnSaveLog, adv);
+    show(state.btnElevate, adv);
     RECT client{};
     GetClientRect(hwnd, &client);
     layout(hwnd, state, client.right - client.left, client.bottom - client.top, state.dpi);
@@ -887,6 +922,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(state));
         const UINT windowDpi = GetDpiForWindow(hwnd);
         state->dpi = windowDpi > 0 ? static_cast<int>(windowDpi) : systemDpi();
+        state->advanced = loadUiMode();
         createFonts(*state);
 
         // Dark title bar: attribute 20 on Windows 10 2004+, 19 on older builds.
@@ -931,6 +967,8 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         state->btnSaveLog = make(L"BUTTON", L"Save log", BS_OWNERDRAW | WS_TABSTOP, kIdSaveLog);
         state->btnElevate = make(L"BUTTON", L"Run elevated", BS_OWNERDRAW | WS_TABSTOP, kIdElevate);
         state->btnExit = make(L"BUTTON", L"Close", BS_OWNERDRAW | WS_TABSTOP, kIdExit);
+        state->btnMode = make(L"BUTTON", toWide(guiModeLabel(state->advanced)).c_str(),
+            BS_OWNERDRAW | WS_TABSTOP, kIdMode);
         const bool richLog = std::wcscmp(logClass(), MSFTEDIT_CLASS) == 0;
         if (richLog) {
             // RichEdit without ES_AUTOVSCROLL: EM_SETRECT plus a normal scrollbar
@@ -1153,6 +1191,14 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         if (code != BN_CLICKED) break;
+        if (id == kIdMode) {
+            state->advanced = !state->advanced;
+            if (state->btnMode)
+                SetWindowTextW(state->btnMode, toWide(guiModeLabel(state->advanced)).c_str());
+            saveUiMode(state->advanced);
+            updateSummaryAndControls(hwnd, *state);
+            return 0;
+        }
         if (id == kIdDryRun) {
             // 1.7: the checkbox is owner drawn (BS_OWNERDRAW): no auto check state, so
             // carry its on/off in the window property instead of BM_GETCHECK.
@@ -1255,35 +1301,65 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         MoveWindow(child, x, y, w, h, TRUE);
     };
 
+    const bool adv = state.advanced;
+    const int modeW = S(scale, 158);
     place(state.title, left, S(scale, 10), titleWidth, S(scale, 32));
     place(state.profileLabel, left, S(scale, 48), S(scale, 64), S(scale, 32));
-    place(state.profile, left + S(scale, 72), S(scale, 48), contentWidth - S(scale, 72), S(scale, 220));
-    place(state.dryRun, left, S(scale, 88), contentWidth, S(scale, 28));
-    place(state.summary, left, S(scale, 128), contentWidth, S(scale, 72));
+    place(state.profile, left + S(scale, 72), S(scale, 48),
+        contentWidth - S(scale, 72) - modeW - gap, S(scale, 220));
+    place(state.btnMode, left + contentWidth - modeW, S(scale, 50), modeW, S(scale, 28));
 
-    const int row1Y = S(scale, 208);
-    const int rowH = S(scale, 32);
-    const int w4 = (contentWidth - gap * 3) / 4;
-    place(state.btnSpoof, left, row1Y, w4, rowH);
-    place(state.btnPreview, left + (w4 + gap), row1Y, w4, rowH);
-    place(state.btnClean, left + (w4 + gap) * 2, row1Y, w4, rowH);
-    place(state.btnRestore, left + (w4 + gap) * 3, row1Y, contentWidth - (w4 + gap) * 3, rowH);
+    int logY = S(scale, 328);
+    if (adv) {
+        place(state.dryRun, left, S(scale, 88), contentWidth, S(scale, 28));
+        place(state.summary, left, S(scale, 128), contentWidth, S(scale, 72));
 
-    const int row2Y = S(scale, 248);
-    const int w3 = (contentWidth - gap * 2) / 3;
-    place(state.btnRefresh, left, row2Y, w3, rowH);
-    place(state.btnUpdate, left + (w3 + gap), row2Y, w3, rowH);
-    place(state.btnUpdateApply, left + (w3 + gap) * 2, row2Y, contentWidth - (w3 + gap) * 2, rowH);
+        const int row1Y = S(scale, 208);
+        const int rowH = S(scale, 32);
+        const int w4 = (contentWidth - gap * 3) / 4;
+        place(state.btnSpoof, left, row1Y, w4, rowH);
+        place(state.btnPreview, left + (w4 + gap), row1Y, w4, rowH);
+        place(state.btnClean, left + (w4 + gap) * 2, row1Y, w4, rowH);
+        place(state.btnRestore, left + (w4 + gap) * 3, row1Y, contentWidth - (w4 + gap) * 3, rowH);
 
-    const int row3Y = S(scale, 288);
-    const int row3H = S(scale, 28);
-    const int w4s = (contentWidth - gap * 3) / 4;
-    place(state.btnCopyLog, left, row3Y, w4s, row3H);
-    place(state.btnSaveLog, left + (w4s + gap), row3Y, w4s, row3H);
-    place(state.btnElevate, left + (w4s + gap) * 2, row3Y, w4s, row3H);
-    place(state.btnExit, left + (w4s + gap) * 3, row3Y, contentWidth - (w4s + gap) * 3, row3H);
+        const int row2Y = S(scale, 248);
+        const int w3 = (contentWidth - gap * 2) / 3;
+        place(state.btnRefresh, left, row2Y, w3, rowH);
+        place(state.btnUpdate, left + (w3 + gap), row2Y, w3, rowH);
+        place(state.btnUpdateApply, left + (w3 + gap) * 2, row2Y, contentWidth - (w3 + gap) * 2, rowH);
 
-    const int logY = S(scale, 328);
+        const int row3Y = S(scale, 288);
+        const int row3H = S(scale, 28);
+        const int w4s = (contentWidth - gap * 3) / 4;
+        place(state.btnCopyLog, left, row3Y, w4s, row3H);
+        place(state.btnSaveLog, left + (w4s + gap), row3Y, w4s, row3H);
+        place(state.btnElevate, left + (w4s + gap) * 2, row3Y, w4s, row3H);
+        place(state.btnExit, left + (w4s + gap) * 3, row3Y, contentWidth - (w4s + gap) * 3, row3H);
+    } else {
+        // Simple view (default): profile + summary + the four actions + close.
+        place(state.dryRun, 0, 0, 0, 0);
+        place(state.btnRefresh, 0, 0, 0, 0);
+        place(state.btnUpdate, 0, 0, 0, 0);
+        place(state.btnUpdateApply, 0, 0, 0, 0);
+        place(state.btnCopyLog, 0, 0, 0, 0);
+        place(state.btnSaveLog, 0, 0, 0, 0);
+        place(state.btnElevate, 0, 0, 0, 0);
+        place(state.summary, left, S(scale, 92), contentWidth, S(scale, 72));
+
+        const int row1Y = S(scale, 174);
+        const int rowH = S(scale, 36);
+        const int w4 = (contentWidth - gap * 3) / 4;
+        place(state.btnSpoof, left, row1Y, w4, rowH);
+        place(state.btnPreview, left + (w4 + gap), row1Y, w4, rowH);
+        place(state.btnClean, left + (w4 + gap) * 2, row1Y, w4, rowH);
+        place(state.btnRestore, left + (w4 + gap) * 3, row1Y, contentWidth - (w4 + gap) * 3, rowH);
+
+        const int closeW = S(scale, 120);
+        const int closeH = S(scale, 28);
+        const int closeY = row1Y + rowH + S(scale, 10);
+        place(state.btnExit, left + contentWidth - closeW, closeY, closeW, closeH);
+        logY = closeY + closeH + S(scale, 12);
+    }
     int logH = height - logY - S(scale, 16);
     if (logH < S(scale, 80)) logH = S(scale, 80);
     // RichEdit has no top padding (it would show a clipped sliver of the line
@@ -1380,7 +1456,7 @@ std::vector<int> guiControlIds()
     return {
         kIdProfile, kIdDryRun, kIdSpoof, kIdClean, kIdRestore, kIdRefresh, kIdExit,
         kIdLog, kIdSummary, kIdAdmin, kIdUpdate, kIdElevate, kIdCopyLog, kIdSaveLog,
-        kIdPreview, kIdUpdateApply, kIdTitle, kIdProfileLabel
+        kIdPreview, kIdUpdateApply, kIdTitle, kIdProfileLabel, kIdMode
     };
 }
 
@@ -1390,6 +1466,16 @@ std::vector<GuiChip> guiStatusChips(bool admin, bool backupExists)
         GuiChip{ admin ? "elevated: yes" : "elevated: no", admin ? GuiToneSuccess : GuiToneDanger },
         GuiChip{ backupExists ? "backup: present" : "backup: none", backupExists ? GuiToneSuccess : GuiToneMuted }
     };
+}
+
+std::string guiModeLabel(bool advanced)
+{
+    return advanced ? "Mode: Advanced" : "Mode: Simple";
+}
+
+bool guiParseMode(const std::string& text)
+{
+    return text == "advanced" || text == "Advanced";
 }
 
 int runGui()

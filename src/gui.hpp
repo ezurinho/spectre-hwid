@@ -47,4 +47,9 @@ int guiLogTone(const std::string& line);
 std::vector<int> guiControlIds();
 std::vector<GuiChip> guiStatusChips(bool admin, bool backupExists);
 
+// 1.12: Simple / Advanced view toggle (Simple is the default and the choice is
+// remembered in %ProgramData%\Spectre\ui.txt).
+std::string guiModeLabel(bool advanced);
+bool guiParseMode(const std::string& text);
+
 } // namespace spectre
