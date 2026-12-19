@@ -1,6 +1,7 @@
 // Pure-helper tests: no registry, no disk, no elevation needed.
 #include "smbios.hpp"
 #include "config.hpp"
+#include "gui.hpp"
 #include "util.hpp"
 
 #include <cstdio>
@@ -313,6 +314,32 @@ int main()
         }
         CHECK(hasFull && hasQuick && hasStealth);
         CHECK(profilesPath().find("Spectre") != std::string::npos);
+    }
+
+
+    // GUI formatting helpers (spectre --gui): summary line, profile list, backup state.
+    {
+        SpoofOptions opt;
+        opt.traces = true;
+        opt.hostname = false;
+        const std::string summary = guiSummaryText(opt);
+        CHECK(summary.find("action: spoof") != std::string::npos);
+        CHECK(summary.find("registry=on") != std::string::npos && summary.find("hostname=off") != std::string::npos);
+        CHECK(summary.find("traces=on") != std::string::npos);
+        opt.dryRun = true;
+        CHECK(guiSummaryText(opt).find("action: dry run") != std::string::npos);
+        const std::vector<ProfileEntry> all = loadProfiles();
+        const std::vector<std::string> lines = guiProfileLines(all);
+        CHECK(lines.size() == all.size() && !lines.empty());
+        bool namedFull = false;
+        for (const std::string& line : lines) {
+            if (line.find("full (builtin)") == 0) namedFull = true;
+        }
+        CHECK(namedFull);
+        CHECK(guiTitle().find("spectre") != std::string::npos);
+        const std::string present = guiBackupState(true, "C:\\x\\backup.json");
+        const std::string missing = guiBackupState(false, "C:\\x\\backup.json");
+        CHECK(present.find("backup present") == 0 && missing.find("no backup yet") == 0);
     }
 
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);

@@ -1,5 +1,6 @@
 #include "spoofer.hpp"
 #include "config.hpp"
+#include "gui.hpp"
 #include "util.hpp"
 
 #include <cstdio>
@@ -25,6 +26,7 @@ void usage()
         "      --hostname                 also rename the computer\n"
         "      --traces                   also clean local traces after spoofing\n"
         "      --dry-run                  report what would change, write nothing\n"
+        "  spectre --gui                  open the Windows dialog (profiles, preview, spoof, clean, restore)\n"
         "  spectre --profiles             list built-in and saved custom profiles\n"
         "  spectre --profile-save NAME [--profile full|quick|stealth] [--only <list>] [--traces] [--hostname]\n"
         "                                 save the switches as a custom profile\n"
@@ -317,6 +319,7 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--restore") == 0) mode = "restore";
         else if (std::strcmp(arg, "--clean") == 0) mode = "clean";
         else if (std::strcmp(arg, "--profiles") == 0) mode = "profiles";
+        else if (std::strcmp(arg, "--gui") == 0) mode = "gui";
         else if (std::strcmp(arg, "--profile-save") == 0) {
             if (i + 1 >= argc) { std::printf("[!] --profile-save needs a name\n"); return 1; }
             profileSave = argv[++i];
@@ -380,6 +383,8 @@ int main(int argc, char** argv)
     if (mode == "profiles") return doProfiles();
     if (!profileSave.empty()) return doProfileSave(profileSave, opt);
     if (!profileDelete.empty()) return doProfileDelete(profileDelete);
+
+    if (mode == "gui") return runGui();
 
     if (mode.empty()) {
         if (!requireAdmin(argc, argv)) return isAdmin() ? 1 : 0;

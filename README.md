@@ -4,6 +4,7 @@ User-mode HWID spoofer for Windows 10/11 (x64). One console exe, no driver, no s
 Every value it changes is backed up first, and `--restore` puts the machine back exactly as it was.
 
 ```
+spectre --gui                  open the Windows dialog (profile picker, dry run, clean, restore)
 spectre --list                 show the identifiers a fingerprinter reads
 spectre --profiles             list built-in profiles and saved custom profiles
 spectre --profile-save mine --only registry,mac --traces   save a custom profile
@@ -20,6 +21,10 @@ spectre                        interactive menu
 
 `--profile` sets the option set; `--only` takes precedence when both are given. `--hostname`,
 `--traces` and `--dry-run` can still be added on top of a profile.
+
+## Windows dialog (1.2)
+
+`spectre --gui` opens a native Windows dialog (no terminal) with the same actions as the console menu: pick a built-in or saved profile from the dropdown, tick **Dry run** to preview, then **Spoof now**, **Preview (dry run)**, **Clean traces** or **Restore backup** (enabled only when a backup exists). The header line shows the current profile switches and the backup path (`%ProgramData%\Spectre\backup.json`), and the log box lists every applied, skipped or failed value from the run. **Refresh profiles** reloads the saved custom profiles without closing the window; **Close** exits. Build: `src\gui.cpp` with plain Win32 controls (`comctl32`, `user32`, `gdi32`), no extra runtime dependencies; start it from a shortcut or `spectre.exe --gui`.
 
 ## Custom profiles (1.1)
 
@@ -94,9 +99,9 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.1** (custom profiles). The build reports it through `--profiles` and saved profile files under `%ProgramData%\Spectre\profiles.txt`.
+- Version: **1.2** (native Windows dialog + custom profiles). The build reports it through `--profiles` and saved profile files under `%ProgramData%\Spectre\profiles.txt`.
 - Tests: `tests.bat` covers SMBIOS table patching (types 1/2/3 and the type 4 processor
   ID), UUID shape, serial/MAC/product-id generators and hex encoding. They do not touch the
   registry or disk.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
-- Test count: `build\spectre-tests.exe` prints `326 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `334 checks, 0 failures`.
