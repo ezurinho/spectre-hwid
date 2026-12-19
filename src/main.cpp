@@ -28,6 +28,7 @@ void usage()
         "      --traces                   also clean local traces after spoofing\n"
         "      --dry-run                  report what would change, write nothing\n"
         "  spectre --gui                  open the Windows dialog (profiles, preview, spoof, clean, restore)\n"
+        "  spectre --version              print the version and exit\n"
         "  spectre --check-update         ask GitHub for the latest release and compare versions (read-only)\n"
         "  spectre --update               download the latest spectre.exe, verify SHA256 and replace this exe\n"
         "  spectre --profiles             list built-in and saved custom profiles\n"
@@ -323,6 +324,7 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--clean") == 0) mode = "clean";
         else if (std::strcmp(arg, "--profiles") == 0) mode = "profiles";
         else if (std::strcmp(arg, "--gui") == 0) mode = "gui";
+        else if (std::strcmp(arg, "--version") == 0) mode = "version";
         else if (std::strcmp(arg, "--check-update") == 0) mode = "check-update";
         else if (std::strcmp(arg, "--update") == 0) mode = "update";
         else if (std::strcmp(arg, "--profile-save") == 0) {
@@ -380,6 +382,10 @@ int main(int argc, char** argv)
         opt.dryRun = flagDryRun;
     }
 
+    if (mode == "version") {
+        std::printf("spectre %s\n", versionString());
+        return 0;
+    }
     if (mode == "list") {
         std::printf("%s", banner().c_str());
         printIdentifiers();

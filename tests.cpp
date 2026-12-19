@@ -354,7 +354,7 @@ int main()
 
     // 1.3: auto update helpers (release JSON, version compare, checksum line).
     {
-        CHECK(std::string(versionString()) == "1.4");
+        CHECK(std::string(versionString()) == "1.5");
         CHECK(normalizeVersion("v1.2") == "1.2");
         CHECK(normalizeVersion("V2.0.1") == "2.0.1");
         CHECK(normalizeVersion("1.3") == "1.3");

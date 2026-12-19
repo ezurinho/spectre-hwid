@@ -7,7 +7,9 @@
 #include <windowsx.h>
 
 #include <cstdio>
+#include <cstring>
 #include <cwchar>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -26,6 +28,9 @@ constexpr int kIdLog = 108;
 constexpr int kIdSummary = 109;
 constexpr int kIdAdmin = 110;
 constexpr int kIdUpdate = 111;
+constexpr int kIdElevate = 112;
+constexpr int kIdCopyLog = 113;
+constexpr int kIdSaveLog = 114;
 
 struct GuiState {
     HWND profile = nullptr;
@@ -113,6 +118,7 @@ void updateSummaryAndControls(HWND hwnd, GuiState& state)
     const bool admin = isAdmin();
     if (state.admin) SetWindowTextW(state.admin, admin ? L"elevated: yes" : L"elevated: no (actions run with the current token)");
     EnableWindow(GetDlgItem(hwnd, kIdSpoof), entry != nullptr ? TRUE : FALSE);
+    EnableWindow(GetDlgItem(hwnd, kIdElevate), admin ? FALSE : TRUE);
     EnableWindow(GetDlgItem(hwnd, kIdRestore), backupExists ? TRUE : FALSE);
 }
 
@@ -188,7 +194,8 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (child) SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
             return child;
         };
-        make(L"STATIC", L"spectre - HWID spoofer", SS_LEFT, 16, 12, 420, 24, 0);
+        const std::wstring title = toWide(std::string("spectre ") + versionString() + " - HWID spoofer");
+        make(L"STATIC", title.c_str(), SS_LEFT, 16, 12, 420, 24, 0);
         make(L"STATIC", L"Profile", SS_LEFT, 16, 48, 80, 20, 0);
         state->profile = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 100, 44, 320, 200, kIdProfile);
         state->dryRun = make(L"BUTTON", L"Dry run (preview only, write nothing)", BS_AUTOCHECKBOX, 16, 78, 300, 22, kIdDryRun);
@@ -202,7 +209,10 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         make(L"BUTTON", L"Check for updates", BS_PUSHBUTTON, 160, 198, 150, 28, kIdUpdate);
         make(L"BUTTON", L"Download and update", BS_PUSHBUTTON, 318, 198, 142, 28, kIdUpdate + 1);
         make(L"BUTTON", L"Close", BS_PUSHBUTTON, 468, 198, 60, 28, kIdExit);
-        state->log = make(L"EDIT", L"", ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL, 16, 236, 512, 268, kIdLog);
+        make(L"BUTTON", L"Copy log", BS_PUSHBUTTON, 16, 232, 100, 26, kIdCopyLog);
+        make(L"BUTTON", L"Save log", BS_PUSHBUTTON, 122, 232, 100, 26, kIdSaveLog);
+        make(L"BUTTON", L"Run elevated", BS_PUSHBUTTON, 228, 232, 120, 26, kIdElevate);
+        state->log = make(L"EDIT", L"", ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL, 16, 266, 512, 238, kIdLog);
         fillProfiles(*state);
         updateSummaryAndControls(hwnd, *state);
         return 0;
@@ -226,6 +236,57 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (id == kIdRefresh) { fillProfiles(*state); updateSummaryAndControls(hwnd, *state); return 0; }
         if (id == kIdUpdate) { runAction(hwnd, *state, "update-check"); return 0; }
         if (id == kIdUpdate + 1) { runAction(hwnd, *state, "update-apply"); return 0; }
+        if (id == kIdCopyLog) {
+            const int length = GetWindowTextLengthW(state->log);
+            std::wstring text(static_cast<size_t>(length) + 1, L'\0');
+            GetWindowTextW(state->log, text.data(), length + 1);
+            text.resize(static_cast<size_t>(length));
+            if (OpenClipboard(hwnd)) {
+                EmptyClipboard();
+                const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+                HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+                if (mem) {
+                    void* target = GlobalLock(mem);
+                    if (target) {
+                        std::memcpy(target, text.c_str(), bytes);
+                        GlobalUnlock(mem);
+                        SetClipboardData(CF_UNICODETEXT, mem);
+                    } else {
+                        GlobalFree(mem);
+                    }
+                }
+                CloseClipboard();
+                appendLog(state->log, "[i] log copied to the clipboard");
+            }
+            return 0;
+        }
+        if (id == kIdSaveLog) {
+            const int length = GetWindowTextLengthW(state->log);
+            std::wstring text(static_cast<size_t>(length) + 1, L'\0');
+            GetWindowTextW(state->log, text.data(), length + 1);
+            text.resize(static_cast<size_t>(length));
+            const std::string path = dataDir() + "\\spectre-log-" + timestamp() + ".txt";
+            std::ofstream out(widen(path), std::ios::binary | std::ios::trunc);
+            if (out) {
+                const std::string utf8Text = utf8(text);
+                out << utf8Text;
+                out.close();
+                appendLog(state->log, "[i] log saved to " + path);
+            } else {
+                appendLog(state->log, "[!] could not save the log to " + path);
+            }
+            return 0;
+        }
+        if (id == kIdElevate) {
+            if (isAdmin()) {
+                appendLog(state->log, "[i] already elevated");
+            } else if (relaunchElevated(L"--gui")) {
+                appendLog(state->log, "[i] elevated spectre window started");
+            } else {
+                appendLog(state->log, "[!] elevation was refused");
+            }
+            return 0;
+        }
         if (id == kIdExit) { DestroyWindow(hwnd); return 0; }
         break;
     }
@@ -244,7 +305,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 std::string guiTitle()
 {
-    return "spectre - HWID spoofer";
+    return std::string("spectre ") + versionString() + " - HWID spoofer";
 }
 
 std::string guiSummaryText(const SpoofOptions& options)
@@ -283,6 +344,7 @@ std::string guiBackupState(bool exists, const std::string& path)
 
 int runGui()
 {
+    SetProcessDPIAware();
     INITCOMMONCONTROLSEX icc{};
     icc.dwSize = sizeof(icc);
     icc.dwICC = ICC_STANDARD_CLASSES;

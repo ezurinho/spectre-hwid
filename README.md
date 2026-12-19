@@ -5,6 +5,7 @@ Every value it changes is backed up first, and `--restore` puts the machine back
 
 ```
 spectre --gui                  open the Windows dialog (profile picker, dry run, clean, restore)
+spectre --version              print the version and exit
 spectre --check-update         ask GitHub for the latest release and compare versions
 spectre --update               download the latest spectre.exe, verify SHA256, replace this exe
 spectre --list                 show the identifiers a fingerprinter reads
@@ -23,6 +24,13 @@ spectre                        interactive menu
 
 `--profile` sets the option set; `--only` takes precedence when both are given. `--hostname`,
 `--traces` and `--dry-run` can still be added on top of a profile.
+
+## Dialog polish (1.5)
+
+The Windows dialog is DPI aware (`SetProcessDPIAware`), shows the version in its title, and adds
+**Copy log** (clipboard), **Save log** (`%ProgramData%\Spectre\spectre-log-<timestamp>.txt`) and
+**Run elevated** (relaunches `spectre --gui` through the Windows UAC prompt; disabled when already
+elevated). `spectre --version` prints the built-in version and exits.
 
 ## Atomic backup (1.4)
 
@@ -141,7 +149,7 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.4** (auto update + SMBIOS header hygiene + atomic backup + Windows dialog + custom profiles). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.5** (auto update + SMBIOS header hygiene + atomic backup + dialog polish + custom profiles). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 1/2/3 and the type 4 processor
   ID), UUID shape, serial/MAC/product-id generators and hex encoding. They do not touch the
   registry or disk.
