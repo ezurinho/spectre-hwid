@@ -1017,7 +1017,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.24");
+    CHECK(std::string(versionString()) == "1.25");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -1144,6 +1144,31 @@ int main()
         CHECK(plain.size() == 2);
         CHECK(plain[0].text == "elevated: no" && plain[0].tone == GuiToneDanger);
         CHECK(plain[1].text == "backup: none" && plain[1].tone == GuiToneMuted);
+    }
+
+    // 1.24: doctor formatting + spoof history (pure helpers).
+    {
+        const DoctorCheck ok{"elevated", true, "yes"};
+        CHECK(doctorFormat(ok) == "[OK]   elevated - yes");
+        const DoctorCheck fail{"backup", false, "CHANGED since Spectre wrote it"};
+        CHECK(doctorFormat(fail).find("[FAIL] backup") == 0);
+        CHECK(doctorFormat(DoctorCheck{"disk", true, ""}) == "[OK]   disk");
+        CHECK(doctorVerdict(5, 5) == "ready 5/5");
+        CHECK(doctorVerdict(3, 5) == "issues 3/5");
+        CHECK(doctorVerdict(0, 0) == "ready 0/0");
+
+        const std::string line = spoofHistoryLine("20261219-223000", "spoof", "guard", "abc123");
+        CHECK(line == "20261219-223000 spoof profile=guard seed=abc123");
+        const std::string bare = spoofHistoryLine("", "", "", "");
+        CHECK(bare == "unknown action profile=none");
+        const std::string text = line + "\n" + spoofHistoryLine("20261219-224500", "restore", "backup", "") + "\n";
+        const std::vector<SpoofHistoryEntry> entries = parseSpoofHistory(text);
+        CHECK(entries.size() == 2);
+        CHECK(entries[0].timestamp == "20261219-223000" && entries[0].action == "spoof");
+        CHECK(entries[0].profile == "guard" && entries[0].seed == "abc123");
+        CHECK(entries[1].action == "restore" && entries[1].profile == "backup" && entries[1].seed.empty());
+        CHECK(parseSpoofHistory("").empty());
+        CHECK(parseSpoofHistory("\n\n").empty());
     }
 
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);

@@ -307,9 +307,23 @@ The Windows dialog is DPI aware (`SetProcessDPIAware`), shows the version in its
 **Run elevated** (relaunches `spectre --gui` through the Windows UAC prompt; disabled when already
 elevated). `spectre --version` prints the built-in version and exits.
 
+## Doctor preflight + run history (1.25)
+
+- `spectre --doctor` is a read-only preflight: Windows version readable, elevation, data folder
+  writable, backup present and unchanged, SMBIOS key readable, system disk free space. Each line
+  is `[OK]`/`[FAIL]` and the summary prints `ready N/N` or `issues N/M`, so a failed spoof is
+  explained before anything is written.
+- Every real spoof, restore and clean run (CLI **and** GUI) appends one line to
+  `%ProgramData%\Spectre\history.log` (`timestamp action profile=...`). `spectre --history`
+  shows the last 20 runs with the total count; failures are recorded as `spoof-failed`,
+  `restore-failed`. The log is capped at 200 lines. Dry runs are not recorded.
+- The GUI runs land in the same history as the CLI flags, so `--history` covers both.
+- Pure helpers `doctorFormat()`, `doctorVerdict()`, `spoofHistoryLine()` and `parseSpoofHistory()`
+  covered by tests; `appendSpoofHistory()` is the only new real-I/O path.
+
 ## Backup integrity checks (1.23)
 
-- `Backup::save()` now writes a sidecar `%ProgramData%\Spectre\backup.json.sha256`
+- `Backup::save()` writes a sidecar `%ProgramData%\Spectre\backup.json.sha256`
   (SHA-256 of the exact backup bytes, moved atomically) next to `backup.json`.
 - `spectre --backup-status` prints the backup path, digest, created date, how many
   registry entries and boot sectors it holds, whether a hostname is saved, and warns
@@ -447,9 +461,9 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.12** (GUI-first exe: no terminal on double-click, Simple/Advanced view toggle remembered, `--cli` keeps the console menu + all 1.11 work). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.25** (doctor preflight + spoof history). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 1/2/3/4/11/17), the validator,
   audit helpers, UUID v4/v5 shape and vectors, MAC OUI helpers, CHID derivation, serial/product-id
   generators and hex encoding. They do not touch the registry or disk.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
-- Test count: `build\spectre-tests.exe` prints `1438 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `1522 checks, 0 failures`.

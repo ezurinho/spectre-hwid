@@ -7,7 +7,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
+#include <sstream>
 #include <vector>
 
 namespace spectre {
@@ -766,4 +768,68 @@ bool runHidden(const std::wstring& commandLine)
     return true;
 }
 
+// ---- 1.24: doctor + spoof history -----------------------------------------
+
+std::string doctorFormat(const DoctorCheck& c)
+{
+    std::string out = c.ok ? "[OK]   " : "[FAIL] ";
+    out += c.name;
+    if (!c.detail.empty()) out += " - " + c.detail;
+    return out;
+}
+
+std::string doctorVerdict(int passed, int total)
+{
+    if (total <= 0) return "ready 0/0";
+    if (passed == total) return "ready " + std::to_string(passed) + "/" + std::to_string(total);
+    return "issues " + std::to_string(passed) + "/" + std::to_string(total);
+}
+
+std::string spoofHistoryLine(const std::string& timestamp, const std::string& action,
+    const std::string& profile, const std::string& seed)
+{
+    std::string line = timestamp.empty() ? std::string("unknown") : timestamp;
+    line += " " + (action.empty() ? std::string("action") : action);
+    line += " profile=" + (profile.empty() ? std::string("none") : profile);
+    if (!seed.empty()) line += " seed=" + seed;
+    return line;
+}
+
+void appendSpoofHistory(const std::string& timestamp, const std::string& action,
+    const std::string& profile, const std::string& seed)
+{
+    ensureDir(dataDir());
+    std::vector<std::string> lines;
+    {
+        std::ifstream in(widen(dataDir() + "\\history.log"));
+        std::string line;
+        while (std::getline(in, line)) if (!line.empty()) lines.push_back(line);
+    }
+    lines.push_back(spoofHistoryLine(timestamp, action, profile, seed));
+    while (lines.size() > 200) lines.erase(lines.begin());
+    std::ofstream out(widen(dataDir() + "\\history.log"), std::ios::binary | std::ios::trunc);
+    for (const std::string& line : lines) out << line << "\n";
+}
+
+std::vector<SpoofHistoryEntry> parseSpoofHistory(const std::string& text)
+{
+    std::vector<SpoofHistoryEntry> out;
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.empty()) continue;
+        SpoofHistoryEntry e;
+        std::istringstream ls(line);
+        ls >> e.timestamp >> e.action;
+        std::string tok;
+        while (ls >> tok) {
+            if (tok.rfind("profile=", 0) == 0) e.profile = tok.substr(8);
+            else if (tok.rfind("seed=", 0) == 0) e.seed = tok.substr(5);
+        }
+        out.push_back(e);
+    }
+    return out;
+}
+
 } // namespace spectre
+

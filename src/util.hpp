@@ -91,4 +91,21 @@ bool ensureDir(const std::string& path);
 std::string timestamp();
 bool runHidden(const std::wstring& commandLine);
 
+// 1.24: preflight diagnostics. Pure formatting helpers so the checks can be
+// exercised without touching the registry or disk.
+struct DoctorCheck { std::string name; bool ok; std::string detail; };
+std::string doctorFormat(const DoctorCheck& c);        // "[OK]/[FAIL] name - detail"
+std::string doctorVerdict(int passed, int total);       // "ready N/N" or "issues N/M"
+
+// 1.24: spoof/restore/clean history log. One line per run, appended to
+// %ProgramData%\Spectre\history.log. Pure helpers for formatting/parsing.
+struct SpoofHistoryEntry { std::string timestamp; std::string action; std::string profile; std::string seed; };
+std::string spoofHistoryLine(const std::string& timestamp, const std::string& action,
+    const std::string& profile, const std::string& seed);
+std::vector<SpoofHistoryEntry> parseSpoofHistory(const std::string& text);
+// Appends one capped line to %ProgramData%\Spectre\history.log (real I/O).
+void appendSpoofHistory(const std::string& timestamp, const std::string& action,
+    const std::string& profile, const std::string& seed);
+
 } // namespace spectre
+

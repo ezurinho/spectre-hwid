@@ -23,6 +23,13 @@ std::string historyPath()
     return dataDir() + "\\audit-history.txt";
 }
 
+// 1.24: spoof/restore/clean history (one line per run, capped at 200 lines).
+std::string spoofHistoryPath()
+{
+    return dataDir() + "\\history.log";
+}
+
+
 // 1.12: GUI-subsystem exe. Double-click (no args) opens the window with no
 // terminal; CLI invocations attach to the calling terminal so --help, --audit,
 // --version and friends still print. An elevated CLI relaunch allocates its own
@@ -101,6 +108,8 @@ void usage()
         "  spectre --profile-import FILE  merge custom profiles from a --profile-export file\n"
         "  spectre --restore              put back everything from the backup\n"
         "  spectre --backup-status        show backup size, checksum state and contents\n"
+        "  spectre --doctor               preflight: elevation, data folder, backup, SMBIOS key, disk\n"
+        "  spectre --history              show the last spoof/restore/clean runs\n"
         "  spectre --clean                clear temp, prefetch, D3DSCache, crash dumps/WER, DNS/ARP,\n"
         "                                 event logs and RDP / RunMRU / RecentDocs / UserAssist /\n"
         "                                 MountPoints2 / BAM registry traces\n"
@@ -264,12 +273,13 @@ SpoofOptions parseOnly(const std::string& list, bool& valid)
     return opt;
 }
 
-bool doSpoof(const SpoofOptions& opt)
+bool doSpoof(const SpoofOptions& opt, const std::string& label = "custom")
 {
     Backup backup;
     backup.loadOrCreate();
     const SpoofReport report = runSpoof(opt, backup);
     printReport(opt.dryRun ? "dry run" : "spoof", report);
+    if (!opt.dryRun) appendSpoofHistory(timestamp(), report.ok() ? "spoof" : "spoof-failed", label, "");
     if (!opt.dryRun && report.ok()) {
         std::printf("\n[i] original values saved to %s\n", backup.path().c_str());
         std::printf("[i] reboot for SMBIOS / hostname / volume serial to show everywhere.\n");
@@ -308,6 +318,7 @@ bool doRestore(bool force)
     }
     const SpoofReport report = runRestore(backup);
     printReport("restore", report);
+    appendSpoofHistory(timestamp(), report.ok() ? "restore" : "restore-failed", "backup", "");
     if (report.ok()) {
         std::printf("\n[i] original values are back. Reboot to finish.\n");
         return true;
@@ -319,8 +330,87 @@ bool doClean()
 {
     std::vector<std::string> notes;
     const int removed = cleanTraces(notes);
+    appendSpoofHistory(timestamp(), "clean", "traces", "");
     std::printf("\n[clean]\n  + removed %d files\n", removed);
     for (const std::string& note : notes) std::printf("  + %s\n", note.c_str());
+    return true;
+}
+
+// 1.24: read-only preflight. Reports what a spoof run will be able to do
+// before it starts writing, so a failed run is explained up front.
+bool doDoctor()
+{
+    std::vector<DoctorCheck> checks;
+    auto add = [&](const std::string& name, bool ok, const std::string& detail) {
+        checks.push_back(DoctorCheck{name, ok, detail});
+    };
+
+    std::wstring product;
+    const bool hasWindows = regReadString(HKEY_LOCAL_MACHINE,
+        L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"ProductName", product);
+    add("windows", hasWindows, hasWindows ? utf8(product) : "version not readable");
+
+    const bool admin = isAdmin();
+    add("elevated", admin, admin ? "yes" : "no (registry/SMBIOS/volume writes need elevation)");
+
+    bool dataWritable = ensureDir(dataDir());
+    if (dataWritable) {
+        const std::string probe = dataDir() + "\\doctor.tmp";
+        std::ofstream out(widen(probe), std::ios::binary | std::ios::trunc);
+        dataWritable = static_cast<bool>(out);
+        out.close();
+        std::error_code ec;
+        std::filesystem::remove(std::filesystem::path(widen(probe)), ec);
+    }
+    add("data folder", dataWritable, dataDir());
+
+    Backup backup;
+    const BackupHealth health = backup.health();
+    const bool changed = health.sidecar && !health.verified;
+    add("backup", health.present && !changed,
+        health.present ? (changed ? "CHANGED since Spectre wrote it" : health.line)
+                       : std::string("none yet (created on the first spoof)"));
+
+    HKEY smbiosKey = nullptr;
+    const bool smbiosReadable = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+        L"SYSTEM\\CurrentControlSet\\Services\\mssmbios\\Data", 0, KEY_READ, &smbiosKey) == ERROR_SUCCESS;
+    if (smbiosKey) RegCloseKey(smbiosKey);
+    add("smbios key", smbiosReadable, smbiosReadable ? "readable" : "not readable");
+
+    ULARGE_INTEGER freeBytes{};
+    const bool diskOk = GetDiskFreeSpaceExW(L"C:\\", nullptr, nullptr, &freeBytes) != 0;
+    const unsigned long long freeMb = freeBytes.QuadPart / (1024ull * 1024ull);
+    add("system disk", diskOk && freeMb > 100,
+        diskOk ? std::to_string(freeMb) + " MB free" : std::string("free space not readable"));
+
+    int passed = 0;
+    std::printf("\n[doctor] preflight\n");
+    for (const DoctorCheck& check : checks) {
+        if (check.ok) ++passed;
+        std::printf("  %s\n", doctorFormat(check).c_str());
+    }
+    std::printf("  => %s\n", doctorVerdict(passed, static_cast<int>(checks.size())).c_str());
+    return true;
+}
+
+// 1.24: print the last entries of the spoof history.
+bool doHistory()
+{
+    std::ifstream in(widen(spoofHistoryPath()));
+    if (!in) {
+        std::printf("[history] no runs recorded yet (%s)\n", spoofHistoryPath().c_str());
+        return true;
+    }
+    std::stringstream buffer;
+    buffer << in.rdbuf();
+    const std::vector<SpoofHistoryEntry> entries = parseSpoofHistory(buffer.str());
+    std::printf("[history] %s (%zu run(s))\n", spoofHistoryPath().c_str(), entries.size());
+    const size_t first = entries.size() > 20 ? entries.size() - 20 : 0;
+    for (size_t i = first; i < entries.size(); ++i) {
+        const SpoofHistoryEntry& e = entries[i];
+        std::printf("  %s  %-13s %s\n", e.timestamp.c_str(), e.action.c_str(),
+            e.profile.empty() ? "-" : e.profile.c_str());
+    }
     return true;
 }
 
@@ -446,6 +536,8 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--spoof") == 0) mode = "spoof";
         else if (std::strcmp(arg, "--restore") == 0) mode = "restore";
         else if (std::strcmp(arg, "--backup-status") == 0) mode = "backup-status";
+        else if (std::strcmp(arg, "--doctor") == 0) mode = "doctor";
+        else if (std::strcmp(arg, "--history") == 0) mode = "history";
         else if (std::strcmp(arg, "--force") == 0) flagForce = true;
         else if (std::strcmp(arg, "--clean") == 0) mode = "clean";
         else if (std::strcmp(arg, "--profiles") == 0) mode = "profiles";
@@ -826,6 +918,10 @@ int main(int argc, char** argv)
     }
 
     if (mode == "render-gui") return renderGui(renderDir.empty() ? "." : renderDir);
+    if (mode == "doctor") return doDoctor() ? 0 : 1;
+    if (mode == "history") return doHistory() ? 0 : 1;
+
+
     if (mode.empty() || mode == "gui") return runGui();
     if (mode == "cli") {
         if (!requireAdmin(argc, argv)) return isAdmin() ? 1 : 0;
@@ -834,7 +930,7 @@ int main(int argc, char** argv)
 
     if (!requireAdmin(argc, argv)) return isAdmin() ? 1 : 0;
 
-    if (mode == "spoof") return doSpoof(opt) ? 0 : 1;
+    if (mode == "spoof") return doSpoof(opt, !profile.empty() ? profile : (hasOnly ? "custom" : "all")) ? 0 : 1;
     if (mode == "backup-status") return doBackupStatus() ? 0 : 1;
     if (mode == "restore") return doRestore(flagForce) ? 0 : 1;
     if (mode == "clean") return doClean() ? 0 : 1;

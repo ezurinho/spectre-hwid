@@ -1,6 +1,7 @@
 #include "gui.hpp"
 
 #include "selfupdate.hpp"
+#include "util.hpp"
 
 #include <commctrl.h>
 #include <dwmapi.h>
@@ -1090,10 +1091,13 @@ void runAction(HWND hwnd, GuiState& state, const std::string& kind)
         for (const std::string& line : report.skipped) appendLog(state.log, "  . " + line);
         for (const std::string& line : report.failed) appendLog(state.log, "  ! " + line);
         if (!opt.dryRun && report.ok()) appendLog(state.log, "[i] original values saved to " + backup.path());
+        // 1.24: GUI runs land in the same history as CLI runs (--history shows both).
+        if (!opt.dryRun) appendSpoofHistory(timestamp(), report.ok() ? "spoof" : "spoof-failed", entry->name, "");
     } else if (kind == "clean") {
         std::vector<std::string> notes;
         const int removed = cleanTraces(notes);
         appendLog(state.log, "[clean] removed " + std::to_string(removed) + " files");
+        appendSpoofHistory(timestamp(), "clean", "traces", "");
         for (const std::string& note : notes) appendLog(state.log, "  + " + note);
     } else if (kind == "restore") {
         Backup backup;
@@ -1107,6 +1111,7 @@ void runAction(HWND hwnd, GuiState& state, const std::string& kind)
             for (const std::string& line : report.applied) appendLog(state.log, "  + " + line);
             for (const std::string& line : report.failed) appendLog(state.log, "  ! " + line);
             if (report.ok()) appendLog(state.log, "[i] original values are back. Reboot to finish.");
+            appendSpoofHistory(timestamp(), report.ok() ? "restore" : "restore-failed", "backup", "");
         }
     } else if (kind == "update-check") {
         appendLog(state.log, "[update] checking GitHub releases...");
