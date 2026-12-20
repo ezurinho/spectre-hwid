@@ -407,6 +407,22 @@ bool doDoctor(bool jsonOut)
         health.present ? (changed ? "CHANGED since Spectre wrote it" : health.line)
                        : std::string("none yet (created on the first spoof)"));
 
+    // 1.35: history log readable with a row count so a corrupted or locked
+    // file surfaces before an export depends on it.
+    {
+        std::ifstream hIn(widen(spoofHistoryPath()));
+        size_t rows = 0;
+        if (hIn) {
+            std::stringstream hBuf;
+            hBuf << hIn.rdbuf();
+            rows = parseSpoofHistory(hBuf.str()).size();
+        }
+        add("history log", static_cast<bool>(hIn) && rows > 0,
+            hIn ? (rows ? std::to_string(rows) + " run(s) recorded"
+                        : "file exists but no rows parse")
+                : "no history yet (written on the first spoof)");
+    }
+
     // 1.31: verify baseline staleness — the drift check is only meaningful
     // against a snapshot that exists and was recently measured.
     {
@@ -654,7 +670,7 @@ bool doBackupRestore(const std::string& name)
 
 // 1.27: --history --json prints stable fields (timestamp, action, profile)
 // built by historyJson; the human output stays unchanged.
-bool doHistory(bool jsonOut, const std::string& since)
+bool doHistory(bool jsonOut, const std::string& since, bool csvOut)
 {
     std::ifstream in(widen(spoofHistoryPath()));
     if (!in) {
@@ -669,6 +685,10 @@ bool doHistory(bool jsonOut, const std::string& since)
     buffer << in.rdbuf();
     std::vector<SpoofHistoryEntry> entries = parseSpoofHistory(buffer.str());
     if (!since.empty()) entries = historySince(entries, since);
+    if (csvOut) {
+        std::printf("%s\n", historyCsv(entries).c_str());
+        return true;
+    }
     if (jsonOut) {
         std::printf("%s\n", historyJson(entries).c_str());
         return true;
@@ -796,6 +816,7 @@ int main(int argc, char** argv)
     std::string renderDir;
     bool flagJson = false; // 1.26: machine-readable output for the main commands
     std::string flagSince; // 1.32: --since YYYY-MM-DD for history
+    bool flagCsv = false; // 1.35: --history --csv prints the shared CSV
     bool flagRotateEnable = false;
     bool flagRotateDisable = false;
     int rotateHours = 0;
@@ -822,6 +843,7 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--force") == 0) flagForce = true;
         else if (std::strcmp(arg, "--json") == 0) flagJson = true;
         else if (std::strcmp(arg, "--since") == 0 && i + 1 < argc) flagSince = argv[++i]; // 1.32
+        else if (std::strcmp(arg, "--csv") == 0) flagCsv = true; // 1.35
         else if (std::strcmp(arg, "--verify") == 0) mode = "verify";
         else if (std::strcmp(arg, "--rotate-enable") == 0) flagRotateEnable = true;
         else if (std::strcmp(arg, "--rotate-disable") == 0) flagRotateDisable = true;
@@ -1294,7 +1316,7 @@ int main(int argc, char** argv)
 
     if (mode == "render-gui") return renderGui(renderDir.empty() ? "." : renderDir);
     if (mode == "doctor") return doDoctor(flagJson) ? 0 : 1;
-    if (mode == "history") return doHistory(flagJson, flagSince) ? 0 : 1;
+    if (mode == "history") return doHistory(flagJson, flagSince, flagCsv) ? 0 : 1;
     if (!exportCsvPath.empty()) return doExportCsv(exportCsvPath) ? 0 : 1;
     if (mode == "verify-status") return doVerifyStatus(flagJson) ? 0 : 1;
     if (mode == "verify") {

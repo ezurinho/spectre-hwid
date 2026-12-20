@@ -1032,7 +1032,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.34");
+    CHECK(std::string(versionString()) == "1.35");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -1439,6 +1439,21 @@ int main()
         CHECK(historySince(all, "2025-02-15").size() == 2);  // inclusive day
         CHECK(historySince(all, "2025-04-01").size() == 0);  // future -> empty
         CHECK(historySince(all, "2025-01-01 10:00:00").size() == 3); // exact hit
+    }
+
+    // 1.35: CSV round-trip feeds the --history --csv output.
+    {
+        std::vector<SpoofHistoryEntry> all = {
+            {"2025-03-02 09:15:00", "spoof", "stealth"},
+            {"2025-03-03 10:00:00", "restore", ""},
+        };
+        const std::string csv = historyCsv(all);
+        CHECK(csv.find("timestamp,action,profile") != std::string::npos);
+        CHECK(csv.find("\"2025-03-02 09:15:00\",\"spoof\",\"stealth\"") != std::string::npos);
+        CHECK(csv.find("\"2025-03-03 10:00:00\",\"restore\"") != std::string::npos);
+        // since-filter composes with the CSV output
+        const std::string csv2 = historyCsv(historySince(all, "2025-03-03"));
+        CHECK(csv2.find("spoof,stealth") == std::string::npos);
     }
 
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);
