@@ -2594,7 +2594,18 @@ std::vector<GuiChip> guiStatusChips(bool admin, bool backupExists)
 {
     return {
         GuiChip{ admin ? "elevated: yes" : "elevated: no", admin ? GuiToneSuccess : GuiToneDanger },
-        GuiChip{ backupExists ? "backup: present" : "backup: none", backupExists ? GuiToneSuccess : GuiToneMuted }
+        GuiChip{ backupExists ? "backup: present" : "backup: none", backupExists ? GuiToneSuccess : GuiToneMuted },
+        // 1.39: live history summary rides as a fourth chip (muted until runs exist).
+        GuiChip{ [] {
+            std::ifstream in(widen(spoofHistoryPath()));
+            std::vector<SpoofHistoryEntry> entries;
+            if (in) {
+                std::stringstream buf;
+                buf << in.rdbuf();
+                entries = parseSpoofHistory(buf.str());
+            }
+            return historySummaryLine(entries);
+        }(), GuiToneMuted }
     };
 }
 

@@ -1155,6 +1155,16 @@ std::vector<SpoofHistoryEntry> historySince(const std::vector<SpoofHistoryEntry>
     return out;
 }
 
+std::string historySummaryLine(const std::vector<SpoofHistoryEntry>& entries)
+{
+    if (entries.empty()) return "no runs yet";
+    const SpoofHistoryEntry& last = entries.back();
+    std::string line = std::to_string(entries.size()) + (entries.size() == 1 ? " run, last: " : " runs, last: ");
+    line += (last.action.empty() ? std::string("action") : last.action);
+    line += " " + last.timestamp;
+    return line;
+}
+
 std::string historyCsv(const std::vector<SpoofHistoryEntry>& entries)
 {
     std::string out = "timestamp,action,profile,seed\n";

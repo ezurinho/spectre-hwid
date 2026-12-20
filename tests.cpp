@@ -1032,7 +1032,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.38");
+    CHECK(std::string(versionString()) == "1.39");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -1152,11 +1152,12 @@ int main()
         CHECK(hasPreview && hasUpdateApply);
 
         const std::vector<GuiChip> elevated = guiStatusChips(true, true);
-        CHECK(elevated.size() == 2);
+        CHECK(elevated.size() == 3); // 1.39: history summary rides as a chip
         CHECK(elevated[0].text == "elevated: yes" && elevated[0].tone == GuiToneSuccess);
         CHECK(elevated[1].text == "backup: present" && elevated[1].tone == GuiToneSuccess);
+        CHECK(elevated[2].text == "no runs yet"); // empty log in the test root
         const std::vector<GuiChip> plain = guiStatusChips(false, false);
-        CHECK(plain.size() == 2);
+        CHECK(plain.size() == 3);
         CHECK(plain[0].text == "elevated: no" && plain[0].tone == GuiToneDanger);
         CHECK(plain[1].text == "backup: none" && plain[1].tone == GuiToneMuted);
     }
@@ -1488,6 +1489,18 @@ int main()
         bool named = false;
         for (const auto& c : checks) if (c.name == "system disk") named = true;
         CHECK(named);
+    }
+
+    // 1.39: history summary line.
+    {
+        std::vector<SpoofHistoryEntry> empty;
+        CHECK(historySummaryLine(empty) == "no runs yet");
+        std::vector<SpoofHistoryEntry> one = { {"2025-03-02 09:15:00", "restore", "", ""} };
+        CHECK(historySummaryLine(one) == "1 run, last: restore 2025-03-02 09:15:00");
+        one.push_back({"2025-03-03 08:00:00", "spoof", "stealth", "x"});
+        const std::string two = historySummaryLine(one);
+        CHECK(two.rfind("2 runs, last: ", 0) == 0);
+        CHECK(two.find("spoof") != std::string::npos);   // newest action
     }
 
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);

@@ -157,6 +157,10 @@ std::string spoofHistoryLine(const std::string& timestamp, const std::string& ac
     const std::string& profile, const std::string& seed);
 std::vector<SpoofHistoryEntry> parseSpoofHistory(const std::string& text);
 
+// 1.39: one line of human text summarising the history log for the status
+// chips: "3 runs, last: restore 2025-03-02 09:15" or "no runs yet".
+std::string historySummaryLine(const std::vector<SpoofHistoryEntry>& entries);
+
 // 1.29: shared history log path (CLI and GUI read the same file).
 std::string spoofHistoryPath();
 
