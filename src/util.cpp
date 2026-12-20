@@ -1155,6 +1155,19 @@ std::vector<SpoofHistoryEntry> historySince(const std::vector<SpoofHistoryEntry>
     return out;
 }
 
+std::string restoreAgeLine(long long nowEpoch, long long lastEpoch)
+{
+    if (lastEpoch <= 0) return "never restored";
+    long long age = nowEpoch - lastEpoch;
+    if (age < 0) age = 0;
+    const long long mins = age / 60;
+    if (mins < 60) return std::to_string(mins) + (mins == 1 ? " min ago" : " min ago");
+    const long long hours = mins / 60;
+    if (hours < 48) return std::to_string(hours) + (hours == 1 ? " h ago" : " h ago");
+    const long long days = hours / 24;
+    return std::to_string(days) + (days == 1 ? " day ago" : " days ago");
+}
+
 std::string historyActionLabel(const std::string& action)
 {
     if (action == "restore") return "restore";

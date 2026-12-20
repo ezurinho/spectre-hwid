@@ -157,6 +157,10 @@ std::string spoofHistoryLine(const std::string& timestamp, const std::string& ac
     const std::string& profile, const std::string& seed);
 std::vector<SpoofHistoryEntry> parseSpoofHistory(const std::string& text);
 
+// 1.41: restore summary chip line for the GUI: "restored 2 h ago" style
+// wording from the restore epoch file (0 = never). Pure.
+std::string restoreAgeLine(long long nowEpoch, long long lastEpoch);
+
 // 1.40: action label for chips and summaries: restore/spoof/verify become
 // single words with a stable capitalisation; unknown actions pass through.
 std::string historyActionLabel(const std::string& action);

@@ -353,6 +353,11 @@ bool doRestore(bool force)
     const SpoofReport report = runRestore(backup);
     printReport("restore", report);
     appendSpoofHistory(timestamp(), report.ok() ? "restore" : "restore-failed", "backup", "");
+    // 1.41: stamp the restore epoch for the GUI chip and future tooling.
+    if (report.ok()) {
+        std::ofstream stamp(widen(dataDir() + "\restore-last.txt"), std::ios::binary | std::ios::trunc);
+        if (stamp) stamp << std::time(nullptr);
+    }
     if (report.ok()) {
         std::printf("\n[i] original values are back. Reboot to finish.\n");
         return true;
@@ -814,6 +819,7 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--doctor") == 0) mode = "doctor";
         else if (std::strcmp(arg, "--history") == 0) mode = "history";
         else if (std::strcmp(arg, "--status") == 0) mode = "status"; // 1.37
+        else if (std::strcmp(arg, "--restore-status") == 0) mode = "restore-status"; // 1.41
         else if (std::strcmp(arg, "--force") == 0) flagForce = true;
         else if (std::strcmp(arg, "--json") == 0) flagJson = true;
         else if (std::strcmp(arg, "--since") == 0 && i + 1 < argc) flagSince = argv[++i]; // 1.32
@@ -1295,6 +1301,20 @@ int main(int argc, char** argv)
     if (!exportCsvPath.empty()) return doExportCsv(exportCsvPath) ? 0 : 1;
     if (mode == "verify-status") return doVerifyStatus(flagJson) ? 0 : 1;
     if (mode == "status") return doStatusAll(flagJson) ? 0 : 1; // 1.37
+    if (mode == "restore-status") { // 1.41: epoch chip data for scripts
+        long long last = 0;
+        std::ifstream in(widen(dataDir() + "\restore-last.txt"));
+        if (in) in >> last;
+        const long long now = static_cast<long long>(std::time(nullptr));
+        if (flagJson) {
+            std::printf("%s\n", jsonObject({{"command", "restore-status"},
+                {"last", std::to_string(last)},
+                {"line", restoreAgeLine(now, last)}}).c_str());
+        } else {
+            std::printf("[restore] %s\n", restoreAgeLine(now, last).c_str());
+        }
+        return true;
+    }
     if (mode == "verify") {
         if (flagWatch) {
             // 1.28: continuous drift watch. Each cycle is a full --verify

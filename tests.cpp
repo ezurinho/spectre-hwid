@@ -1032,7 +1032,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.40");
+    CHECK(std::string(versionString()) == "1.41");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -1509,6 +1509,14 @@ int main()
         CHECK(historyActionLabel("spoof") == "spoof");
         CHECK(historyActionLabel("") == "action");
         CHECK(historyActionLabel("custom-op") == "custom-op"); // pass-through
+    }
+
+    // 1.41: restore age wording.
+    {
+        CHECK(std::string(restoreAgeLine(1000, 0)) == "never restored");
+        CHECK(std::string(restoreAgeLine(3600, 3500)) == "1 min ago");
+        CHECK(std::string(restoreAgeLine(1000 + 7200, 1000)) == "2 h ago");
+        CHECK(std::string(restoreAgeLine(1000, 999)) == "0 min ago"); // seconds floor
     }
 
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);
