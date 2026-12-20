@@ -407,6 +407,27 @@ bool doDoctor(bool jsonOut)
         health.present ? (changed ? "CHANGED since Spectre wrote it" : health.line)
                        : std::string("none yet (created on the first spoof)"));
 
+    // 1.31: verify baseline staleness — the drift check is only meaningful
+    // against a snapshot that exists and was recently measured.
+    {
+        const bool snapshot = std::filesystem::exists(std::filesystem::path(
+            widen(dataDir() + "\audit-last.json")));
+        const long long last = lastVerifyEpoch();
+        const long long now = static_cast<long long>(std::time(nullptr));
+        const bool stale = last > 0 && (now - last) > 7 * 24 * 3600LL;
+        add("verify baseline", snapshot && !stale,
+            !snapshot ? "no snapshot yet (run --spoof or --audit-save)"
+                      : verifyAgeLine(now, last));
+    }
+    // 1.31: rotate schedule consistency — enabled with no recorded run would
+    // make the fail-closed math fire on the first tick, so surface it early.
+    {
+        RotateConfig rc;
+        loadRotateConfigFile(rc);
+        const bool ok = !rc.enabled || (rc.intervalHours >= 6 && rc.lastEpoch > 0);
+        add("rotate schedule", ok, rotateStatusLine(rc, static_cast<long long>(std::time(nullptr))));
+    }
+
     HKEY smbiosKey = nullptr;
     const bool smbiosReadable = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
         L"SYSTEM\\CurrentControlSet\\Services\\mssmbios\\Data", 0, KEY_READ, &smbiosKey) == ERROR_SUCCESS;

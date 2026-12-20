@@ -1023,7 +1023,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.30");
+    CHECK(std::string(versionString()) == "1.31");
 
     // 1.23: backup integrity (pure helpers).
     {
