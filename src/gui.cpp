@@ -195,6 +195,7 @@ struct GuiState {
     struct ChipHit { RECT rc; std::string text; };
     std::vector<ChipHit> chipRects;
     int hoverChip = -1; // 1.44: index into chipRects, -1 none
+    std::string doctorChip; // 1.46: empty until the first doctor run
     // 1.27: backup slots panel.
     HWND slotCombo = nullptr;
     HWND btnSlotSave = nullptr;
@@ -837,6 +838,7 @@ int chipsReservedWidth(HWND hwnd, const GuiState& state)
     chips.insert(chips.end(), verifyChip.begin(), verifyChip.end());
     const std::vector<GuiChip> restoreChip = restoreStatusChip(); // 1.42
     chips.insert(chips.end(), restoreChip.begin(), restoreChip.end());
+    if (!state.doctorChip.empty()) chips.push_back({ state.doctorChip, GuiToneText }); // 1.46
     HDC dc = GetDC(hwnd);
     if (!dc) return 0;
     const ChipLayout layout = measureChips(dc, state.bodyFont, chips, state.dpi);
@@ -906,6 +908,7 @@ void drawChips(HWND hwnd, GuiState& state, HDC dc)
     chips.insert(chips.end(), verifyChip.begin(), verifyChip.end());
     const std::vector<GuiChip> restoreChip = restoreStatusChip(); // 1.42
     chips.insert(chips.end(), restoreChip.begin(), restoreChip.end());
+    if (!state.doctorChip.empty()) chips.push_back({ state.doctorChip, GuiToneText }); // 1.46
     const ChipLayout cl = measureChips(dc, state.bodyFont, chips, state.dpi);
     int x = left + contentWidth - cl.total;
     const int top = S(state.dpi, 16);
@@ -1464,6 +1467,22 @@ void runVerifyNow(HWND hwnd, GuiState& state)
     refreshVerifyStatus(state);
 }
 
+// 1.46: shared doctor run used by the button and the doctor chip click.
+void runDoctorNow(HWND hwnd, GuiState& state)
+{
+    (void)hwnd;
+    // 1.38: the same battery the CLI --doctor runs, reported to the log.
+    const std::vector<DoctorCheck> checks = collectDoctorChecks();
+    int passed = 0;
+    appendLog(state.log, "[doctor]");
+    for (const DoctorCheck& c : checks) {
+        if (c.ok) ++passed;
+        appendLog(state.log, "  " + doctorFormat(c));
+    }
+    appendLog(state.log, "  => " + doctorVerdict(passed, static_cast<int>(checks.size())));
+    state.doctorChip = doctorChipLine(passed, static_cast<int>(checks.size())); // 1.46
+}
+
 void runAction(HWND hwnd, GuiState& state, const std::string& kind)
 {
     const ProfileEntry* entry = selectedProfile(state.profile);
@@ -1817,6 +1836,10 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     || s.find("days ago") != std::string::npos;
                 if (isVerify) {
                     runVerifyNow(hwnd, *state);
+                    return 0;
+                }
+                if (s.rfind("doctor:", 0) == 0) { // 1.46
+                    runDoctorNow(hwnd, *state);
                     return 0;
                 }
                 const bool isHistory = s == "no runs yet"
@@ -2183,15 +2206,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         if (id == kIdDoctor) {
-            // 1.38: the same battery the CLI --doctor runs, reported to the log.
-            const std::vector<DoctorCheck> checks = collectDoctorChecks();
-            int passed = 0;
-            appendLog(state->log, "[doctor]");
-            for (const DoctorCheck& c : checks) {
-                if (c.ok) ++passed;
-                appendLog(state->log, "  " + doctorFormat(c));
-            }
-            appendLog(state->log, "  => " + doctorVerdict(passed, static_cast<int>(checks.size())));
+            runDoctorNow(hwnd, *state);
             return 0;
         }
         if (id == kIdExportCsv) {

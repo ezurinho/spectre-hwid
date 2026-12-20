@@ -94,6 +94,8 @@ bool ensureDir(const std::string& path);
 std::string timestamp();
 // 1.45: --watch separator between status passes. Pure.
 std::string watchSeparator(long long epoch);
+// 1.46: status-bar chip wording after a doctor run. Pure.
+std::string doctorChipLine(int passed, int total);
 bool runHidden(const std::wstring& commandLine);
 
 // 1.24: preflight diagnostics. Pure formatting helpers so the checks can be

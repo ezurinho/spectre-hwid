@@ -767,6 +767,14 @@ std::string watchSeparator(long long epoch)
     return buf;
 }
 
+std::string doctorChipLine(int passed, int total)
+{
+    const int failed = total - passed;
+    if (total <= 0) return "doctor: no checks";
+    if (failed == 0) return "doctor: " + std::to_string(passed) + " ok";
+    return "doctor: " + std::to_string(failed) + " failed";
+}
+
 bool runHidden(const std::wstring& commandLine)
 {
     STARTUPINFOW si{};

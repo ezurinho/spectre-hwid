@@ -1032,7 +1032,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.45");
+    CHECK(std::string(versionString()) == "1.46");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -1542,6 +1542,13 @@ int main()
         CHECK(sep.size() == 29);
         CHECK(sep.rfind("---- ", 0) == 0);
         CHECK(sep.find("----", 4) != std::string::npos);
+    }
+
+    // 1.46: doctor chip wording.
+    {
+        CHECK(doctorChipLine(8, 8) == "doctor: 8 ok");
+        CHECK(doctorChipLine(6, 8) == "doctor: 2 failed");
+        CHECK(doctorChipLine(0, 0) == "doctor: no checks");
     }
 
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);
