@@ -1032,7 +1032,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.48");
+    CHECK(std::string(versionString()) == "1.49");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -1560,6 +1560,17 @@ int main()
     // through the data dir (covered implicitly by the GUI gates).
     {
         CHECK(doctorChipLine(9, 9) == "doctor: 9 ok");
+    }
+
+    // 1.49: rotate chip wording.
+    {
+        RotateConfig off; off.enabled = false;
+        CHECK(rotateChipLine(off, 1000) == "rotate: off");
+        RotateConfig due; due.enabled = true; due.intervalHours = 6; due.lastEpoch = 0;
+        CHECK(rotateChipLine(due, 100000) == "rotate: due now");
+        RotateConfig soon; soon.enabled = true; soon.intervalHours = 6; soon.lastEpoch = 1758000000;
+        CHECK(rotateChipLine(soon, 1758000000 + 330 * 60) == "rotate: next in 30m");
+        CHECK(rotateChipLine(soon, 1758000000 + 270 * 60) == "rotate: next in 1h30m");
     }
 
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);

@@ -822,6 +822,16 @@ std::vector<GuiChip> verifyStatusChip()
 
 // 1.42: restore chip mirrors the verify chip — reads restore-last.txt,
 // wording via the pure restoreAgeLine, muted until a restore exists.
+std::vector<GuiChip> rotateStatusChip()
+{
+    RotateConfig c;
+    loadRotateConfigFile(c);
+    const long long now = static_cast<long long>(std::time(nullptr));
+    const std::string text = rotateChipLine(c, now);
+    const bool due = text == "rotate: due now";
+    return { GuiChip{ text, c.enabled ? (due ? GuiToneWarning : GuiToneSuccess) : GuiToneMuted } };
+}
+
 std::vector<GuiChip> restoreStatusChip()
 {
     long long last = 0;
@@ -838,6 +848,8 @@ int chipsReservedWidth(HWND hwnd, const GuiState& state)
     chips.insert(chips.end(), verifyChip.begin(), verifyChip.end());
     const std::vector<GuiChip> restoreChip = restoreStatusChip(); // 1.42
     chips.insert(chips.end(), restoreChip.begin(), restoreChip.end());
+    const std::vector<GuiChip> rotateChip = rotateStatusChip(); // 1.49
+    chips.insert(chips.end(), rotateChip.begin(), rotateChip.end());
     if (!state.doctorChip.empty()) chips.push_back({ state.doctorChip, GuiToneText }); // 1.46
     HDC dc = GetDC(hwnd);
     if (!dc) return 0;
@@ -917,6 +929,8 @@ void drawChips(HWND hwnd, GuiState& state, HDC dc)
     chips.insert(chips.end(), verifyChip.begin(), verifyChip.end());
     const std::vector<GuiChip> restoreChip = restoreStatusChip(); // 1.42
     chips.insert(chips.end(), restoreChip.begin(), restoreChip.end());
+    const std::vector<GuiChip> rotateChip = rotateStatusChip(); // 1.49
+    chips.insert(chips.end(), rotateChip.begin(), rotateChip.end());
     if (!state.doctorChip.empty()) chips.push_back({ state.doctorChip, GuiToneText }); // 1.46
     const ChipLayout cl = measureChips(dc, state.bodyFont, chips, state.dpi);
     int x = left + contentWidth - cl.total;

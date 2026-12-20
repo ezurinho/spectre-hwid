@@ -950,6 +950,18 @@ std::string rotateStatusLine(const RotateConfig& c, long long nowEpoch)
     return out.str();
 }
 
+std::string rotateChipLine(const RotateConfig& c, long long nowEpoch)
+{
+    if (!c.enabled || c.intervalHours <= 0) return "rotate: off";
+    long long next = c.lastEpoch + c.intervalHours * 3600;
+    if (nowEpoch >= next) return "rotate: due now";
+    const long long mins = (next - nowEpoch) / 60;
+    char buf[48]{};
+    if (mins >= 60) std::snprintf(buf, sizeof(buf), "rotate: next in %dh%02dm", static_cast<int>(mins / 60), static_cast<int>(mins % 60));
+    else std::snprintf(buf, sizeof(buf), "rotate: next in %dm", static_cast<int>(mins));
+    return buf;
+}
+
 // ===== 1.27: rotate.txt file I/O (shared by CLI and GUI panel) =====
 
 bool loadRotateConfigFile(RotateConfig& out)

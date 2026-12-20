@@ -129,6 +129,8 @@ bool saveRotateConfigFile(const RotateConfig& c);
 // (never spoofed under this config) counts as due so the first run happens.
 bool rotateDue(const RotateConfig& c, long long nowEpoch);
 std::string rotateStatusLine(const RotateConfig& c, long long nowEpoch);
+// 1.49: status-bar chip wording for the auto-rotate schedule. Pure.
+std::string rotateChipLine(const RotateConfig& c, long long nowEpoch);
 
 // 1.26: named backup profiles. Each slot stores a full copy of backup.json in
 // %ProgramData%\Spectreackups\<name>.json with its own sha256 sidecar.
