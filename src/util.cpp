@@ -1141,6 +1141,20 @@ std::string verifyVerdict(const std::vector<VerifyDrift>& drift)
 
 // ===== 1.27: --history --json =====
 
+std::vector<SpoofHistoryEntry> historySince(const std::vector<SpoofHistoryEntry>& entries,
+    const std::string& since)
+{
+    std::vector<SpoofHistoryEntry> out;
+    if (since.empty()) return entries;
+    for (const SpoofHistoryEntry& e : entries) {
+        // compare only the width we were given: "2025-01" filters by month,
+        // "2025-01-20" by day, a full timestamp exactly.
+        const size_t w = std::min(since.size(), e.timestamp.size());
+        if (e.timestamp.compare(0, w, since, 0, w) >= 0) out.push_back(e);
+    }
+    return out;
+}
+
 std::string historyCsv(const std::vector<SpoofHistoryEntry>& entries)
 {
     std::string out = "timestamp,action,profile,seed\n";

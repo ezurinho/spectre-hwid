@@ -654,7 +654,7 @@ bool doBackupRestore(const std::string& name)
 
 // 1.27: --history --json prints stable fields (timestamp, action, profile)
 // built by historyJson; the human output stays unchanged.
-bool doHistory(bool jsonOut)
+bool doHistory(bool jsonOut, const std::string& since)
 {
     std::ifstream in(widen(spoofHistoryPath()));
     if (!in) {
@@ -667,7 +667,8 @@ bool doHistory(bool jsonOut)
     }
     std::stringstream buffer;
     buffer << in.rdbuf();
-    const std::vector<SpoofHistoryEntry> entries = parseSpoofHistory(buffer.str());
+    std::vector<SpoofHistoryEntry> entries = parseSpoofHistory(buffer.str());
+    if (!since.empty()) entries = historySince(entries, since);
     if (jsonOut) {
         std::printf("%s\n", historyJson(entries).c_str());
         return true;
@@ -794,6 +795,7 @@ int main(int argc, char** argv)
     bool flagForce = false;
     std::string renderDir;
     bool flagJson = false; // 1.26: machine-readable output for the main commands
+    std::string flagSince; // 1.32: --since YYYY-MM-DD for history
     bool flagRotateEnable = false;
     bool flagRotateDisable = false;
     int rotateHours = 0;
@@ -819,6 +821,7 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--history") == 0) mode = "history";
         else if (std::strcmp(arg, "--force") == 0) flagForce = true;
         else if (std::strcmp(arg, "--json") == 0) flagJson = true;
+        else if (std::strcmp(arg, "--since") == 0 && i + 1 < argc) flagSince = argv[++i]; // 1.32
         else if (std::strcmp(arg, "--verify") == 0) mode = "verify";
         else if (std::strcmp(arg, "--rotate-enable") == 0) flagRotateEnable = true;
         else if (std::strcmp(arg, "--rotate-disable") == 0) flagRotateDisable = true;
@@ -1291,7 +1294,7 @@ int main(int argc, char** argv)
 
     if (mode == "render-gui") return renderGui(renderDir.empty() ? "." : renderDir);
     if (mode == "doctor") return doDoctor(flagJson) ? 0 : 1;
-    if (mode == "history") return doHistory(flagJson) ? 0 : 1;
+    if (mode == "history") return doHistory(flagJson, flagSince) ? 0 : 1;
     if (!exportCsvPath.empty()) return doExportCsv(exportCsvPath) ? 0 : 1;
     if (mode == "verify-status") return doVerifyStatus(flagJson) ? 0 : 1;
     if (mode == "verify") {

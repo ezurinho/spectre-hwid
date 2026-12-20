@@ -1032,11 +1032,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-<<<<<<< HEAD
-    CHECK(std::string(versionString()) == "1.31");
-=======
-    CHECK(std::string(versionString()) == "1.33");
->>>>>>> ddaed38 (spectre 1.32: fix close crash (SetWindowTheme re-entry on WM_NCDESTROY), real GUI redesign (single painted wordmark, captions, responsive 390 layout, hand-drawn combo arrows, 160 ms sliding accent bar, RGB on by default), verify chip and CSV export kept; 1648 checks)
+    CHECK(std::string(versionString()) == "1.34");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -1429,6 +1425,20 @@ int main()
         CHECK(verifyChipTone(epoch, epoch - 3600) == 1);      // fresh
         CHECK(verifyChipTone(epoch, epoch - 25 * 3600) == 2); // stale
         CHECK(verifyChipTone(epoch - 1, epoch) == 0);         // clock skew -> muted
+    }
+
+    // 1.32: history --since prefix filter.
+    {
+        std::vector<SpoofHistoryEntry> all = {
+            {"2025-01-01 10:00:00", "spoof", "stealth"},
+            {"2025-02-15 11:30:00", "restore", ""},
+            {"2025-03-02 09:15:00", "spoof", ""},
+        };
+        CHECK(historySince(all, "").size() == 3);            // no filter
+        CHECK(historySince(all, "2025-02").size() == 2);     // by month
+        CHECK(historySince(all, "2025-02-15").size() == 2);  // inclusive day
+        CHECK(historySince(all, "2025-04-01").size() == 0);  // future -> empty
+        CHECK(historySince(all, "2025-01-01 10:00:00").size() == 3); // exact hit
     }
 
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);

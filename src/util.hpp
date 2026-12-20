@@ -169,6 +169,13 @@ std::string historyJson(const std::vector<SpoofHistoryEntry>& entries);
 // (a quote inside a field doubles), same field order as historyJson.
 std::string historyCsv(const std::vector<SpoofHistoryEntry>& entries);
 
+// 1.32: keep only entries at or after "since" (YYYY-MM-DD or full timestamp).
+// Entries whose timestamp fails lexicographic comparison against the prefix
+// are dropped; timestamps are zero-padded and sortable, so a string compare
+// against the same-width prefix is exact. Pure, tested.
+std::vector<SpoofHistoryEntry> historySince(const std::vector<SpoofHistoryEntry>& entries,
+    const std::string& since);
+
 // 1.28: parses the audit snapshot --audit-json writes (flat scan over
 // "label"/"value" pairs, labels unique). Returns what it could recover; an
 // empty result means the snapshot is missing or malformed.
