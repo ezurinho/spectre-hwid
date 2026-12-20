@@ -775,6 +775,27 @@ std::string doctorChipLine(int passed, int total)
     return "doctor: " + std::to_string(failed) + " failed";
 }
 
+void saveDoctorStamp(int passed, int total)
+{
+    ensureDir(dataDir());
+    std::ofstream out(widen(dataDir() + "\doctor-last.txt"), std::ios::binary | std::ios::trunc);
+    if (!out) return;
+    out << passed << ' ' << total << ' ' << std::time(nullptr);
+}
+
+bool loadDoctorStamp(int& passed, int& total, long long& epoch)
+{
+    std::ifstream in(widen(dataDir() + "\doctor-last.txt"));
+    if (!in) return false;
+    long long p = 0, tt = 0, e = 0;
+    if (!(in >> p >> tt >> e)) return false;
+    if (p < 0 || tt <= 0) return false;
+    passed = static_cast<int>(p);
+    total = static_cast<int>(tt);
+    epoch = e;
+    return true;
+}
+
 bool runHidden(const std::wstring& commandLine)
 {
     STARTUPINFOW si{};

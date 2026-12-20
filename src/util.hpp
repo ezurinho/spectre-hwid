@@ -96,6 +96,10 @@ std::string timestamp();
 std::string watchSeparator(long long epoch);
 // 1.46: status-bar chip wording after a doctor run. Pure.
 std::string doctorChipLine(int passed, int total);
+// 1.48: persisted doctor result (doctor-last.txt in the data dir).
+void saveDoctorStamp(int passed, int total);
+// Returns false when no stamp exists yet.
+bool loadDoctorStamp(int& passed, int& total, long long& epoch);
 bool runHidden(const std::wstring& commandLine);
 
 // 1.24: preflight diagnostics. Pure formatting helpers so the checks can be

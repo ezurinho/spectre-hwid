@@ -899,6 +899,15 @@ void notePillTarget(GuiState& state, int targetX)
 
 void drawChips(HWND hwnd, GuiState& state, HDC dc)
 {
+    // 1.48: seed the doctor chip from the persisted stamp (silent, once).
+    static bool doctorSeeded = false;
+    if (!doctorSeeded) {
+        doctorSeeded = true;
+        int passed = 0, total = 0;
+        long long epoch = 0;
+        if (loadDoctorStamp(passed, total, epoch) && state.doctorChip.empty())
+            state.doctorChip = doctorChipLine(passed, total);
+    }
     RECT client{};
     GetClientRect(hwnd, &client);
     int left = 0, contentWidth = 0;
@@ -1481,6 +1490,7 @@ void runDoctorNow(HWND hwnd, GuiState& state)
     }
     appendLog(state.log, "  => " + doctorVerdict(passed, static_cast<int>(checks.size())));
     state.doctorChip = doctorChipLine(passed, static_cast<int>(checks.size())); // 1.46
+    saveDoctorStamp(passed, static_cast<int>(checks.size())); // 1.48
 }
 
 void runAction(HWND hwnd, GuiState& state, const std::string& kind)
