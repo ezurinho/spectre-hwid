@@ -1155,12 +1155,21 @@ std::vector<SpoofHistoryEntry> historySince(const std::vector<SpoofHistoryEntry>
     return out;
 }
 
+std::string historyActionLabel(const std::string& action)
+{
+    if (action == "restore") return "restore";
+    if (action == "spoof") return "spoof";
+    if (action == "verify") return "verify";
+    if (action == "rotate") return "rotate";
+    return action.empty() ? std::string("action") : action;
+}
+
 std::string historySummaryLine(const std::vector<SpoofHistoryEntry>& entries)
 {
     if (entries.empty()) return "no runs yet";
     const SpoofHistoryEntry& last = entries.back();
     std::string line = std::to_string(entries.size()) + (entries.size() == 1 ? " run, last: " : " runs, last: ");
-    line += (last.action.empty() ? std::string("action") : last.action);
+    line += historyActionLabel(last.action);
     line += " " + last.timestamp;
     return line;
 }

@@ -157,6 +157,10 @@ std::string spoofHistoryLine(const std::string& timestamp, const std::string& ac
     const std::string& profile, const std::string& seed);
 std::vector<SpoofHistoryEntry> parseSpoofHistory(const std::string& text);
 
+// 1.40: action label for chips and summaries: restore/spoof/verify become
+// single words with a stable capitalisation; unknown actions pass through.
+std::string historyActionLabel(const std::string& action);
+
 // 1.39: one line of human text summarising the history log for the status
 // chips: "3 runs, last: restore 2025-03-02 09:15" or "no runs yet".
 std::string historySummaryLine(const std::vector<SpoofHistoryEntry>& entries);

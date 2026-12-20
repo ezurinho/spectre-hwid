@@ -1032,7 +1032,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.39");
+    CHECK(std::string(versionString()) == "1.40");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -1501,6 +1501,14 @@ int main()
         const std::string two = historySummaryLine(one);
         CHECK(two.rfind("2 runs, last: ", 0) == 0);
         CHECK(two.find("spoof") != std::string::npos);   // newest action
+    }
+
+    // 1.40: history action labels.
+    {
+        CHECK(historyActionLabel("restore") == "restore");
+        CHECK(historyActionLabel("spoof") == "spoof");
+        CHECK(historyActionLabel("") == "action");
+        CHECK(historyActionLabel("custom-op") == "custom-op"); // pass-through
     }
 
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);
