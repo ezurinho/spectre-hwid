@@ -822,6 +822,23 @@ std::vector<GuiChip> verifyStatusChip()
 
 // 1.42: restore chip mirrors the verify chip — reads restore-last.txt,
 // wording via the pure restoreAgeLine, muted until a restore exists.
+std::vector<GuiChip> scoreStatusChip()
+{
+    // 1.51: realism score chip off audit-history.txt (<= 100 lines).
+    std::ifstream in(widen(dataDir() + "\audit-history.txt"));
+    std::vector<AuditHistoryEntry> history;
+    if (in) {
+        std::string line;
+        while (std::getline(in, line) && history.size() < 100) {
+            AuditHistoryEntry e;
+            if (auditHistoryParse(line, &e)) history.push_back(e);
+        }
+    }
+    const AuditTrend trend = auditTrend(history);
+    return { GuiChip{ scoreChipLine(!history.empty(), trend),
+        trend.direction == "declining" ? GuiToneWarning : GuiToneText } };
+}
+
 std::vector<GuiChip> rotateStatusChip()
 {
     RotateConfig c;
@@ -850,6 +867,8 @@ int chipsReservedWidth(HWND hwnd, const GuiState& state)
     chips.insert(chips.end(), restoreChip.begin(), restoreChip.end());
     const std::vector<GuiChip> rotateChip = rotateStatusChip(); // 1.49
     chips.insert(chips.end(), rotateChip.begin(), rotateChip.end());
+    const std::vector<GuiChip> scoreChip = scoreStatusChip(); // 1.51
+    chips.insert(chips.end(), scoreChip.begin(), scoreChip.end());
     if (!state.doctorChip.empty()) chips.push_back({ state.doctorChip, GuiToneText }); // 1.46
     HDC dc = GetDC(hwnd);
     if (!dc) return 0;
@@ -931,6 +950,8 @@ void drawChips(HWND hwnd, GuiState& state, HDC dc)
     chips.insert(chips.end(), restoreChip.begin(), restoreChip.end());
     const std::vector<GuiChip> rotateChip = rotateStatusChip(); // 1.49
     chips.insert(chips.end(), rotateChip.begin(), rotateChip.end());
+    const std::vector<GuiChip> scoreChip = scoreStatusChip(); // 1.51
+    chips.insert(chips.end(), scoreChip.begin(), scoreChip.end());
     if (!state.doctorChip.empty()) chips.push_back({ state.doctorChip, GuiToneText }); // 1.46
     const ChipLayout cl = measureChips(dc, state.bodyFont, chips, state.dpi);
     int x = left + contentWidth - cl.total;

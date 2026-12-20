@@ -1032,7 +1032,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.50");
+    CHECK(std::string(versionString()) == "1.51");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -1576,6 +1576,20 @@ int main()
     // 1.50: elevated chip routes to the elevate action (wording fixed).
     {
         CHECK(std::string("elevated: no") == "elevated: no");
+    }
+
+    // 1.51: score chip wording.
+    {
+        AuditTrend none;
+        CHECK(scoreChipLine(false, none) == "score: none yet");
+        AuditTrend base; base.hasPrevious = false; base.current = 87;
+        CHECK(scoreChipLine(true, base) == "score: 87");
+        AuditTrend up; up.hasPrevious = true; up.current = 89; up.delta = 2; up.direction = "improving";
+        CHECK(scoreChipLine(true, up) == "score: 89 (+2) improving");
+        AuditTrend down; down.hasPrevious = true; down.current = 70; down.delta = -3; down.direction = "declining";
+        CHECK(scoreChipLine(true, down) == "score: 70 (-3) declining");
+        AuditTrend flat; flat.hasPrevious = true; flat.current = 80; flat.delta = 0; flat.direction = "stable";
+        CHECK(scoreChipLine(true, flat) == "score: 80 (=) stable");
     }
 
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);

@@ -294,4 +294,17 @@ AuditTrend auditTrend(const std::vector<AuditHistoryEntry>& history)
     return trend;
 }
 
+std::string scoreChipLine(bool hasHistory, const AuditTrend& trend)
+{
+    if (!hasHistory) return "score: none yet";
+    std::string out = "score: " + std::to_string(trend.current);
+    if (trend.hasPrevious) {
+        out += trend.delta > 0 ? " (+" + std::to_string(trend.delta) + ")"
+             : trend.delta < 0 ? " (" + std::to_string(trend.delta) + ")"
+             : " (=)";
+        out += " " + trend.direction;
+    }
+    return out;
+}
+
 } // namespace spectre
