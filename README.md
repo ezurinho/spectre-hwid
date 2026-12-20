@@ -1,6 +1,20 @@
 # spectre
 
-[![Download spectre 1.33](https://img.shields.io/badge/Download-v1.33-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.52](https://img.shields.io/badge/Download-v1.52-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+
+## What 1.52 changes
+
+- Status chips wrap into rows under the wordmark whenever they do not fit beside it (390 px and 1440 px alike):
+  the row no longer runs off the left edge, the title is never covered, and the version chip (`v1.52`) stays
+  visible as the first chip of the wrapped row.
+- Captures no longer paint the log text over the form: `--render-gui` hides the RichEdit control for the window
+  capture and paints the visible log tail clipped inside the log box, so nothing bleeds over the auto-rotate
+  status line or the Drift check row.
+- The `Profile` caption is painted in `WM_PAINT` instead of a child static control, removing the white box
+  behind it in 1440 px captures.
+- `--render-gui` writes `spectre-1.52-*.bmp` (names come from the real version, `guiRenderNames`), and captures
+  a true 390 px wide window instead of clamping to the 560 px interactive minimum.
+- 1724 checks, 0 failures. Renders at docs/renders/spectre-1.52-*.png.
 
 ## What 1.33 changes
 

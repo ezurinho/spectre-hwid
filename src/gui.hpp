@@ -77,4 +77,11 @@ std::vector<GuiPill> guiPresetPills(const std::vector<ProfileEntry>& profiles, c
 // 1.29: eased progress (0..1) for the 120-220 ms GUI transitions. Pure, tested.
 double guiAnimProgress(unsigned long long startMs, unsigned long long nowMs, unsigned int durationMs);
 
+// 1.52: number of rows the status chips wrap into for a given width. Pure, tested.
+// The first item is the version chip; items wrap left to right, top to bottom.
+int guiChipRows(const std::vector<int>& widths, int gap, int maxWidth);
+
+// 1.52: render file names carry the real version instead of a stale 1.33 tag.
+std::vector<std::string> guiRenderNames(const std::string& version);
+
 } // namespace spectre

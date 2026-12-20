@@ -1032,7 +1032,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.51");
+    CHECK(std::string(versionString()) == "1.52");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -1590,6 +1590,35 @@ int main()
         CHECK(scoreChipLine(true, down) == "score: 70 (-3) declining");
         AuditTrend flat; flat.hasPrevious = true; flat.current = 80; flat.delta = 0; flat.direction = "stable";
         CHECK(scoreChipLine(true, flat) == "score: 80 (=) stable");
+    }
+
+    // 1.52: narrow chip rows wrap under the wordmark; render names carry the version.
+    {
+        // everything fits one row
+        CHECK(guiChipRows({ 60, 80, 90 }, 8, 390) == 1);
+        // wraps after the version chip when the second item does not fit
+        CHECK(guiChipRows({ 60, 380, 90 }, 8, 390) == 3);
+        // version chip + 7 chips of 100 px in 342 px: 2 per row -> 3 rows
+        CHECK(guiChipRows({ 60, 100, 100, 100, 100, 100, 100, 100 }, 8, 342) == 3);
+        // wide content (880 px): those same chips fit one row
+        CHECK(guiChipRows({ 60, 100, 100, 100, 100, 100, 100, 100 }, 8, 880) == 1);
+        // realistic narrow row: version chip 50 + status chips 117,124,103,115,128,96,113 in 358 px
+        CHECK(guiChipRows({ 50, 117, 124, 103, 115, 128, 96, 113 }, 8, 358) == 3);
+        // empty list is zero rows, zero width guards
+        CHECK(guiChipRows({}, 8, 342) == 0);
+        CHECK(guiChipRows({ 50 }, 8, 0) == 1);
+        // no double counting: exact fit stays on the same row
+        CHECK(guiChipRows({ 100, 100, 100 }, 8, 316) == 1);
+        CHECK(guiChipRows({ 100, 100, 100 }, 8, 315) == 2);
+        const std::vector<std::string> names = guiRenderNames("1.52");
+        CHECK(names.size() == 5);
+        CHECK(names[0] == "spectre-1.52-1440x900-simple.bmp");
+        CHECK(names[1] == "spectre-1.52-1920x1080-advanced.bmp");
+        CHECK(names[2] == "spectre-1.52-390x844-simple.bmp");
+        CHECK(names[3] == "spectre-1.52-390x844-advanced.bmp");
+        CHECK(names[4] == "spectre-1.52-1440x900-simple-rgb2.bmp");
+        for (const std::string& n : names) CHECK(n.find("133") == std::string::npos);
+        CHECK(guiRenderNames(versionString())[0].find(std::string("-") + versionString() + "-") != std::string::npos);
     }
 
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);

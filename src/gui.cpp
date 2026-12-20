@@ -118,6 +118,7 @@ COLORREF gColor[BrCount] = {
 HBRUSH gBrush[BrCount]{};
 bool gRgbCycle = false; // 1.18: accent hue cycles through the wheel when on
 bool gGlassTheme = true; // 1.21: animated glass backdrop + glossy buttons
+bool gRenderFreeSize = false; // 1.52: --render-gui may capture below the minimum window width
 
 // 1.18: recompute the accent palette for the current tick and rebuild only the
 // accent brushes. Returns true when the color changed (so the caller repaints).
@@ -226,6 +227,10 @@ struct GuiState {
     HWND hover = nullptr;
     RECT logRect{};
     int logLineHeight = 0;
+    // 1.52: narrow windows wrap the status chips under the wordmark; the Profile
+    // caption is painted in WM_PAINT (no child STATIC white box in captures).
+    RECT chipRowRect{};
+    RECT profileLabelRect{};
     // 1.29: single-title header mark, section captions, helper hint, sliding pill bar.
     RECT titleRect{};
     RECT pillRowRect{};
@@ -858,7 +863,7 @@ std::vector<GuiChip> restoreStatusChip()
     return { GuiChip{ restoreAgeLine(now, last), last > 0 ? GuiToneSuccess : GuiToneMuted } };
 }
 
-int chipsReservedWidth(HWND hwnd, const GuiState& state)
+std::vector<GuiChip> statusChipsFor(const GuiState& state)
 {
     std::vector<GuiChip> chips = guiStatusChips(state.adminFlag, state.backupExists);
     const std::vector<GuiChip> verifyChip = verifyStatusChip(); // 1.30
@@ -870,6 +875,12 @@ int chipsReservedWidth(HWND hwnd, const GuiState& state)
     const std::vector<GuiChip> scoreChip = scoreStatusChip(); // 1.51
     chips.insert(chips.end(), scoreChip.begin(), scoreChip.end());
     if (!state.doctorChip.empty()) chips.push_back({ state.doctorChip, GuiToneText }); // 1.46
+    return chips;
+}
+
+int chipsReservedWidth(HWND hwnd, const GuiState& state)
+{
+    const std::vector<GuiChip> chips = statusChipsFor(state);
     HDC dc = GetDC(hwnd);
     if (!dc) return 0;
     const ChipLayout layout = measureChips(dc, state.bodyFont, chips, state.dpi);
@@ -943,35 +954,47 @@ void drawChips(HWND hwnd, GuiState& state, HDC dc)
     GetClientRect(hwnd, &client);
     int left = 0, contentWidth = 0;
     contentMetrics(client.right - client.left, state.dpi, left, contentWidth);
-    std::vector<GuiChip> chips = guiStatusChips(state.adminFlag, state.backupExists);
-    const std::vector<GuiChip> verifyChip = verifyStatusChip(); // 1.30
-    chips.insert(chips.end(), verifyChip.begin(), verifyChip.end());
-    const std::vector<GuiChip> restoreChip = restoreStatusChip(); // 1.42
-    chips.insert(chips.end(), restoreChip.begin(), restoreChip.end());
-    const std::vector<GuiChip> rotateChip = rotateStatusChip(); // 1.49
-    chips.insert(chips.end(), rotateChip.begin(), rotateChip.end());
-    const std::vector<GuiChip> scoreChip = scoreStatusChip(); // 1.51
-    chips.insert(chips.end(), scoreChip.begin(), scoreChip.end());
-    if (!state.doctorChip.empty()) chips.push_back({ state.doctorChip, GuiToneText }); // 1.46
+    const std::vector<GuiChip> chips = statusChipsFor(state);
     const ChipLayout cl = measureChips(dc, state.bodyFont, chips, state.dpi);
-    int x = left + contentWidth - cl.total;
-    const int top = S(state.dpi, 16);
     const int height = S(state.dpi, 24);
-    // 1.29: the version is shown in one place only: a small chip beside the status.
+    // 1.52: the version is shown in one place only: a small chip beside the status.
+    // Wide: right-aligned row. Narrow (< 600 px): wrapped rows under the wordmark,
+    // version chip first, so nothing runs off the left edge or covers the title.
+    // 1.52: wrap mode is decided by layout (chipRowRect set when the row does not
+    // fit beside the wordmark); it no longer depends on a fixed width.
+    const bool narrow = state.chipRowRect.bottom > state.chipRowRect.top;
+    const std::wstring vtext = L"v" + toWide(versionString());
+    int vw = 0;
     {
-        const std::wstring vtext = L"v" + toWide(versionString());
         HGDIOBJ oldFont = state.bodyFont ? SelectObject(dc, state.bodyFont) : nullptr;
         SIZE sz{};
         GetTextExtentPoint32W(dc, vtext.c_str(), static_cast<int>(vtext.size()), &sz);
         if (oldFont) SelectObject(dc, oldFont);
-        const int vw = sz.cx + S(state.dpi, 18);
+        vw = sz.cx + S(state.dpi, 18);
+    }
+    int x = 0;
+    int top = S(state.dpi, 16);
+    if (narrow) {
+        x = left;
+        top = state.chipRowRect.bottom > state.chipRowRect.top ? state.chipRowRect.top : S(state.dpi, 52);
+        const RECT vpill{ x, top, x + vw, top + height };
+        drawRoundRect(dc, vpill, S(state.dpi, 12), BrAccentSubtle, true, BrHairline, 1);
+        drawLabel(dc, state.bodyFont, vtext.c_str(), vpill, gColor[BrAccent], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        x += vw + cl.gap;
+    } else {
+        x = left + contentWidth - cl.total;
         const RECT vpill{ x - cl.gap - vw, top, x - cl.gap, top + height };
         drawRoundRect(dc, vpill, S(state.dpi, 12), BrAccentSubtle, true, BrHairline, 1);
         drawLabel(dc, state.bodyFont, vtext.c_str(), vpill, gColor[BrAccent], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
     state.chipRects.clear(); // 1.43: click-to-act on chips
     for (size_t i = 0; i < chips.size(); ++i) {
-        const RECT pill{ x, top, x + cl.widths[i], top + height };
+        const int w = cl.widths[i];
+        if (narrow && x > left && x + w > left + contentWidth) {
+            x = left;
+            top += height + S(state.dpi, 6);
+        }
+        const RECT pill{ x, top, x + w, top + height };
         state.chipRects.push_back({ pill, chips[i].text });
         drawRoundRect(dc, pill, S(state.dpi, 12), BrSurface, true, BrHairline, 1);
         const BrushId tone = brushForTone(chips[i].tone);
@@ -986,7 +1009,7 @@ void drawChips(HWND hwnd, GuiState& state, HDC dc)
         const std::wstring text = toWide(chips[i].text);
         RECT tr{ dotLeft + dot + S(state.dpi, 6), pill.top, pill.right - S(state.dpi, 10), pill.bottom };
         drawLabel(dc, state.bodyFont, text.c_str(), tr, gColor[tone], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        x += cl.widths[i] + cl.gap;
+        x += w + cl.gap;
     }
 
     // 1.44: hover hint under the chip.
@@ -1670,7 +1693,11 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         // 1.30: the wordmark is painted in WM_PAINT (no child STATIC: no white box in
         // captures or on glass, and one title only).
         state->title = nullptr;
+        // 1.52: the Profile caption is painted in WM_PAINT (no child STATIC, so no
+        // white box behind the label in captures and on glass). The hidden STATIC
+        // stays only as the layout anchor.
         state->profileLabel = make(L"STATIC", L"Profile", SS_LEFT | SS_CENTERIMAGE, kIdProfileLabel);
+        if (state->profileLabel) ShowWindow(state->profileLabel, SW_HIDE);
         state->profile = make(L"COMBOBOX", L"",
             CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP, kIdProfile);
         // 1.7: the combo's arrow button is a themed child; DarkMode_Explorer keeps it
@@ -1814,8 +1841,10 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         adjustWindowRect(rc, kWindowStyle, dpi);
         MINMAXINFO* mmi = reinterpret_cast<MINMAXINFO*>(lp);
         if (mmi) {
-            mmi->ptMinTrackSize.x = rc.right - rc.left;
-            mmi->ptMinTrackSize.y = rc.bottom - rc.top;
+            // 1.52: --render-gui may capture true narrow sizes (390 px) below the
+            // interactive minimum width.
+            mmi->ptMinTrackSize.x = gRenderFreeSize ? 0 : rc.right - rc.left;
+            mmi->ptMinTrackSize.y = gRenderFreeSize ? 0 : rc.bottom - rc.top;
         }
         return 0;
     }
@@ -2152,6 +2181,11 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 RECT r = cap.first;
                 drawLabel(dc, state->bodyFont, cap.second.c_str(), r, gColor[BrMuted], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             }
+            // 1.52: the Profile caption is painted directly (no child STATIC box).
+            if (state->profileLabelRect.right > state->profileLabelRect.left) {
+                drawLabel(dc, state->bodyFont, L"Profile", state->profileLabelRect, gColor[BrMuted],
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            }
             if (state->logCaptionRect.right > state->logCaptionRect.left) {
                 const int ty = state->logCaptionRect.bottom - S(state->dpi, 2);
                 RECT tick{ state->logCaptionRect.left, ty, state->logCaptionRect.left + S(state->dpi, 18), ty + S(state->dpi, 2) };
@@ -2452,35 +2486,66 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         y += h + gap;
     };
 
-    // width of the version chip drawn left of the status chips (lives in drawChips)
-    int versionChip = 0;
-    {
-        HDC dc = GetDC(hwnd);
-        if (dc) {
-            SIZE sz{};
-            HGDIOBJ oldFont = state.bodyFont ? SelectObject(dc, state.bodyFont) : nullptr;
-            const std::wstring vt = L"v" + toWide(versionString());
-            GetTextExtentPoint32W(dc, vt.c_str(), static_cast<int>(vt.size()), &sz);
-            if (oldFont) SelectObject(dc, oldFont);
-            ReleaseDC(hwnd, dc);
-            versionChip = sz.cx + S(scale, 18) + gap;
-        }
-    }
-    const int chipsWidth = chipsReservedWidth(hwnd, state);
-    int titleWidth = contentWidth - chipsWidth - versionChip - S(scale, 14) - S(scale, 12);
-    if (titleWidth < S(scale, 96)) titleWidth = S(scale, 96);
-
+    // 1.52: measure the wordmark plus the version chip + status chips. When the
+    // chip row does not fit beside the wordmark, it wraps into rows under it
+    // (all widths), so the title is never covered and nothing runs off the left.
     const bool adv = state.advanced;
     const bool narrow = contentWidth < S(scale, 600);
     const int rowH = S(scale, 30);
 
     int y = S(scale, 12);
-    state.titleRect = RECT{ left, y, left + titleWidth + S(scale, 14), y + S(scale, 34) };
-    place(state.title, left + S(scale, 14), y, titleWidth, S(scale, 34));
-    y += S(scale, 40);
+    state.chipRowRect = RECT{ 0, 0, 0, 0 };
+    int titleFull = S(scale, 160);
+    int versionChip = 0;
+    std::vector<int> chipWidths; // version chip first, then the status chips
+    int chipGap = gap;
+    {
+        HDC dc = GetDC(hwnd);
+        if (dc) {
+            HGDIOBJ oldTitle = state.titleFont ? SelectObject(dc, state.titleFont) : nullptr;
+            SIZE ts{};
+            GetTextExtentPoint32W(dc, L"SPECTRE", 7, &ts);
+            if (oldTitle) SelectObject(dc, oldTitle);
+            titleFull = ts.cx + S(scale, 14) + S(scale, 14);
+            HGDIOBJ oldFont = state.bodyFont ? SelectObject(dc, state.bodyFont) : nullptr;
+            SIZE vs{};
+            const std::wstring vt = L"v" + toWide(versionString());
+            GetTextExtentPoint32W(dc, vt.c_str(), static_cast<int>(vt.size()), &vs);
+            if (oldFont) SelectObject(dc, oldFont);
+            versionChip = vs.cx + S(scale, 18);
+            const ChipLayout cl = measureChips(dc, state.bodyFont, statusChipsFor(state), scale);
+            chipGap = cl.gap;
+            chipWidths.push_back(versionChip);
+            chipWidths.insert(chipWidths.end(), cl.widths.begin(), cl.widths.end());
+            ReleaseDC(hwnd, dc);
+        }
+    }
+    int chipsTotal = 0;
+    for (size_t i = 0; i < chipWidths.size(); ++i) {
+        chipsTotal += chipWidths[i];
+        if (i + 1 < chipWidths.size()) chipsTotal += chipGap;
+    }
+    const bool wrapChips = chipsTotal > contentWidth - titleFull - S(scale, 20);
+    if (!wrapChips) {
+        const int titleWidth = contentWidth - chipsTotal - S(scale, 14) - S(scale, 12);
+        state.titleRect = RECT{ left, y, left + titleWidth + S(scale, 14), y + S(scale, 34) };
+        place(state.title, left + S(scale, 14), y, titleWidth, S(scale, 34));
+        y += S(scale, 40);
+    } else {
+        state.titleRect = RECT{ left, y, left + contentWidth, y + S(scale, 34) };
+        place(state.title, left + S(scale, 14), y, contentWidth - S(scale, 14), S(scale, 34));
+        y += S(scale, 40);
+        const int rows = guiChipRows(chipWidths, chipGap, contentWidth);
+        const int chipH = S(scale, 24);
+        const int rowGap = S(scale, 6);
+        const int chipsH = rows * chipH + (rows > 0 ? rows - 1 : 0) * rowGap;
+        state.chipRowRect = RECT{ left, y, left + contentWidth, y + chipsH };
+        y += chipsH + S(scale, 10);
+    }
 
     // profile row + display pills (wrap on narrow widths so nothing overlaps)
     if (narrow) {
+        state.profileLabelRect = RECT{ left, y, left + S(scale, 56), y + rowH };
         place(state.profileLabel, left, y + S(scale, 2), S(scale, 56), rowH);
         place(state.profile, left + S(scale, 60), y, contentWidth - S(scale, 60), S(scale, 26));
         y += S(scale, 40);
@@ -2493,6 +2558,7 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         const int modeW = S(scale, 158);
         const int rgbW = S(scale, 92);
         const int themeW = S(scale, 118);
+        state.profileLabelRect = RECT{ left, y, left + S(scale, 56), y + rowH };
         place(state.profileLabel, left, y + S(scale, 2), S(scale, 56), rowH);
         place(state.profile, left + S(scale, 60), y,
             contentWidth - S(scale, 60) - modeW - rgbW - themeW - gap * 3, S(scale, 26));
@@ -2692,6 +2758,37 @@ double guiAnimProgress(unsigned long long startMs, unsigned long long nowMs, uns
     if (t >= 1.0) return 1.0;
     const double inv = 1.0 - t;
     return 1.0 - inv * inv * inv;
+}
+
+// 1.52: rows needed when items wrap left to right inside maxWidth. The version
+// chip is first; items keep their order so drawChips and layout agree. Pure.
+int guiChipRows(const std::vector<int>& widths, int gap, int maxWidth)
+{
+    if (widths.empty()) return 0;
+    if (maxWidth <= 0) return 1;
+    int rows = 1;
+    int x = 0;
+    for (size_t i = 0; i < widths.size(); ++i) {
+        const int w = widths[i];
+        if (x > 0 && x + w > maxWidth) {
+            ++rows;
+            x = 0;
+        }
+        x += w + gap;
+    }
+    return rows;
+}
+
+std::vector<std::string> guiRenderNames(const std::string& version)
+{
+    const std::string base = "spectre-" + version + "-";
+    return {
+        base + "1440x900-simple.bmp",
+        base + "1920x1080-advanced.bmp",
+        base + "390x844-simple.bmp",
+        base + "390x844-advanced.bmp",
+        base + "1440x900-simple-rgb2.bmp",
+    };
 }
 
 std::string guiSummaryText(const SpoofOptions& options)
@@ -2906,6 +3003,7 @@ bool saveBmp32(const std::string& path, HDC dc, HBITMAP bmp, int w, int h)
 
 int renderGui(const std::string& dir)
 {
+    gRenderFreeSize = true; // 1.52: true 390 px captures
     SetProcessDPIAware();
     enableProcessDarkMode();
     for (int i = 0; i < BrCount; ++i) gBrush[i] = CreateSolidBrush(gColor[i]);
@@ -2949,14 +3047,16 @@ int renderGui(const std::string& dir)
         appendLog(state->log, "[i] original values saved to C:\\ProgramData\\Spectre\\backup.json");
         updateSummaryAndControls(hwnd, *state);
     }
-    struct Shot { int w; int h; const char* name; bool advanced; unsigned long long accelMs; };
+    // 1.52: file names carry the real version (guiRenderNames).
+    const std::vector<std::string> names = guiRenderNames(versionString());
+    struct Shot { int w; int h; int nameIndex; bool advanced; unsigned long long accelMs; };
     const Shot shots[] = {
-        { 1440, 900, "spectre-133-1440x900-simple.bmp", false, 0 },
-        { 1920, 1080, "spectre-133-1920x1080-advanced.bmp", true, 0 },
-        { 390, 844, "spectre-133-390x844-simple.bmp", false, 0 },
-        { 390, 844, "spectre-133-390x844-advanced.bmp", true, 0 },
+        { 1440, 900, 0, false, 0 },
+        { 1920, 1080, 1, true, 0 },
+        { 390, 844, 2, false, 0 },
+        { 390, 844, 3, true, 0 },
         // same window 6 s later: the accent hue has moved on (RGB cycling is real)
-        { 1440, 900, "spectre-133-1440x900-simple-rgb2.bmp", false, 6000 },
+        { 1440, 900, 4, false, 6000 },
     };
     for (const Shot& shot : shots) {
         if (state) {
@@ -2979,14 +3079,70 @@ int renderGui(const std::string& dir)
         HDC mem = CreateCompatibleDC(screen);
         HBITMAP bmp = CreateCompatibleBitmap(screen, cw, ch);
         HGDIOBJ old = SelectObject(mem, bmp);
+        // 1.52: PW_RENDERFULLCONTENT draws the RichEdit log at the wrong offset and
+        // its text bleeds over labels above the box. Capture the window with the
+        // log control hidden, then paint the visible log tail into its rect in the
+        // bitmap (clean, clipped, identical in every capture).
+        const bool paintLog = state && state->log && state->logRect.right > state->logRect.left;
+        if (paintLog) ShowWindow(state->log, SW_HIDE);
         for (int settle = 0; settle < 4; ++settle) {
             MSG m2{};
             while (PeekMessageW(&m2, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m2); DispatchMessageW(&m2); }
             Sleep(25);
         }
         PrintWindow(hwnd, mem, 2 /* PW_RENDERFULLCONTENT */);
+        if (paintLog) {
+            const RECT lr = state->logRect;
+            const int saved = SaveDC(mem);
+            IntersectClipRect(mem, lr.left, lr.top, lr.right, lr.bottom);
+            FillRect(mem, &lr, gBrush[BrInput]);
+            const int length = GetWindowTextLengthW(state->log);
+            std::wstring text(static_cast<size_t>(length) + 1, L'\0');
+            const int got = GetWindowTextW(state->log, text.data(), length + 1);
+            text.resize(static_cast<size_t>(got > 0 ? got : 0));
+            HGDIOBJ oldFont = state->bodyFont ? SelectObject(mem, state->bodyFont) : nullptr;
+            int lineH = state->logLineHeight;
+            if (lineH <= 0) {
+                TEXTMETRICW tm{};
+                if (GetTextMetricsW(mem, &tm)) lineH = static_cast<int>(tm.tmHeight + tm.tmExternalLeading);
+            }
+            if (lineH < 1) lineH = S(state->dpi, 16);
+            const int padX = S(state->dpi, 8), padY = S(state->dpi, 4);
+            const int availH = (lr.bottom - lr.top) - padY * 2;
+            int maxLines = availH / lineH;
+            if (maxLines < 1) maxLines = 1;
+            // keep the last complete lines (the live log is scrolled to the end)
+            std::vector<std::wstring> lines;
+            size_t start = 0;
+            while (start <= text.size()) {
+                size_t nl = text.find(L'\n', start);
+                if (nl == std::wstring::npos) nl = text.size();
+                std::wstring line = text.substr(start, nl - start);
+                if (!line.empty() && line.back() == L'\r') line.pop_back();
+                lines.push_back(line);
+                if (nl == text.size()) break;
+                start = nl + 1;
+            }
+            while (static_cast<int>(lines.size()) > maxLines) lines.erase(lines.begin());
+            SetBkMode(mem, TRANSPARENT);
+            SetTextColor(mem, gColor[BrText]);
+            int ty = lr.top + padY;
+            for (const std::wstring& line : lines) {
+                RECT tr{ lr.left + padX, ty, lr.right - padX, ty + lineH };
+                DrawTextW(mem, line.c_str(), static_cast<int>(line.size()), &tr,
+                    DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+                ty += lineH;
+            }
+            if (oldFont) SelectObject(mem, oldFont);
+            RestoreDC(mem, saved);
+            RECT border = lr;
+            InflateRect(&border, 1, 1);
+            FrameRect(mem, &border, gBrush[BrHairline]);
+            // logScrollHint: nothing else to redraw
+            ShowWindow(state->log, SW_SHOW);
+        }
         SelectObject(mem, old);
-        const std::string out = dir + "\\" + shot.name;
+        const std::string out = dir + "\\" + names[static_cast<size_t>(shot.nameIndex)];
         if (saveBmp32(out, screen, bmp, cw, ch)) std::printf("[gui] wrote %s (%dx%d)\n", out.c_str(), cw, ch);
         DeleteObject(bmp);
         DeleteDC(mem);
