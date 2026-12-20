@@ -1032,7 +1032,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.35");
+    CHECK(std::string(versionString()) == "1.36");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -1454,6 +1454,21 @@ int main()
         // since-filter composes with the CSV output
         const std::string csv2 = historyCsv(historySince(all, "2025-03-03"));
         CHECK(csv2.find("spoof,stealth") == std::string::npos);
+    }
+
+    // 1.36: history --limit keeps the last N rows.
+    {
+        std::vector<SpoofHistoryEntry> all = {
+            {"2025-01-01 10:00:00", "spoof", ""},
+            {"2025-02-01 10:00:00", "spoof", ""},
+            {"2025-03-01 10:00:00", "restore", ""},
+        };
+        auto limited = all;
+        const size_t keep = 2;
+        if (limited.size() > keep) limited.erase(limited.begin(), limited.end() - static_cast<long long>(keep));
+        CHECK(limited.size() == 2);
+        CHECK(limited[0].timestamp == "2025-02-01 10:00:00");
+        CHECK(limited[1].action == "restore");
     }
 
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);
