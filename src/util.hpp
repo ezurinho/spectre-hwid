@@ -161,6 +161,9 @@ std::vector<SpoofHistoryEntry> parseSpoofHistory(const std::string& text);
 // wording from the restore epoch file (0 = never). Pure.
 std::string restoreAgeLine(long long nowEpoch, long long lastEpoch);
 
+// 1.44: click hint for a status chip (empty = no hint). Pure.
+std::string chipTipFor(const std::string& chipText);
+
 // 1.40: action label for chips and summaries: restore/spoof/verify become
 // single words with a stable capitalisation; unknown actions pass through.
 std::string historyActionLabel(const std::string& action);

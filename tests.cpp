@@ -1032,7 +1032,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.43");
+    CHECK(std::string(versionString()) == "1.44");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -1524,6 +1524,16 @@ int main()
     {
         const std::vector<GuiChip> chips = guiStatusChips(true, true);
         CHECK(chips.size() == 3); // 1.39 history chip + 2 fixed
+    }
+
+    // 1.44: chip click hints.
+    {
+        CHECK(chipTipFor("12 min ago") == "Runs the drift check now");
+        CHECK(chipTipFor("never verified") == "Runs the drift check now");
+        CHECK(chipTipFor("no runs yet") == "Exports the run history to spectre-history.csv");
+        CHECK(chipTipFor("3 runs, last 5 min ago") == "Exports the run history to spectre-history.csv");
+        CHECK(chipTipFor("never restored") == "No restore has run yet");
+        CHECK(chipTipFor("") == "");
     }
 
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);

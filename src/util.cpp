@@ -1168,6 +1168,22 @@ std::string restoreAgeLine(long long nowEpoch, long long lastEpoch)
     return std::to_string(days) + (days == 1 ? " day ago" : " days ago");
 }
 
+std::string chipTipFor(const std::string& chipText)
+{
+    if (chipText.empty()) return {};
+    // history chip: "N runs, last ..." (may embed "min ago") or "no runs yet".
+    if (chipText == "no runs yet" || chipText.find(" runs,") != std::string::npos)
+        return "Exports the run history to spectre-history.csv";
+    const bool isVerify = chipText.rfind("never verified", 0) == 0
+        || chipText.find("min ago") != std::string::npos
+        || chipText.find("h ago") != std::string::npos
+        || chipText.find("day ago") != std::string::npos
+        || chipText.find("days ago") != std::string::npos;
+    if (isVerify) return "Runs the drift check now";
+    if (chipText.rfind("never restored", 0) == 0) return "No restore has run yet";
+    return {};
+}
+
 std::string historyActionLabel(const std::string& action)
 {
     if (action == "restore") return "restore";

@@ -194,6 +194,7 @@ struct GuiState {
     // 1.43: status chip rects for click-to-act.
     struct ChipHit { RECT rc; std::string text; };
     std::vector<ChipHit> chipRects;
+    int hoverChip = -1; // 1.44: index into chipRects, -1 none
     // 1.27: backup slots panel.
     HWND slotCombo = nullptr;
     HWND btnSlotSave = nullptr;
@@ -939,6 +940,24 @@ void drawChips(HWND hwnd, GuiState& state, HDC dc)
         RECT tr{ dotLeft + dot + S(state.dpi, 6), pill.top, pill.right - S(state.dpi, 10), pill.bottom };
         drawLabel(dc, state.bodyFont, text.c_str(), tr, gColor[tone], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         x += cl.widths[i] + cl.gap;
+    }
+
+    // 1.44: hover hint under the chip.
+    if (state.hoverChip >= 0 && state.hoverChip < static_cast<int>(state.chipRects.size())) {
+        const std::string tip = chipTipFor(state.chipRects[static_cast<size_t>(state.hoverChip)].text);
+        if (!tip.empty()) {
+            const RECT& rc = state.chipRects[static_cast<size_t>(state.hoverChip)].rc;
+            SIZE tsz{};
+            HGDIOBJ oldFont = state.bodyFont ? SelectObject(dc, state.bodyFont) : nullptr;
+            GetTextExtentPoint32A(dc, tip.c_str(), static_cast<int>(tip.size()), &tsz);
+            if (oldFont) SelectObject(dc, oldFont);
+            RECT tipRc{ rc.left, rc.bottom + S(state.dpi, 4),
+                        rc.left + tsz.cx + S(state.dpi, 16), rc.bottom + S(state.dpi, 4) + S(state.dpi, 20) };
+            drawRoundRect(dc, tipRc, S(state.dpi, 8), BrSurface, true, BrHairline, 1);
+            RECT textRc = tipRc; textRc.left += S(state.dpi, 8); textRc.right -= S(state.dpi, 8);
+            const std::wstring wtip(tip.begin(), tip.end());
+            drawLabel(dc, state.bodyFont, wtip.c_str(), textRc, gColor[BrMuted], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        }
     }
 
     // 1.22: preset pills under the profile row (one click selects a built-in profile).
@@ -1762,6 +1781,23 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         GetClientRect(hwnd, &client);
         layout(hwnd, *state, client.right - client.left, client.bottom - client.top, state->dpi);
         return 0;
+    }
+    case WM_MOUSEMOVE: {
+        // 1.44: track chip hover for the click hints.
+        GuiState* state = stateOf(hwnd);
+        if (state) {
+            const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+            int hover = -1;
+            for (size_t i = 0; i < state->chipRects.size(); ++i) {
+                const RECT& r = state->chipRects[i].rc;
+                if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) { hover = static_cast<int>(i); break; }
+            }
+            if (hover != state->hoverChip) {
+                state->hoverChip = hover;
+                InvalidateRect(hwnd, nullptr, TRUE);
+            }
+        }
+        break;
     }
     case WM_LBUTTONDOWN: {
         // 1.22: click a preset pill to select that built-in profile.
