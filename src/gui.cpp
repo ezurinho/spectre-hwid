@@ -1862,6 +1862,14 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     runVerifyNow(hwnd, *state);
                     return 0;
                 }
+                if (s == "elevated: no") { // 1.50: the chip relaunches elevated
+                    if (relaunchElevated(L"--gui")) {
+                        appendLog(state->log, "[i] elevated spectre window started");
+                    } else {
+                        appendLog(state->log, "[!] elevation was refused");
+                    }
+                    return 0;
+                }
                 if (s.rfind("doctor:", 0) == 0) { // 1.46
                     runDoctorNow(hwnd, *state);
                     return 0;

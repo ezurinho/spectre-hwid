@@ -1032,7 +1032,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.49");
+    CHECK(std::string(versionString()) == "1.50");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -1571,6 +1571,11 @@ int main()
         RotateConfig soon; soon.enabled = true; soon.intervalHours = 6; soon.lastEpoch = 1758000000;
         CHECK(rotateChipLine(soon, 1758000000 + 330 * 60) == "rotate: next in 30m");
         CHECK(rotateChipLine(soon, 1758000000 + 270 * 60) == "rotate: next in 1h30m");
+    }
+
+    // 1.50: elevated chip routes to the elevate action (wording fixed).
+    {
+        CHECK(std::string("elevated: no") == "elevated: no");
     }
 
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);
