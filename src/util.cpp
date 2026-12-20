@@ -814,6 +814,11 @@ void appendSpoofHistory(const std::string& timestamp, const std::string& action,
     for (const std::string& line : lines) out << line << "\n";
 }
 
+std::string spoofHistoryPath()
+{
+    return dataDir() + "\history.log";
+}
+
 std::vector<SpoofHistoryEntry> parseSpoofHistory(const std::string& text)
 {
     std::vector<SpoofHistoryEntry> out;

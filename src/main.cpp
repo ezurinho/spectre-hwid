@@ -26,13 +26,8 @@ std::string historyPath()
 // 1.26: auto-rotate config lives in rotate.txt; 1.27 moved the file I/O into
 // util so the GUI auto-rotate panel shares the exact same load/save path.
 
-// 1.24: spoof/restore/clean history (one line per run, capped at 200 lines).
-std::string spoofHistoryPath()
-{
-    return dataDir() + "\\history.log";
-}
-
-
+// 1.24: spoof/restore/clean history (one line per run, capped at 200 lines);
+// 1.29: the path helper lives in util so the GUI shares it.
 // 1.12: GUI-subsystem exe. Double-click (no args) opens the window with no
 // terminal; CLI invocations attach to the calling terminal so --help, --audit,
 // --version and friends still print. An elevated CLI relaunch allocates its own
@@ -818,6 +813,7 @@ int main(int argc, char** argv)
             exportCsvPath = argv[++i];
         }
         else if (std::strcmp(arg, "--verify-status") == 0) mode = "verify-status";
+        else if (std::strcmp(arg, "--audit-diff") == 0) mode = "audit-diff"; // 1.29
         else if (std::strcmp(arg, "--backup-save") == 0) {
             if (i + 1 >= argc) { std::printf("[!] --backup-save needs a name\n"); return 1; }
             backupSaveName = argv[++i];
@@ -977,6 +973,51 @@ int main(int argc, char** argv)
         else
             std::printf("[!] could not write %s\n", snapshotPath.c_str());
         return ok ? 0 : 1;
+    }
+    // 1.29: read-only drift report. Unlike --verify this never refreshes the
+    // snapshot, so it can be run repeatedly against the same baseline.
+    if (mode == "audit-diff") {
+        std::ifstream in(widen(dataDir() + "\\audit-last.json"));
+        if (!in) {
+            if (flagJson)
+                std::printf("%s\n", jsonObject({{"command", "audit-diff"}, {"status", "no-snapshot"},
+                                                {"drift", "0"}, {"clean", "false"}}).c_str());
+            else
+                std::printf("[audit-diff] no saved snapshot - run --audit-save or --spoof first\n");
+            return 1;
+        }
+        std::stringstream buffer;
+        buffer << in.rdbuf();
+        const std::vector<AuditEntry> before = parseAuditSnapshotText(buffer.str());
+        if (before.empty()) {
+            if (flagJson)
+                std::printf("%s\n", jsonObject({{"command", "audit-diff"}, {"status", "bad-snapshot"},
+                                                {"drift", "0"}, {"clean", "false"}}).c_str());
+            else
+                std::printf("[audit-diff] snapshot has no entries (broken snapshot)\n");
+            return 1;
+        }
+        const std::vector<VerifyDrift> drift = verifyDrift(before, collectAudit());
+        if (flagJson) {
+            std::vector<std::pair<std::string, std::string>> fields = {
+                {"command", "audit-diff"},
+                {"status", drift.empty() ? "clean" : "drift"},
+                {"drift", std::to_string(drift.size())},
+                {"clean", drift.empty() ? "true" : "false"},
+            };
+            std::string items;
+            for (size_t i = 0; i < drift.size(); ++i) {
+                if (i) items += ",";
+                items += jsonObject({{"device", drift[i].device}, {"before", drift[i].before},
+                                     {"after", drift[i].after}});
+            }
+            fields.push_back({"items", "[" + items + "]"});
+            std::printf("%s\n", jsonObject(fields).c_str());
+        } else {
+            std::printf("[audit-diff] %s\n", verifyVerdict(drift).c_str());
+            for (const VerifyDrift& d : drift) std::printf("  %s\n", verifyLine(d).c_str());
+        }
+        return drift.empty() ? 0 : 3;
     }
     if (mode == "audit-reset") {
         { std::error_code ec; std::filesystem::remove(std::filesystem::path(widen(historyPath())), ec); }

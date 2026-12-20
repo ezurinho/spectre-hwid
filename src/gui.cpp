@@ -56,6 +56,7 @@ constexpr int kIdRotateStatus = 125;
 // 1.28: verify panel (Advanced view) - one-click drift check + staleness line.
 constexpr int kIdVerifyNow = 131;
 constexpr int kIdVerifyStatus = 132;
+constexpr int kIdExportCsv = 133; // 1.29
 constexpr int kIdSlotCombo = 126;
 constexpr int kIdSlotSave = 127;
 constexpr int kIdSlotRestore = 128;
@@ -186,6 +187,7 @@ struct GuiState {
     HWND rotateStatus = nullptr;
     HWND btnVerifyNow = nullptr; // 1.28
     HWND verifyStatus = nullptr; // 1.28
+    HWND btnExportCsv = nullptr; // 1.29
     // 1.27: backup slots panel.
     HWND slotCombo = nullptr;
     HWND btnSlotSave = nullptr;
@@ -1193,6 +1195,7 @@ void updateSummaryAndControls(HWND hwnd, GuiState& state)
     show(state.rotateStatus, adv);
     show(state.btnVerifyNow, adv); // 1.28
     show(state.verifyStatus, adv); // 1.28
+    show(state.btnExportCsv, adv); // 1.29
     show(state.slotCombo, adv);
     show(state.btnSlotSave, adv);
     show(state.btnSlotRestore, adv);
@@ -1416,6 +1419,8 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         state->btnVerifyNow = make(L"BUTTON", L"Verify now",
             BS_OWNERDRAW | WS_TABSTOP, kIdVerifyNow);
         state->verifyStatus = make(L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE | SS_ENDELLIPSIS, kIdVerifyStatus);
+        state->btnExportCsv = make(L"BUTTON", L"Export history CSV",
+            BS_OWNERDRAW | WS_TABSTOP, kIdExportCsv); // 1.29
         state->slotCombo = make(L"COMBOBOX", L"",
             CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP, kIdSlotCombo);
         state->btnSlotSave = make(L"BUTTON", L"Save slot",
@@ -1884,6 +1889,26 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             refreshVerifyStatus(*state);
             return 0;
         }
+        if (id == kIdExportCsv) {
+            // 1.29: dump the shared run history next to the log for the user.
+            const std::string path = "spectre-history.csv";
+            std::ifstream in(widen(spoofHistoryPath()));
+            std::vector<SpoofHistoryEntry> entries;
+            if (in) {
+                std::stringstream buffer;
+                buffer << in.rdbuf();
+                entries = parseSpoofHistory(buffer.str());
+            }
+            std::ofstream out(widen(path), std::ios::binary | std::ios::trunc);
+            if (!out) {
+                appendLog(state->log, "[!] cannot write " + path);
+                return 0;
+            }
+            out << historyCsv(entries);
+            appendLog(state->log, "[export] " + std::to_string(entries.size())
+                + " run(s) -> " + path);
+            return 0;
+        }
         if (id == kIdSlotCombo) {
             if (code == CBN_SELCHANGE) refreshSlotStatus(*state);
             return 0;
@@ -2091,10 +2116,13 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         place(state.rotateStatus, left, rotateStatusY, contentWidth, S(scale, 20));
 
         // 1.28: verify row between the rotate panel and the slots panel.
+        // 1.29: the CSV export rides on the same row, right-aligned.
         const int verifyY = rotateStatusY + S(scale, 28);
+        const int exportW = S(scale, 170);
         place(state.btnVerifyNow, left, verifyY, S(scale, 190), panelRowH);
+        place(state.btnExportCsv, left + contentWidth - exportW, verifyY, exportW, panelRowH);
         place(state.verifyStatus, left + S(scale, 200), verifyY + S(scale, 4),
-            contentWidth - S(scale, 200), S(scale, 20));
+            contentWidth - S(scale, 200) - exportW, S(scale, 20));
         const int verifyStatusY = verifyY + panelRowH + S(scale, 8);
 
         const int slotsY = verifyStatusY + S(scale, 8);
@@ -2238,7 +2266,7 @@ std::vector<int> guiControlIds()
         kIdLog, kIdSummary, kIdAdmin, kIdUpdate, kIdElevate, kIdCopyLog, kIdSaveLog,
         kIdPreview, kIdUpdateApply, kIdTitle, kIdProfileLabel, kIdMode, kIdRgb, kIdTheme,
         kIdRotateToggle, kIdRotateHours, kIdRotateNow, kIdRotateStatus,
-        kIdVerifyNow, kIdVerifyStatus,
+        kIdVerifyNow, kIdVerifyStatus, kIdExportCsv,
         kIdSlotCombo, kIdSlotSave, kIdSlotRestore, kIdSlotDelete, kIdSlotStatus
     };
 }

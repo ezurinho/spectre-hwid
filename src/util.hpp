@@ -154,6 +154,9 @@ struct SpoofHistoryEntry { std::string timestamp; std::string action; std::strin
 std::string spoofHistoryLine(const std::string& timestamp, const std::string& action,
     const std::string& profile, const std::string& seed);
 std::vector<SpoofHistoryEntry> parseSpoofHistory(const std::string& text);
+
+// 1.29: shared history log path (CLI and GUI read the same file).
+std::string spoofHistoryPath();
 // 1.27: --history --json. Stable fields per entry: timestamp, action, profile.
 // Same array-in-a-string convention as the 1.26 --json output (jsonObject).
 std::string historyJson(const std::vector<SpoofHistoryEntry>& entries);
