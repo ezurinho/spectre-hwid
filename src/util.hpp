@@ -157,6 +157,19 @@ std::vector<SpoofHistoryEntry> parseSpoofHistory(const std::string& text);
 // 1.27: --history --json. Stable fields per entry: timestamp, action, profile.
 // Same array-in-a-string convention as the 1.26 --json output (jsonObject).
 std::string historyJson(const std::vector<SpoofHistoryEntry>& entries);
+
+// 1.28: history as CSV for spreadsheets. Header row first, RFC 4180 quoting
+// (a quote inside a field doubles), same field order as historyJson.
+std::string historyCsv(const std::vector<SpoofHistoryEntry>& entries);
+
+// 1.28: parses the audit snapshot --audit-json writes (flat scan over
+// "label"/"value" pairs, labels unique). Returns what it could recover; an
+// empty result means the snapshot is missing or malformed.
+std::vector<AuditEntry> parseAuditSnapshotText(const std::string& text);
+
+// 1.28: human line for the verify panel: "last verify 2h 5m ago" / "never
+// verified". Pure so tests pin the wording.
+std::string verifyAgeLine(long long now, long long lastEpoch);
 // Appends one capped line to %ProgramData%\Spectre\history.log (real I/O).
 void appendSpoofHistory(const std::string& timestamp, const std::string& action,
     const std::string& profile, const std::string& seed);

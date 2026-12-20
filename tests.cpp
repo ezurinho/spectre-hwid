@@ -1023,7 +1023,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.27");
+    CHECK(std::string(versionString()) == "1.28");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -1351,6 +1351,47 @@ int main()
         const BackupHealth missing = backupSlotHealth("tests-no-such-slot-1.27");
         CHECK(!missing.present);
         CHECK(missing.line == "no slot saved yet");
+    }
+
+    // 1.28: history CSV export (RFC 4180 quoting).
+    {
+        const std::string csv = historyCsv({});
+        CHECK(csv == "timestamp,action,profile,seed\n");
+        std::vector<SpoofHistoryEntry> runs = {
+            {"2026-12-20 10:00:00", "spoof", "legit", "abc"},
+            {"2026-12-20 11:30:00", "spoof-failed", "say \"hi\"", "s,eed"}
+        };
+        const std::string out = historyCsv(runs);
+        CHECK(out.find("\"2026-12-20 10:00:00\",\"spoof\",\"legit\",\"abc\"\n") != std::string::npos);
+        CHECK(out.find("\"say \"\"hi\"\"\",\"s,eed\"\n") != std::string::npos);
+        CHECK(out.rfind("timestamp,action,profile,seed\n", 0) == 0);
+        CHECK(std::count(out.begin(), out.end(), '\n') == 3);
+    }
+
+    // 1.28: audit snapshot parser (valid, malformed, escapes).
+    {
+        const std::string snap = "{\"entries\":[{\"label\":\"disk0\",\"value\":\"ABC-123\",\"present\":true}, "
+            "{\"label\":\"gpu\",\"value\":\"(not set)\",\"present\":false}]}";
+        const std::vector<AuditEntry> parsed = parseAuditSnapshotText(snap);
+        CHECK(parsed.size() == 2);
+        CHECK(parsed[0].label == "disk0" && parsed[0].value == "ABC-123" && parsed[0].present);
+        CHECK(parsed[1].label == "gpu" && parsed[1].value == "(not set)" && !parsed[1].present);
+        CHECK(parseAuditSnapshotText("").empty());
+        CHECK(parseAuditSnapshotText("no json here").empty());
+        // JSON escaping: a literal backslash arrives as two characters.
+        const std::vector<AuditEntry> one = parseAuditSnapshotText("{\"label\":\"a\\\\b\",\"value\":\"x\"}");
+        CHECK(one.size() == 1 && one[0].label == "a\\b");
+    }
+
+    // 1.28: verify staleness line.
+    {
+        CHECK(verifyAgeLine(1000, 0) == "never verified");
+        CHECK(verifyAgeLine(1000, 1000) == "last verify just now");
+        CHECK(verifyAgeLine(1000, 950) == "last verify just now");
+        CHECK(verifyAgeLine(1000 + 5 * 60, 1000) == "last verify 5m ago");
+        CHECK(verifyAgeLine(1000 + 3 * 3600 + 15 * 60, 1000) == "last verify 3h 15m ago");
+        CHECK(verifyAgeLine(1000 + 50 * 86400, 1000) == "last verify 50d ago");
+        CHECK(verifyAgeLine(500, 1000) == "last verify (clock skew)");
     }
 
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);

@@ -53,6 +53,9 @@ constexpr int kIdRotateToggle = 122;
 constexpr int kIdRotateHours = 123;
 constexpr int kIdRotateNow = 124;
 constexpr int kIdRotateStatus = 125;
+// 1.28: verify panel (Advanced view) - one-click drift check + staleness line.
+constexpr int kIdVerifyNow = 131;
+constexpr int kIdVerifyStatus = 132;
 constexpr int kIdSlotCombo = 126;
 constexpr int kIdSlotSave = 127;
 constexpr int kIdSlotRestore = 128;
@@ -181,6 +184,8 @@ struct GuiState {
     HWND rotateHours = nullptr;
     HWND btnRotateNow = nullptr;
     HWND rotateStatus = nullptr;
+    HWND btnVerifyNow = nullptr; // 1.28
+    HWND verifyStatus = nullptr; // 1.28
     // 1.27: backup slots panel.
     HWND slotCombo = nullptr;
     HWND btnSlotSave = nullptr;
@@ -443,6 +448,19 @@ void refreshRotateStatus(GuiState& state)
     const std::string text = rotateStatusLine(c, static_cast<long long>(std::time(nullptr)));
     SetWindowTextW(state.rotateStatus, toWide(text).c_str());
     InvalidateRect(state.rotateStatus, nullptr, FALSE);
+}
+
+void refreshVerifyStatus(GuiState& state)
+{
+    if (!state.verifyStatus) return;
+    // Reads the epoch file the CLI doVerify writes, so GUI and CLI share one
+    // staleness clock (pure wording via verifyAgeLine, tested).
+    std::ifstream in(widen(dataDir() + "\\verify-last.txt").c_str());
+    long long last = 0;
+    if (in) in >> last;
+    const std::string text = verifyAgeLine(static_cast<long long>(std::time(nullptr)), last);
+    SetWindowTextW(state.verifyStatus, toWide(text).c_str());
+    InvalidateRect(state.verifyStatus, nullptr, FALSE);
 }
 
 void fillRotatePanel(GuiState& state)
@@ -1173,6 +1191,8 @@ void updateSummaryAndControls(HWND hwnd, GuiState& state)
     show(state.rotateHours, adv);
     show(state.btnRotateNow, adv);
     show(state.rotateStatus, adv);
+    show(state.btnVerifyNow, adv); // 1.28
+    show(state.verifyStatus, adv); // 1.28
     show(state.slotCombo, adv);
     show(state.btnSlotSave, adv);
     show(state.btnSlotRestore, adv);
@@ -1392,6 +1412,10 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         state->btnRotateNow = make(L"BUTTON", L"Rotate now",
             BS_OWNERDRAW | WS_TABSTOP, kIdRotateNow);
         state->rotateStatus = make(L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE | SS_ENDELLIPSIS, kIdRotateStatus);
+        // 1.28: verify panel.
+        state->btnVerifyNow = make(L"BUTTON", L"Verify now",
+            BS_OWNERDRAW | WS_TABSTOP, kIdVerifyNow);
+        state->verifyStatus = make(L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE | SS_ENDELLIPSIS, kIdVerifyStatus);
         state->slotCombo = make(L"COMBOBOX", L"",
             CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP, kIdSlotCombo);
         state->btnSlotSave = make(L"BUTTON", L"Save slot",
@@ -1462,6 +1486,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         fillProfiles(*state);
         fillRotatePanel(*state);
         fillSlots(*state, "");
+        refreshVerifyStatus(*state); // 1.28: start with the real staleness line
         updateSummaryAndControls(hwnd, *state);
         startUpdateCheckAsync(hwnd); // 1.17: silent launch check
         return 0;
@@ -1825,6 +1850,40 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             refreshRotateStatus(*state);
             return 0;
         }
+        if (id == kIdVerifyNow) {
+            // 1.28: same check the CLI --verify runs, reported to the log box.
+            std::ifstream in(widen(dataDir() + "\\audit-last.json").c_str());
+            if (!in) {
+                appendLog(state->log, "[verify] no saved audit snapshot - run a spoof first");
+                return 0;
+            }
+            std::stringstream buffer;
+            buffer << in.rdbuf();
+            const std::vector<AuditEntry> before = parseAuditSnapshotText(buffer.str());
+            if (before.empty()) {
+                appendLog(state->log, "[verify] snapshot has no entries (broken snapshot)");
+                return 0;
+            }
+            const std::vector<AuditEntry> after = collectAudit();
+            const std::vector<VerifyDrift> drift = verifyDrift(before, after);
+            // Same refresh semantics as the CLI: the next verify measures from now.
+            {
+                std::ofstream out(widen(dataDir() + "\\audit-last.json").c_str(),
+                    std::ios::binary | std::ios::trunc);
+                if (out) out << auditJson(after);
+                std::ofstream stamp(widen(dataDir() + "\\verify-last.txt").c_str(),
+                    std::ios::binary | std::ios::trunc);
+                if (stamp) stamp << std::time(nullptr);
+            }
+            if (drift.empty()) {
+                appendLog(state->log, "[verify] clean - no drift since the last check");
+            } else {
+                appendLog(state->log, "[verify] DRIFT detected:");
+                for (const VerifyDrift& d : drift) appendLog(state->log, "  " + verifyLine(d));
+            }
+            refreshVerifyStatus(*state);
+            return 0;
+        }
         if (id == kIdSlotCombo) {
             if (code == CBN_SELCHANGE) refreshSlotStatus(*state);
             return 0;
@@ -2031,7 +2090,14 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         const int rotateStatusY = rotateY + panelRowH + S(scale, 8);
         place(state.rotateStatus, left, rotateStatusY, contentWidth, S(scale, 20));
 
-        const int slotsY = rotateStatusY + S(scale, 28);
+        // 1.28: verify row between the rotate panel and the slots panel.
+        const int verifyY = rotateStatusY + S(scale, 28);
+        place(state.btnVerifyNow, left, verifyY, S(scale, 190), panelRowH);
+        place(state.verifyStatus, left + S(scale, 200), verifyY + S(scale, 4),
+            contentWidth - S(scale, 200), S(scale, 20));
+        const int verifyStatusY = verifyY + panelRowH + S(scale, 8);
+
+        const int slotsY = verifyStatusY + S(scale, 8);
         place(state.slotCombo, left, slotsY, S(scale, 180), S(scale, 220));
         const int slotW = (contentWidth - S(scale, 190) - gap * 2) / 3;
         place(state.btnSlotSave, left + S(scale, 190), slotsY, slotW, panelRowH);
@@ -2172,6 +2238,7 @@ std::vector<int> guiControlIds()
         kIdLog, kIdSummary, kIdAdmin, kIdUpdate, kIdElevate, kIdCopyLog, kIdSaveLog,
         kIdPreview, kIdUpdateApply, kIdTitle, kIdProfileLabel, kIdMode, kIdRgb, kIdTheme,
         kIdRotateToggle, kIdRotateHours, kIdRotateNow, kIdRotateStatus,
+        kIdVerifyNow, kIdVerifyStatus,
         kIdSlotCombo, kIdSlotSave, kIdSlotRestore, kIdSlotDelete, kIdSlotStatus
     };
 }
@@ -2361,7 +2428,7 @@ int renderGui(const std::string& dir)
     struct Shot { int w; int h; const char* name; bool advanced; };
     const Shot shots[] = {
         { 720, 640, "spectre-124-simple.bmp", false },
-        { 960, 700, "spectre-124-advanced.bmp", true },
+        { 960, 860, "spectre-124-advanced.bmp", true },
         { 420, 700, "spectre-124-narrow.bmp", false },
     };
     for (const Shot& shot : shots) {

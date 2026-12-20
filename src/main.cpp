@@ -459,40 +459,8 @@ bool doVerify(bool jsonOut)
     }
     std::stringstream buffer;
     buffer << in.rdbuf();
-    const std::string text = buffer.str();
-
-    // Parse the same "label"/"value"/"present" JSON the --audit-json command
-    // writes; labels are unique, so a flat scan is enough.
-    std::vector<AuditEntry> before;
-    size_t pos = 0;
-    auto readString = [&](size_t cursor, std::string& out) -> size_t {
-        // Returns the position just past the closing quote, or npos on failure.
-        size_t quote = text.find('"', cursor);
-        if (quote == std::string::npos) return std::string::npos;
-        ++quote;
-        out.clear();
-        while (quote < text.size()) {
-            const char c = text[quote];
-            if (c == '\\' && quote + 1 < text.size()) { out.push_back(text[quote + 1]); quote += 2; continue; }
-            if (c == '"') { cursor = quote + 1; return cursor; }
-            out.push_back(c);
-            ++quote;
-        }
-        return std::string::npos;
-    };
-    while ((pos = text.find("\"label\"", pos)) != std::string::npos) {
-        size_t cursor = pos + 7;
-        std::string label;
-        cursor = readString(cursor, label);
-        if (cursor == std::string::npos) break;
-        const size_t valuePos = text.find("\"value\"", cursor);
-        if (valuePos == std::string::npos) break;
-        std::string value;
-        size_t vcur = readString(valuePos + 7, value);
-        if (vcur == std::string::npos) break;
-        before.push_back(AuditEntry{label, value, !auditValueMissing(value)});
-        pos = vcur;
-    }
+    // 1.28: the parser is shared with the GUI verify button (pure, tested).
+    const std::vector<AuditEntry> before = parseAuditSnapshotText(buffer.str());
     if (before.empty()) {
         if (jsonOut)
             std::printf("%s\n", jsonObject({
@@ -512,6 +480,12 @@ bool doVerify(bool jsonOut)
         ensureDir(dataDir());
         std::ofstream out(widen(snapshotPath), std::ios::binary | std::ios::trunc);
         if (out) out << auditJson(after);
+    }
+    // 1.28: staleness record for --verify-status / the GUI verify panel.
+    {
+        ensureDir(dataDir());
+        std::ofstream out(widen(dataDir() + "\\verify-last.txt"), std::ios::binary | std::ios::trunc);
+        if (out) out << std::time(nullptr);
     }
     if (jsonOut) {
         std::vector<std::pair<std::string, std::string>> fields = {
@@ -535,6 +509,50 @@ bool doVerify(bool jsonOut)
             std::printf("  (snapshot refreshed at %s)\n", snapshotPath.c_str());
     }
     return drift.empty();
+}
+
+// 1.28: dump the full spoof history as CSV (RFC 4180 quoting).
+bool doExportCsv(const std::string& path)
+{
+    std::ifstream in(widen(spoofHistoryPath()));
+    std::vector<SpoofHistoryEntry> entries;
+    if (in) {
+        std::stringstream buffer;
+        buffer << in.rdbuf();
+        entries = parseSpoofHistory(buffer.str());
+    }
+    std::ofstream out(widen(path), std::ios::binary | std::ios::trunc);
+    if (!out) {
+        std::printf("[!] cannot write %s\n", path.c_str());
+        return false;
+    }
+    out << historyCsv(entries);
+    std::printf("[export] %zu run(s) -> %s\n", entries.size(), path.c_str());
+    return true;
+}
+
+// 1.28: when did verify last run? Reads the epoch file doVerify writes.
+long long lastVerifyEpoch()
+{
+    std::ifstream in(widen(dataDir() + "\\verify-last.txt"));
+    if (!in) return 0;
+    long long epoch = 0;
+    in >> epoch;
+    return epoch;
+}
+
+// 1.28: staleness line for the verify schedule, human or JSON.
+bool doVerifyStatus(bool jsonOut)
+{
+    const long long now = static_cast<long long>(std::time(nullptr));
+    const long long last = lastVerifyEpoch();
+    if (jsonOut)
+        std::printf("%s\n", jsonObject({{"command", "verify-status"},
+                                        {"last", std::to_string(last)},
+                                        {"age", std::to_string(last > 0 ? now - last : -1)}}).c_str());
+    else
+        std::printf("[verify] %s\n", verifyAgeLine(now, last).c_str());
+    return true;
 }
 
 // 1.26: show the auto-rotate configuration and whether a rotation is due.
@@ -760,6 +778,10 @@ int main(int argc, char** argv)
     bool flagRotateEnable = false;
     bool flagRotateDisable = false;
     int rotateHours = 0;
+    // 1.28: continuous drift watch + history CSV export.
+    bool flagWatch = false;
+    int watchInterval = 300;
+    std::string exportCsvPath;
     std::string backupSaveName;
     std::string backupRestoreName;
 
@@ -786,6 +808,16 @@ int main(int argc, char** argv)
             rotateHours = std::atoi(argv[++i]);
         }
         else if (std::strcmp(arg, "--rotate-status") == 0) mode = "rotate-status";
+        else if (std::strcmp(arg, "--watch") == 0) { flagWatch = true; mode = "verify"; }
+        else if (std::strcmp(arg, "--watch-interval") == 0) {
+            if (i + 1 >= argc) { std::printf("[!] --watch-interval needs seconds (30-3600)\n"); return 1; }
+            watchInterval = std::atoi(argv[++i]);
+        }
+        else if (std::strcmp(arg, "--export-csv") == 0) {
+            if (i + 1 >= argc) { std::printf("[!] --export-csv needs a path\n"); return 1; }
+            exportCsvPath = argv[++i];
+        }
+        else if (std::strcmp(arg, "--verify-status") == 0) mode = "verify-status";
         else if (std::strcmp(arg, "--backup-save") == 0) {
             if (i + 1 >= argc) { std::printf("[!] --backup-save needs a name\n"); return 1; }
             backupSaveName = argv[++i];
@@ -1195,7 +1227,26 @@ int main(int argc, char** argv)
     if (mode == "render-gui") return renderGui(renderDir.empty() ? "." : renderDir);
     if (mode == "doctor") return doDoctor(flagJson) ? 0 : 1;
     if (mode == "history") return doHistory(flagJson) ? 0 : 1;
-    if (mode == "verify") return doVerify(flagJson) ? 0 : 3;
+    if (!exportCsvPath.empty()) return doExportCsv(exportCsvPath) ? 0 : 1;
+    if (mode == "verify-status") return doVerifyStatus(flagJson) ? 0 : 1;
+    if (mode == "verify") {
+        if (flagWatch) {
+            // 1.28: continuous drift watch. Each cycle is a full --verify
+            // (which refreshes the snapshot); drift exits 3 immediately so a
+            // scheduled task can alert. Interval clamped 30-3600 s, default 300.
+            if (watchInterval < 30) watchInterval = 30;
+            if (watchInterval > 3600) watchInterval = 3600;
+            std::printf("[watch] drift check every %ds - Ctrl+C stops\n", watchInterval);
+            std::fflush(stdout);
+            for (;;) {
+                const bool clean = doVerify(flagJson);
+                std::fflush(stdout);
+                if (!clean) return 3;
+                Sleep(static_cast<DWORD>(watchInterval) * 1000u);
+            }
+        }
+        return doVerify(flagJson) ? 0 : 3;
+    }
     if (mode == "rotate-status") return doRotateStatus() ? 0 : 1;
     if (flagRotateEnable || flagRotateDisable) return doRotateEnable(flagRotateEnable, rotateHours) ? 0 : 1;
     if (mode == "backup-list") return doBackupList(flagJson) ? 0 : 1;

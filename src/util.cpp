@@ -1127,6 +1127,75 @@ std::string verifyVerdict(const std::vector<VerifyDrift>& drift)
 
 // ===== 1.27: --history --json =====
 
+std::string historyCsv(const std::vector<SpoofHistoryEntry>& entries)
+{
+    std::string out = "timestamp,action,profile,seed\n";
+    auto field = [](std::string v) {
+        std::string q = "\"";
+        for (const char c : v) {
+            if (c == '"') q += "\"\"";
+            else q.push_back(c);
+        }
+        return q + "\"";
+    };
+    for (const SpoofHistoryEntry& e : entries) {
+        out += field(e.timestamp) + "," + field(e.action) + "," + field(e.profile) + ","
+            + field(e.seed) + "\n";
+    }
+    return out;
+}
+
+std::vector<AuditEntry> parseAuditSnapshotText(const std::string& text)
+{
+    std::vector<AuditEntry> out;
+    size_t pos = 0;
+    auto readString = [&](size_t cursor, std::string& value) -> size_t {
+        // Returns the position just past the closing quote, or npos on failure.
+        size_t quote = text.find('"', cursor);
+        if (quote == std::string::npos) return std::string::npos;
+        ++quote;
+        value.clear();
+        while (quote < text.size()) {
+            const char c = text[quote];
+            if (c == '\\' && quote + 1 < text.size()) { value.push_back(text[quote + 1]); quote += 2; continue; }
+            if (c == '"') { return quote + 1; }
+            value.push_back(c);
+            ++quote;
+        }
+        return std::string::npos;
+    };
+    while ((pos = text.find("\"label\"", pos)) != std::string::npos) {
+        size_t cursor = pos + 7;
+        std::string label;
+        cursor = readString(cursor, label);
+        if (cursor == std::string::npos) break;
+        const size_t valuePos = text.find("\"value\"", cursor);
+        if (valuePos == std::string::npos) break;
+        std::string value;
+        const size_t vcur = readString(valuePos + 7, value);
+        if (vcur == std::string::npos) break;
+        out.push_back(AuditEntry{label, value, !auditValueMissing(value)});
+        pos = vcur;
+    }
+    return out;
+}
+
+std::string verifyAgeLine(long long now, long long lastEpoch)
+{
+    if (lastEpoch <= 0) return "never verified";
+    if (now < lastEpoch) return "last verify (clock skew)";
+    const long long age = now - lastEpoch;
+    if (age < 90) return "last verify just now";
+    char buf[64]{};
+    if (age < 90 * 60)
+        std::snprintf(buf, sizeof(buf), "last verify %lldm ago", age / 60);
+    else if (age < 48 * 3600)
+        std::snprintf(buf, sizeof(buf), "last verify %lldh %lldm ago", age / 3600, (age % 3600) / 60);
+    else
+        std::snprintf(buf, sizeof(buf), "last verify %lldd ago", age / 86400);
+    return buf;
+}
+
 std::string historyJson(const std::vector<SpoofHistoryEntry>& entries)
 {
     std::string items;
