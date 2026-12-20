@@ -463,24 +463,26 @@ bool doVerify(bool jsonOut)
     // writes; labels are unique, so a flat scan is enough.
     std::vector<AuditEntry> before;
     size_t pos = 0;
-    auto readString = [&](size_t& cursor, std::string& out) -> bool {
+    auto readString = [&](size_t cursor, std::string& out) -> size_t {
+        // Returns the position just past the closing quote, or npos on failure.
         size_t quote = text.find('"', cursor);
-        if (quote == std::string::npos) return false;
+        if (quote == std::string::npos) return std::string::npos;
         ++quote;
         out.clear();
         while (quote < text.size()) {
             const char c = text[quote];
             if (c == '\\' && quote + 1 < text.size()) { out.push_back(text[quote + 1]); quote += 2; continue; }
-            if (c == '"') { cursor = quote + 1; return true; }
+            if (c == '"') { cursor = quote + 1; return cursor; }
             out.push_back(c);
             ++quote;
         }
-        return false;
+        return std::string::npos;
     };
     while ((pos = text.find("\"label\"", pos)) != std::string::npos) {
         size_t cursor = pos + 7;
         std::string label;
-        if (!readString(cursor, label)) break;
+        cursor = readString(cursor, label);
+        if (cursor == std::string::npos) break;
         const size_t valuePos = text.find("\"value\"", cursor);
         if (valuePos == std::string::npos) break;
         std::string value;
