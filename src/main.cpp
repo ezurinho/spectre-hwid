@@ -551,13 +551,16 @@ bool doVerifyStatus(bool jsonOut)
 }
 
 // 1.26: show the auto-rotate configuration and whether a rotation is due.
-bool doRotateStatus()
+bool doRotateStatus(bool jsonOut)
 {
     RotateConfig c;
     loadRotateConfigFile(c);
     const long long now = static_cast<long long>(std::time(nullptr));
-    std::printf("[rotate] %s\n", rotateStatusLine(c, now).c_str());
-    if (rotateDue(c, now)) std::printf("  a rotation is due - run --spoof --new-identity\n");
+    if (jsonOut) std::printf("%s\n", rotateStatusJson(c, now).c_str());
+    else {
+        std::printf("[rotate] %s\n", rotateStatusLine(c, now).c_str());
+        if (rotateDue(c, now)) std::printf("  a rotation is due - run --spoof --new-identity\n");
+    }
     return true;
 }
 
@@ -1288,7 +1291,7 @@ int main(int argc, char** argv)
         }
         return doVerify(flagJson) ? 0 : 3;
     }
-    if (mode == "rotate-status") return doRotateStatus() ? 0 : 1;
+    if (mode == "rotate-status") return doRotateStatus(flagJson) ? 0 : 1;
     if (flagRotateEnable || flagRotateDisable) return doRotateEnable(flagRotateEnable, rotateHours) ? 0 : 1;
     if (mode == "backup-list") return doBackupList(flagJson) ? 0 : 1;
     if (!backupSaveName.empty()) return doBackupSave(backupSaveName) ? 0 : 1;

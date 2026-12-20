@@ -157,6 +157,10 @@ std::vector<SpoofHistoryEntry> parseSpoofHistory(const std::string& text);
 
 // 1.29: shared history log path (CLI and GUI read the same file).
 std::string spoofHistoryPath();
+
+// 1.30: epoch of the last completed verify (0 = never). Every --verify and
+// the GUI Verify now stamp %ProgramData%/Spectre/verify-last.txt.
+long long lastVerifyEpoch();
 // 1.27: --history --json. Stable fields per entry: timestamp, action, profile.
 // Same array-in-a-string convention as the 1.26 --json output (jsonObject).
 std::string historyJson(const std::vector<SpoofHistoryEntry>& entries);
@@ -169,6 +173,13 @@ std::string historyCsv(const std::vector<SpoofHistoryEntry>& entries);
 // "label"/"value" pairs, labels unique). Returns what it could recover; an
 // empty result means the snapshot is missing or malformed.
 std::vector<AuditEntry> parseAuditSnapshotText(const std::string& text);
+
+// 1.30: machine-readable rotate status. Same fields the human line carries.
+std::string rotateStatusJson(const RotateConfig& c, long long nowEpoch);
+
+// 1.30: tone bucket for the GUI verify chip from the last verify epoch:
+// 0 muted (never verified), 1 success (under 24 h), 2 warning (older).
+int verifyChipTone(long long nowEpoch, long long lastEpoch);
 
 // 1.28: human line for the verify panel: "last verify 2h 5m ago" / "never
 // verified". Pure so tests pin the wording.

@@ -814,6 +814,15 @@ void appendSpoofHistory(const std::string& timestamp, const std::string& action,
     for (const std::string& line : lines) out << line << "\n";
 }
 
+long long lastVerifyEpoch()
+{
+    std::ifstream in(widen(dataDir() + "\verify-last.txt"));
+    if (!in) return 0;
+    long long epoch = 0;
+    in >> epoch;
+    return epoch;
+}
+
 std::string spoofHistoryPath()
 {
     return dataDir() + "\history.log";
@@ -1183,6 +1192,30 @@ std::vector<AuditEntry> parseAuditSnapshotText(const std::string& text)
         pos = vcur;
     }
     return out;
+}
+
+std::string rotateStatusJson(const RotateConfig& c, long long nowEpoch)
+{
+    const bool due = rotateDue(c, nowEpoch);
+    std::vector<std::pair<std::string, std::string>> fields = {
+        {"command", "rotate-status"},
+        {"enabled", c.enabled ? "true" : "false"},
+        {"interval_hours", std::to_string(c.intervalHours)},
+        {"due", due ? "true" : "false"},
+    };
+    fields.push_back({"last", std::to_string(c.lastEpoch)});
+    std::string human = rotateStatusLine(c, nowEpoch);
+    // JSON-safe: strip quotes if a future wording ever grows one.
+    std::string safe;
+    for (const char ch : human) { if (ch != '"') safe.push_back(ch); }
+    fields.push_back({"status", safe});
+    return jsonObject(fields);
+}
+
+int verifyChipTone(long long nowEpoch, long long lastEpoch)
+{
+    if (lastEpoch <= 0 || nowEpoch < lastEpoch) return 0; // never / clock skew -> muted
+    return (nowEpoch - lastEpoch) < 24 * 3600LL ? 1 : 2;
 }
 
 std::string verifyAgeLine(long long now, long long lastEpoch)

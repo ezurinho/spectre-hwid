@@ -1023,7 +1023,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.29");
+    CHECK(std::string(versionString()) == "1.30");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -1392,6 +1392,30 @@ int main()
         CHECK(verifyAgeLine(1000 + 3 * 3600 + 15 * 60, 1000) == "last verify 3h 15m ago");
         CHECK(verifyAgeLine(1000 + 50 * 86400, 1000) == "last verify 50d ago");
         CHECK(verifyAgeLine(500, 1000) == "last verify (clock skew)");
+    }
+
+    // 1.30: rotate-status JSON + verify chip tone.
+    {
+        using namespace spectre;
+        RotateConfig off;
+        off.enabled = false; off.intervalHours = 0; off.lastEpoch = 0;
+        const long long epoch = 1800000000LL; // hour math needs a real-scale clock
+        const std::string jOff = rotateStatusJson(off, epoch);
+        CHECK(jOff.find("\"enabled\":\"false\"") != std::string::npos);
+        CHECK(jOff.find("\"due\":\"false\"") != std::string::npos);
+        CHECK(jOff.find("auto-rotate off") != std::string::npos);
+        RotateConfig on;
+        on.enabled = true; on.intervalHours = 6; on.lastEpoch = epoch - 7 * 3600; // past due
+        const std::string jDue = rotateStatusJson(on, epoch);
+        CHECK(jDue.find("\"due\":\"true\"") != std::string::npos);
+        CHECK(jDue.find("\"interval_hours\":6") != std::string::npos); // numeric values stay bare
+        CHECK(jDue.find("due now") != std::string::npos);
+        on.lastEpoch = epoch - 3600; // 1h into a 6h cycle
+        CHECK(rotateStatusJson(on, epoch).find("\"due\":\"false\"") != std::string::npos);
+        CHECK(verifyChipTone(epoch, 0) == 0);
+        CHECK(verifyChipTone(epoch, epoch - 3600) == 1);      // fresh
+        CHECK(verifyChipTone(epoch, epoch - 25 * 3600) == 2); // stale
+        CHECK(verifyChipTone(epoch - 1, epoch) == 0);         // clock skew -> muted
     }
 
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);

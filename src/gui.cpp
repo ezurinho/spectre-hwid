@@ -457,9 +457,7 @@ void refreshVerifyStatus(GuiState& state)
     if (!state.verifyStatus) return;
     // Reads the epoch file the CLI doVerify writes, so GUI and CLI share one
     // staleness clock (pure wording via verifyAgeLine, tested).
-    std::ifstream in(widen(dataDir() + "\\verify-last.txt").c_str());
-    long long last = 0;
-    if (in) in >> last;
+    const long long last = lastVerifyEpoch();
     const std::string text = verifyAgeLine(static_cast<long long>(std::time(nullptr)), last);
     SetWindowTextW(state.verifyStatus, toWide(text).c_str());
     InvalidateRect(state.verifyStatus, nullptr, FALSE);
@@ -715,9 +713,23 @@ void contentMetrics(int width, int dpi, int& left, int& contentWidth)
     left = (width - w) / 2;
 }
 
+// 1.30: the verify chip rides next to the two fixed chips. Reads the shared
+// verify-last epoch, tone via the pure verifyChipTone bucket.
+std::vector<GuiChip> verifyStatusChip()
+{
+    const long long epoch = static_cast<long long>(std::time(nullptr));
+    const long long last = lastVerifyEpoch();
+    const int tone = verifyChipTone(epoch, last);
+    const std::string text = verifyAgeLine(epoch, last);
+    const GuiTone toneId = tone == 1 ? GuiToneSuccess : (tone == 2 ? GuiToneWarning : GuiToneMuted);
+    return { GuiChip{ text, toneId } };
+}
+
 int chipsReservedWidth(HWND hwnd, const GuiState& state)
 {
-    const std::vector<GuiChip> chips = guiStatusChips(state.adminFlag, state.backupExists);
+    std::vector<GuiChip> chips = guiStatusChips(state.adminFlag, state.backupExists);
+    const std::vector<GuiChip> verifyChip = verifyStatusChip(); // 1.30
+    chips.insert(chips.end(), verifyChip.begin(), verifyChip.end());
     HDC dc = GetDC(hwnd);
     if (!dc) return 0;
     const ChipLayout layout = measureChips(dc, state.bodyFont, chips, state.dpi);
@@ -763,7 +775,9 @@ void drawChips(HWND hwnd, GuiState& state, HDC dc)
     GetClientRect(hwnd, &client);
     int left = 0, contentWidth = 0;
     contentMetrics(client.right - client.left, state.dpi, left, contentWidth);
-    const std::vector<GuiChip> chips = guiStatusChips(state.adminFlag, state.backupExists);
+    std::vector<GuiChip> chips = guiStatusChips(state.adminFlag, state.backupExists);
+    const std::vector<GuiChip> verifyChip = verifyStatusChip(); // 1.30
+    chips.insert(chips.end(), verifyChip.begin(), verifyChip.end());
     const ChipLayout cl = measureChips(dc, state.bodyFont, chips, state.dpi);
     int x = left + contentWidth - cl.total;
     const int top = S(state.dpi, 14);
@@ -2278,6 +2292,7 @@ std::vector<GuiChip> guiStatusChips(bool admin, bool backupExists)
         GuiChip{ backupExists ? "backup: present" : "backup: none", backupExists ? GuiToneSuccess : GuiToneMuted }
     };
 }
+
 
 std::string guiModeLabel(bool advanced)
 {
