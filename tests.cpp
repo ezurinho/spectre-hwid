@@ -1017,7 +1017,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.25");
+    CHECK(std::string(versionString()) == "1.26");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -1169,6 +1169,127 @@ int main()
         CHECK(entries[1].action == "restore" && entries[1].profile == "backup" && entries[1].seed.empty());
         CHECK(parseSpoofHistory("").empty());
         CHECK(parseSpoofHistory("\n\n").empty());
+    }
+
+    // 1.26: auto-rotate config, schedule math and status line (pure helpers).
+    {
+        RotateConfig c;
+        c.enabled = true;
+        c.intervalHours = 48;
+        c.lastEpoch = 1734600000;
+        const std::string line = rotateConfigLine(c);
+        CHECK(line == "enabled=1 hours=48 last=1734600000");
+        RotateConfig parsed;
+        CHECK(rotateConfigParse(line, parsed));
+        CHECK(parsed.enabled && parsed.intervalHours == 48 && parsed.lastEpoch == 1734600000);
+        CHECK(rotateConfigParse("enabled=0 hours=7 last=5", parsed));
+        CHECK(!parsed.enabled && parsed.intervalHours == 7 && parsed.lastEpoch == 5);
+        CHECK(rotateConfigParse("garbage", parsed) == false);
+        CHECK(rotateConfigParse("", parsed) == false);
+        // partial line: enabled only, the rest back to defaults
+        CHECK(rotateConfigParse("enabled=1", parsed) && parsed.intervalHours == 0);
+
+        // not enabled -> never due, even with a huge elapsed time
+        RotateConfig off;
+        off.enabled = false;
+        off.intervalHours = 6;
+        off.lastEpoch = 1;
+        CHECK(!rotateDue(off, 999999999));
+        // fail closed: enabled with a non-positive interval is never due
+        RotateConfig bad{true, 0, 1};
+        CHECK(!rotateDue(bad, 999999999));
+        bad.intervalHours = -3;
+        CHECK(!rotateDue(bad, 999999999));
+        // never spoofed under this config -> due on the first check
+        RotateConfig fresh{true, 6, 0};
+        CHECK(rotateDue(fresh, 1734600000));
+        // interval math: 48h = 172800s
+        RotateConfig due{true, 48, 1734600000};
+        CHECK(rotateDue(due, 1734600000 + 172799) == false);
+        CHECK(rotateDue(due, 1734600000 + 172800) == true);
+        CHECK(rotateDue(due, 1734600000 + 172800 + 5000) == true);
+        // clock moved back: elapsed negative -> not due (fail closed)
+        CHECK(rotateDue(due, 1734600000 - 10) == false);
+
+        CHECK(rotateStatusLine(off, 1000)
+            == "auto-rotate off (set it with --rotate-enable --rotate-hours N)");
+        RotateConfig noSpoof{true, 6, 0};
+        CHECK(rotateStatusLine(noSpoof, 1000).find("no spoof recorded yet") != std::string::npos);
+        CHECK(rotateStatusLine(due, 1734600000 + 200000).find("due now") != std::string::npos);
+        const std::string waiting = rotateStatusLine(due, 1734600000 + 3600);
+        CHECK(waiting.find("next in 47h") != std::string::npos);
+    }
+
+    // 1.26: drift verification helpers (pure).
+    {
+        CHECK(verifyDeviceClass("disk0 serial") == "disk");
+        CHECK(verifyDeviceClass("disk3 storage") == "disk");
+        CHECK(verifyDeviceClass("smbios System UUID") == "smbios");
+        CHECK(verifyDeviceClass("Volume C:") == "volume");
+        CHECK(verifyDeviceClass("NIC Intel(R) Ethernet") == "mac");
+        CHECK(verifyDeviceClass("registry MachineGuid") == "registry");
+        CHECK(verifyDeviceClass("Hostname") == "hostname");
+        // hardware-backed labels stay out of verification
+        CHECK(verifyDeviceClass("hw BIOS") == "other");
+        CHECK(verifyDeviceClass("hw USB disk") == "other");
+        CHECK(verifyDeviceClass("trace EAC logs") == "other");
+
+        std::vector<AuditEntry> before = {
+            {"registry MachineGuid", "aaaa", true},
+            {"Volume C:", "11112222", true},
+            {"NIC Realtek", "aa:bb:cc:11:22:33", true},
+            {"hw BIOS", "AMI 1.0", true},
+        };
+        std::vector<AuditEntry> after = {
+            {"registry MachineGuid", "bbbb", true},
+            {"Volume C:", "11112222", true},
+            {"NIC Realtek", "aa:bb:cc:99:88:77", true},
+            {"hw BIOS", "AMI 1.0", true},
+        };
+        const std::vector<VerifyDrift> drift = verifyDrift(before, after);
+        CHECK(drift.size() == 2);
+        CHECK(drift[0].device == "registry MachineGuid" && drift[0].after == "bbbb");
+        CHECK(drift[1].device == "NIC Realtek");
+        CHECK(verifyLine(drift[0]) == "drift registry MachineGuid: aaaa -> bbbb");
+        CHECK(verifyVerdict(drift).find("drift 2 value(s)") != std::string::npos);
+
+        // identical audits -> clean
+        CHECK(verifyDrift(before, before).empty());
+        CHECK(verifyVerdict({}).find("clean") != std::string::npos);
+
+        // a label that disappeared counts as drift with the (removed) marker
+        std::vector<AuditEntry> fewer = {
+            {"registry MachineGuid", "aaaa", true},
+        };
+        const std::vector<VerifyDrift> removed = verifyDrift(fewer, {});
+        CHECK(removed.size() == 1 && removed[0].after == "(removed)");
+        // a label that appeared counts as drift with the (new) marker
+        const std::vector<VerifyDrift> added = verifyDrift({}, fewer);
+        CHECK(added.size() == 1 && added[0].before == "(new)");
+    }
+
+    // 1.26: JSON helpers.
+    {
+        CHECK(jsonEscape("plain") == "plain");
+        CHECK(jsonEscape("a\"b") == "a\\\"b");
+        CHECK(jsonEscape(std::string(1, '\\')) == "\\\\");
+        CHECK(jsonEscape("line\\nbreak") == "line\\\\nbreak");
+        CHECK(jsonEscape("tab\\there") == "tab\\\\there");
+        // control characters are escaped as \u00XX
+        CHECK(jsonEscape(std::string(1, char(0x01))) == "\\u0001");
+
+        const std::string obj = jsonObject({{"command", "verify"}, {"drift", "2"},
+                                           {"clean", "false"}, {"name", "a\"b"}});
+        CHECK(obj == "{\"command\":\"verify\",\"drift\":2,\"clean\":\"false\",\"name\":\"a\\\"b\"}");
+        CHECK(jsonObject({}).empty() == false);
+        CHECK(jsonObject({{"k", "v"}}) == "{\"k\":\"v\"}");
+        // leading-zero and negative-zero numbers stay strings (strict parsers reject them)
+        CHECK(jsonObject({{"n", "007"}}) == "{\"n\":\"007\"}");
+        CHECK(jsonObject({{"n", "012"}}) == "{\"n\":\"012\"}");
+        CHECK(jsonObject({{"n", "-0"}}) == "{\"n\":\"-0\"}");
+        CHECK(jsonObject({{"n", "-0.5"}}) == "{\"n\":-0.5}");
+        CHECK(jsonObject({{"n", "0.5"}}) == "{\"n\":0.5}");
+        CHECK(jsonObject({{"n", "48"}}) == "{\"n\":48}");
     }
 
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);

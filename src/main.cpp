@@ -23,6 +23,28 @@ std::string historyPath()
     return dataDir() + "\\audit-history.txt";
 }
 
+// 1.26: auto-rotate config (one line in rotate.txt, same style as history).
+std::string rotateConfigPath()
+{
+    return dataDir() + "\\rotate.txt";
+}
+
+RotateConfig loadRotateConfig()
+{
+    RotateConfig out;
+    std::ifstream in(widen(rotateConfigPath()));
+    std::string line;
+    if (std::getline(in, line)) rotateConfigParse(line, out);
+    return out;
+}
+
+void saveRotateConfig(const RotateConfig& c)
+{
+    ensureDir(dataDir());
+    std::ofstream out(widen(rotateConfigPath()), std::ios::binary | std::ios::trunc);
+    out << rotateConfigLine(c) << "\n";
+}
+
 // 1.24: spoof/restore/clean history (one line per run, capped at 200 lines).
 std::string spoofHistoryPath()
 {
@@ -110,6 +132,13 @@ void usage()
         "  spectre --backup-status        show backup size, checksum state and contents\n"
         "  spectre --doctor               preflight: elevation, data folder, backup, SMBIOS key, disk\n"
         "  spectre --history              show the last spoof/restore/clean runs\n"
+        "  spectre --verify               compare the current IDs against the last spoof snapshot\n"
+        "  spectre --rotate-enable --rotate-hours N   auto-rotate every N hours (6-72)\n"
+        "  spectre --rotate-disable       turn auto-rotate off\n"
+        "  spectre --rotate-status        show the auto-rotate schedule\n"
+        "  spectre --backup-save NAME     snapshot the current backup under a name\n"
+        "  spectre --backup-list          list saved backup profiles\n"
+        "  spectre --backup-restore NAME  copy a saved snapshot over backup.json and restore it\n"
         "  spectre --clean                clear temp, prefetch, D3DSCache, crash dumps/WER, DNS/ARP,\n"
         "                                 event logs and RDP / RunMRU / RecentDocs / UserAssist /\n"
         "                                 MountPoints2 / BAM registry traces\n"
@@ -279,7 +308,21 @@ bool doSpoof(const SpoofOptions& opt, const std::string& label = "custom")
     backup.loadOrCreate();
     const SpoofReport report = runSpoof(opt, backup);
     printReport(opt.dryRun ? "dry run" : "spoof", report);
-    if (!opt.dryRun) appendSpoofHistory(timestamp(), report.ok() ? "spoof" : "spoof-failed", label, "");
+    if (!opt.dryRun) {
+        appendSpoofHistory(timestamp(), report.ok() ? "spoof" : "spoof-failed", label, "");
+        // 1.26: snapshot the audit right after a real spoof so --verify can
+        // measure drift from the moment the spoof landed.
+        if (report.ok()) {
+            ensureDir(dataDir());
+            std::ofstream snapshot(widen(dataDir() + "\\audit-last.json"),
+                std::ios::binary | std::ios::trunc);
+            if (snapshot) snapshot << auditJson(collectAudit());
+            // Record the last spoof epoch for the auto-rotate schedule.
+            RotateConfig rc = loadRotateConfig();
+            rc.lastEpoch = static_cast<long long>(std::time(nullptr));
+            saveRotateConfig(rc);
+        }
+    }
     if (!opt.dryRun && report.ok()) {
         std::printf("\n[i] original values saved to %s\n", backup.path().c_str());
         std::printf("[i] reboot for SMBIOS / hostname / volume serial to show everywhere.\n");
@@ -394,6 +437,178 @@ bool doDoctor()
 }
 
 // 1.24: print the last entries of the spoof history.
+// 1.26: compare the current audit against the one saved at the last spoof.
+// The snapshot lives next to the history log; --verify re-reads it, re-collects
+// the audit and reports drift per device class. Exit code 3 means drift.
+bool doVerify(bool jsonOut)
+{
+    const std::string snapshotPath = dataDir() + "\\audit-last.json";
+    std::ifstream in(widen(snapshotPath));
+    if (!in) {
+        if (jsonOut)
+            std::printf("%s\n", jsonObject({
+                {"command", "verify"}, {"status", "no-snapshot"},
+                {"message", "no saved audit snapshot - run --spoof (or --audit-save) first"},
+                {"drift", "0"}, {"clean", "false"}}).c_str());
+        else
+            std::printf("[verify] no saved audit snapshot at %s - run --spoof (or --audit-save) first\n",
+                snapshotPath.c_str());
+        return true; // nothing to compare yet is not drift
+    }
+    std::stringstream buffer;
+    buffer << in.rdbuf();
+    const std::string text = buffer.str();
+
+    // Parse the same "label"/"value"/"present" JSON the --audit-json command
+    // writes; labels are unique, so a flat scan is enough.
+    std::vector<AuditEntry> before;
+    size_t pos = 0;
+    auto readString = [&](size_t& cursor, std::string& out) -> bool {
+        size_t quote = text.find('"', cursor);
+        if (quote == std::string::npos) return false;
+        ++quote;
+        out.clear();
+        while (quote < text.size()) {
+            const char c = text[quote];
+            if (c == '\\' && quote + 1 < text.size()) { out.push_back(text[quote + 1]); quote += 2; continue; }
+            if (c == '"') { cursor = quote + 1; return true; }
+            out.push_back(c);
+            ++quote;
+        }
+        return false;
+    };
+    while ((pos = text.find("\"label\"", pos)) != std::string::npos) {
+        size_t cursor = pos + 7;
+        std::string label;
+        if (!readString(cursor, label)) break;
+        const size_t valuePos = text.find("\"value\"", cursor);
+        if (valuePos == std::string::npos) break;
+        std::string value;
+        size_t vcur = readString(valuePos + 7, value);
+        if (vcur == std::string::npos) break;
+        before.push_back(AuditEntry{label, value, !auditValueMissing(value)});
+        pos = vcur;
+    }
+    if (before.empty()) {
+        if (jsonOut)
+            std::printf("%s\n", jsonObject({
+                {"command", "verify"}, {"status", "bad-snapshot"},
+                {"message", "snapshot has no entries (expected --audit-json output)"},
+                {"drift", "0"}, {"clean", "false"}}).c_str());
+        else
+            std::printf("[verify] %s has no entries (expected --audit-json output)\n", snapshotPath.c_str());
+        return false;
+    }
+
+    const std::vector<AuditEntry> after = collectAudit();
+    const std::vector<VerifyDrift> drift = verifyDrift(before, after);
+    // Refresh the saved snapshot so the next --verify measures from now, the
+    // same way --audit-score chains from the previous score.
+    {
+        ensureDir(dataDir());
+        std::ofstream out(widen(snapshotPath), std::ios::binary | std::ios::trunc);
+        if (out) out << auditJson(after);
+    }
+    if (jsonOut) {
+        std::vector<std::pair<std::string, std::string>> fields = {
+            {"command", "verify"},
+            {"status", drift.empty() ? "clean" : "drift"},
+            {"drift", std::to_string(drift.size())},
+            {"clean", drift.empty() ? "true" : "false"},
+        };
+        std::string items;
+        for (size_t i = 0; i < drift.size(); ++i) {
+            if (i) items += ",";
+            items += jsonObject({{"device", drift[i].device}, {"before", drift[i].before},
+                                 {"after", drift[i].after}});
+        }
+        fields.push_back({"items", "[" + items + "]"});
+        std::printf("%s\n", jsonObject(fields).c_str());
+    } else {
+        std::printf("[verify] %s\n", verifyVerdict(drift).c_str());
+        for (const VerifyDrift& d : drift) std::printf("  %s\n", verifyLine(d).c_str());
+        if (drift.empty())
+            std::printf("  (snapshot refreshed at %s)\n", snapshotPath.c_str());
+    }
+    return drift.empty();
+}
+
+// 1.26: show the auto-rotate configuration and whether a rotation is due.
+bool doRotateStatus()
+{
+    const RotateConfig c = loadRotateConfig();
+    const long long now = static_cast<long long>(std::time(nullptr));
+    std::printf("[rotate] %s\n", rotateStatusLine(c, now).c_str());
+    if (rotateDue(c, now)) std::printf("  a rotation is due - run --spoof --new-identity\n");
+    return true;
+}
+
+bool doRotateEnable(bool enabled, int hours)
+{
+    RotateConfig c = loadRotateConfig();
+    c.enabled = enabled;
+    if (enabled) {
+        if (hours < 6 || hours > 72) {
+            std::printf("[!] --rotate-hours must be between 6 and 72 (got %d)\n", hours);
+            return false;
+        }
+        c.intervalHours = hours;
+    }
+    if (!enabled) c.intervalHours = 0;
+    saveRotateConfig(c);
+    std::printf("[rotate] %s\n", rotateStatusLine(c, static_cast<long long>(std::time(nullptr))).c_str());
+    return true;
+}
+
+// 1.26: named backup slots. Save copies the live backup.json (with its
+// sidecar digest) into backups/<name>.json; restore copies it back and lets
+// the normal --restore path do the writing.
+bool doBackupSave(const std::string& name)
+{
+    std::string error;
+    if (!backupProfileSave(name, error)) {
+        std::printf("[backup-save] %s\n", error.c_str());
+        return false;
+    }
+    std::string target;
+    backupProfilePath(name, target);
+    std::printf("[backup-save] snapshot saved to %s\n", target.c_str());
+    return true;
+}
+
+bool doBackupList(bool jsonOut)
+{
+    const std::vector<std::string> names = backupProfileList();
+    if (jsonOut) {
+        std::string items;
+        for (size_t i = 0; i < names.size(); ++i) {
+            if (i) items += ",";
+            items += '"' + jsonEscape(names[i]) + '"';
+        }
+        std::printf("%s\n", jsonObject({{"command", "backup-list"},
+            {"count", std::to_string(names.size())}, {"names", "[" + items + "]"}}).c_str());
+        return true;
+    }
+    if (names.empty()) {
+        std::printf("[backup-list] no saved profiles (save one with --backup-save NAME)\n");
+        return true;
+    }
+    std::printf("[backup-list] %zu saved profile(s)\n", names.size());
+    for (const std::string& name : names) std::printf("  %s\n", name.c_str());
+    return true;
+}
+
+bool doBackupRestore(const std::string& name)
+{
+    std::string error;
+    if (!backupProfileRestore(name, error)) {
+        std::printf("[backup-restore] %s\n", error.c_str());
+        return false;
+    }
+    std::printf("[backup-restore] %s copied over the live backup\n", name.c_str());
+    return doRestore(false);
+}
+
 bool doHistory()
 {
     std::ifstream in(widen(spoofHistoryPath()));
@@ -525,6 +740,12 @@ int main(int argc, char** argv)
     std::string profileImport;
     bool flagForce = false;
     std::string renderDir;
+    bool flagJson = false; // 1.26: machine-readable output for the main commands
+    bool flagRotateEnable = false;
+    bool flagRotateDisable = false;
+    int rotateHours = 0;
+    std::string backupSaveName;
+    std::string backupRestoreName;
 
     for (int i = 1; i < argc; ++i) {
         const char* arg = argv[i];
@@ -539,6 +760,24 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--doctor") == 0) mode = "doctor";
         else if (std::strcmp(arg, "--history") == 0) mode = "history";
         else if (std::strcmp(arg, "--force") == 0) flagForce = true;
+        else if (std::strcmp(arg, "--json") == 0) flagJson = true;
+        else if (std::strcmp(arg, "--verify") == 0) mode = "verify";
+        else if (std::strcmp(arg, "--rotate-enable") == 0) flagRotateEnable = true;
+        else if (std::strcmp(arg, "--rotate-disable") == 0) flagRotateDisable = true;
+        else if (std::strcmp(arg, "--rotate-hours") == 0) {
+            if (i + 1 >= argc) { std::printf("[!] --rotate-hours needs a number (6-72)\n"); return 1; }
+            rotateHours = std::atoi(argv[++i]);
+        }
+        else if (std::strcmp(arg, "--rotate-status") == 0) mode = "rotate-status";
+        else if (std::strcmp(arg, "--backup-save") == 0) {
+            if (i + 1 >= argc) { std::printf("[!] --backup-save needs a name\n"); return 1; }
+            backupSaveName = argv[++i];
+        }
+        else if (std::strcmp(arg, "--backup-list") == 0) mode = "backup-list";
+        else if (std::strcmp(arg, "--backup-restore") == 0) {
+            if (i + 1 >= argc) { std::printf("[!] --backup-restore needs a name\n"); return 1; }
+            backupRestoreName = argv[++i];
+        }
         else if (std::strcmp(arg, "--clean") == 0) mode = "clean";
         else if (std::strcmp(arg, "--profiles") == 0) mode = "profiles";
         else if (std::strcmp(arg, "--gui") == 0) mode = "gui";
@@ -920,6 +1159,12 @@ int main(int argc, char** argv)
     if (mode == "render-gui") return renderGui(renderDir.empty() ? "." : renderDir);
     if (mode == "doctor") return doDoctor() ? 0 : 1;
     if (mode == "history") return doHistory() ? 0 : 1;
+    if (mode == "verify") return doVerify(flagJson) ? 0 : 3;
+    if (mode == "rotate-status") return doRotateStatus() ? 0 : 1;
+    if (flagRotateEnable || flagRotateDisable) return doRotateEnable(flagRotateEnable, rotateHours) ? 0 : 1;
+    if (mode == "backup-list") return doBackupList(flagJson) ? 0 : 1;
+    if (!backupSaveName.empty()) return doBackupSave(backupSaveName) ? 0 : 1;
+    if (!backupRestoreName.empty()) return doBackupRestore(backupRestoreName) ? 0 : 1;
 
 
     if (mode.empty() || mode == "gui") return runGui();

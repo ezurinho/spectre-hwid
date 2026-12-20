@@ -1,6 +1,23 @@
 # spectre
 
-[![Download spectre 1.25](https://img.shields.io/badge/Download-v1.25-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.26](https://img.shields.io/badge/Download-v1.26-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+
+## What 1.26 changes
+
+- New `spectre --verify`: compares the current user-mode IDs against the snapshot taken at the last
+  spoof and reports drift per device (registry, SMBIOS, volume, MAC, hostname). Exit code 0 clean,
+  3 on drift. The snapshot refreshes on every spoof and verify.
+- New auto-rotate schedule: `--rotate-enable --rotate-hours N` (6-72), `--rotate-disable`,
+  `--rotate-status`. The last spoof epoch is recorded, so the status line shows when the next
+  rotation is due. The schedule math fails closed: disabled, zero interval or a clock that moved
+  back never rotates.
+- Named backup slots: `--backup-save NAME` snapshots the verified backup.json under
+  `%ProgramData%\Spectreackups\`, `--backup-list` lists the slots, `--backup-restore NAME`
+  copies one back and restores. Every slot carries its own sha256 sidecar; a changed or truncated
+  slot is refused, never restored.
+- Machine-readable output: `--json` on `--verify` and `--backup-list` (stable field names, real
+  numbers unquoted, strings escaped) for scripts and dashboards.
+- 1576 checks, 0 failures.
 
 ## What 1.25 changes
 

@@ -1,4 +1,5 @@
 #include "util.hpp"
+#include "selfupdate.hpp"
 
 #include <bcrypt.h>
 #include <shellapi.h>
@@ -11,6 +12,8 @@
 #include <mutex>
 #include <sstream>
 #include <vector>
+
+#include <nlohmann/json.hpp>
 
 namespace spectre {
 
@@ -828,6 +831,333 @@ std::vector<SpoofHistoryEntry> parseSpoofHistory(const std::string& text)
         }
         out.push_back(e);
     }
+    return out;
+}
+
+// ===== 1.26: rotate config =====
+
+std::string rotateConfigLine(const RotateConfig& c)
+{
+    // Compact single line, machine written and machine read. Missing parts
+    // parse back to defaults, so partial files never crash a run.
+    std::ostringstream out;
+    out << "enabled=" << (c.enabled ? 1 : 0) << " hours=" << c.intervalHours
+        << " last=" << c.lastEpoch;
+    return out.str();
+}
+
+bool rotateConfigParse(const std::string& line, RotateConfig& out)
+{
+    out = RotateConfig();
+    std::istringstream in(line);
+    std::string tok;
+    bool any = false;
+    while (in >> tok) {
+        if (tok.rfind("enabled=", 0) == 0) { out.enabled = tok.substr(8) == "1"; any = true; }
+        else if (tok.rfind("hours=", 0) == 0) {
+            try { out.intervalHours = std::stoi(tok.substr(6)); any = true; } catch (...) {}
+        } else if (tok.rfind("last=", 0) == 0) {
+            try { out.lastEpoch = std::stoll(tok.substr(5)); any = true; } catch (...) {}
+        }
+    }
+    return any;
+}
+
+bool rotateDue(const RotateConfig& c, long long nowEpoch)
+{
+    // Fail closed: not enabled or a non-positive interval means the user never
+    // asked for rotation, so the answer is always "not due".
+    if (!c.enabled || c.intervalHours <= 0) return false;
+    if (c.lastEpoch <= 0) return true;
+    const long long interval = static_cast<long long>(c.intervalHours) * 3600LL;
+    return (nowEpoch - c.lastEpoch) >= interval;
+}
+
+std::string rotateStatusLine(const RotateConfig& c, long long nowEpoch)
+{
+    if (!c.enabled || c.intervalHours <= 0)
+        return "auto-rotate off (set it with --rotate-enable --rotate-hours N)";
+    std::ostringstream out;
+    out << "auto-rotate every " << c.intervalHours << "h, ";
+    if (c.lastEpoch <= 0) out << "no spoof recorded yet";
+    else {
+        const long long elapsed = nowEpoch - c.lastEpoch;
+        if (elapsed < 0) out << "clock moved back " << -elapsed << "s";
+        else {
+            const long long interval = static_cast<long long>(c.intervalHours) * 3600LL;
+            const long long remaining = interval - elapsed;
+            out << (rotateDue(c, nowEpoch) ? "due now"
+                : "next in " + std::to_string(remaining / 3600LL) + "h"
+                  + std::to_string((remaining % 3600LL) / 60LL) + "m");
+        }
+    }
+    return out.str();
+}
+
+// ===== 1.26: named backup profiles =====
+
+std::string backupProfileDir()
+{
+    return dataDir() + "\\backups";
+}
+
+bool backupProfilePath(const std::string& name, std::string& out)
+{
+    // The name becomes a file name: keep it to safe characters and a sane
+    // length so a crafted --backup-save name cannot escape the folder.
+    if (name.empty() || name.size() > 64) return false;
+    for (char c : name) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+            || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
+        if (!ok) return false;
+    }
+    if (name == "." || name == "..") return false;
+    out = backupProfileDir() + "\\" + name + ".json";
+    return true;
+}
+
+bool backupProfileSave(const std::string& name, std::string& error)
+{
+    std::string target;
+    if (!backupProfilePath(name, target)) {
+        error = "bad profile name (use letters, numbers, - _ .)";
+        return false;
+    }
+    const std::string source = dataDir() + "\\backup.json";
+    std::ifstream in(widen(source), std::ios::binary);
+    if (!in) {
+        error = "no backup yet - run --spoof first";
+        return false;
+    }
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    if (text.empty()) {
+        error = "backup file is empty - run --spoof first";
+        return false;
+    }
+    // Refuse to store a backup whose sidecar says it changed: a named slot
+    // must always hold a verified snapshot, never a suspect one.
+    std::ifstream sidecarIn(widen(source + ".sha256"), std::ios::binary);
+    std::string sidecar((std::istreambuf_iterator<char>(sidecarIn)), std::istreambuf_iterator<char>());
+    const std::string expected = sidecar.substr(0, sidecar.find(' '));
+    if (!expected.empty() && sha256Hex(text) != expected) {
+        error = "backup.json changed since Spectre wrote it - run --restore --force first";
+        return false;
+    }
+    if (!ensureDir(backupProfileDir())) {
+        error = "cannot create " + backupProfileDir();
+        return false;
+    }
+    // Sidecar carries the source backup digest so the slot inherits the same
+    // integrity check --restore uses.
+    std::ofstream out(widen(target), std::ios::binary | std::ios::trunc);
+    if (!out) {
+        error = "cannot write " + target;
+        return false;
+    }
+    out << text;
+    out.flush();
+    if (!out.good()) {
+        error = "write failed for " + target;
+        return false;
+    }
+    std::ofstream sideOut(widen(target + ".sha256"), std::ios::binary | std::ios::trunc);
+    if (sideOut) sideOut << expected << "  " << name << ".json" << std::endl;
+    return true;
+}
+
+std::vector<std::string> backupProfileList()
+{
+    std::vector<std::string> out;
+    WIN32_FIND_DATAW data{};
+    const std::wstring filter = widen(backupProfileDir()) + L"\\*.json";
+    HANDLE find = FindFirstFileW(filter.c_str(), &data);
+    if (find == INVALID_HANDLE_VALUE) return out;
+    do {
+        if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        std::string name = utf8(data.cFileName);
+        if (name.size() > 5 && name.compare(name.size() - 5, 5, ".json") == 0)
+            out.push_back(name.substr(0, name.size() - 5));
+    } while (FindNextFileW(find, &data));
+    FindClose(find);
+    return out;
+}
+
+bool backupProfileRestore(const std::string& name, std::string& error)
+{
+    std::string target;
+    if (!backupProfilePath(name, target)) {
+        error = "bad profile name (use letters, numbers, - _ .)";
+        return false;
+    }
+    std::ifstream in(widen(target), std::ios::binary);
+    if (!in) {
+        error = "no backup profile named " + name + " (see --backup-list)";
+        return false;
+    }
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    if (text.empty()) {
+        error = "backup profile " + name + " is empty";
+        return false;
+    }
+    // Fail closed: a slot whose sidecar no longer matches is refused. The
+    // sidecar digest was written from the source backup, so a mismatch means
+    // the file was edited or truncated after it was saved.
+    std::ifstream sidecarIn(widen(target + ".sha256"), std::ios::binary);
+    std::string sidecar((std::istreambuf_iterator<char>(sidecarIn)), std::istreambuf_iterator<char>());
+    const std::string expected = sidecar.substr(0, sidecar.find(' '));
+    if (expected.empty()) {
+        error = "backup profile " + name + " has no checksum sidecar";
+        return false;
+    }
+    if (sha256Hex(text) != expected) {
+        error = "backup profile " + name + " changed since it was saved (sha256 mismatch)";
+        return false;
+    }
+    try {
+        const auto parsed = nlohmann::json::parse(text);
+        if (!parsed.is_object()) {
+            error = "backup profile " + name + " is not a backup file";
+            return false;
+        }
+    } catch (const std::exception&) {
+        error = "backup profile " + name + " is not valid JSON";
+        return false;
+    }
+    // Copy over the live backup and refresh its sidecar, then --restore
+    // proceeds with its own integrity checks and puts everything back.
+    const std::string live = dataDir() + "\\backup.json";
+    {
+        std::ofstream out(widen(live), std::ios::binary | std::ios::trunc);
+        if (!out) {
+            error = "cannot write " + live;
+            return false;
+        }
+        out << text;
+        out.flush();
+        if (!out.good()) {
+            error = "write failed for " + live;
+            return false;
+        }
+    }
+    const std::string digest = sha256Hex(text);
+    std::ofstream sideOut(widen(live + ".sha256"), std::ios::binary | std::ios::trunc);
+    if (sideOut) sideOut << digest << "  backup.json" << std::endl;
+    return true;
+}
+
+std::string backupProfileStatusLine(const std::string& name, const std::string& found,
+    const std::string& health)
+{
+    return name + ": " + (found.empty() ? "not found" : health);
+}
+
+// ===== 1.26: drift verification =====
+
+std::string verifyDeviceClass(const std::string& label)
+{
+    if (label.rfind("disk", 0) == 0) return "disk";
+    if (label.rfind("smbios", 0) == 0) return "smbios";
+    if (label.rfind("Volume", 0) == 0) return "volume";
+    if (label.rfind("NIC", 0) == 0) return "mac";
+    if (label.rfind("registry", 0) == 0) return "registry";
+    if (label.rfind("Hostname", 0) == 0) return "hostname";
+    return "other";
+}
+
+std::vector<VerifyDrift> verifyDrift(const std::vector<AuditEntry>& before,
+    const std::vector<AuditEntry>& after)
+{
+    std::vector<VerifyDrift> out;
+    for (const AuditEntry& b : before) {
+        const std::string cls = verifyDeviceClass(b.label);
+        // Hardware labels are not user-mode writable; drift there is not
+        // evidence the spoof decayed, so verification ignores them.
+        if (cls == "other") continue;
+        const AuditEntry* match = nullptr;
+        for (const AuditEntry& a : after) {
+            if (a.label == b.label) { match = &a; break; }
+        }
+        const std::string afterValue = match ? match->value : "(removed)";
+        if (afterValue != b.value) {
+            out.push_back(VerifyDrift{b.label, b.value, afterValue});
+        }
+    }
+    for (const AuditEntry& a : after) {
+        bool known = false;
+        for (const AuditEntry& b : before) if (b.label == a.label) { known = true; break; }
+        if (!known && verifyDeviceClass(a.label) != "other")
+            out.push_back(VerifyDrift{a.label, "(new)", a.value});
+    }
+    return out;
+}
+
+std::string verifyLine(const VerifyDrift& d)
+{
+    return "drift " + d.device + ": " + d.before + " -> " + d.after;
+}
+
+std::string verifyVerdict(const std::vector<VerifyDrift>& drift)
+{
+    if (drift.empty()) return "clean (no user-mode drift since the last spoof)";
+    return "drift " + std::to_string(drift.size()) + " value(s) since the last spoof";
+}
+
+// ===== 1.26: JSON helpers =====
+
+std::string jsonEscape(const std::string& text)
+{
+    std::string out;
+    out.reserve(text.size() + 8);
+    for (char c : text) {
+        switch (c) {
+        case '"': out += "\\"; out += '"'; break;
+        case 0x5C: out += "\\\\"; break;
+        case 0x0A: out += "\n"; break;
+        case 0x0D: out += "\r"; break;
+        case 0x09: out += "\t"; break;
+        default:
+            if (static_cast<unsigned char>(c) < 0x20) {
+                char buf[8]{};
+                std::snprintf(buf, sizeof(buf), "\\u%04X", static_cast<unsigned char>(c));
+                out += buf;
+            } else {
+                out += c;
+            }
+        }
+    }
+    return out;
+}
+
+std::string jsonObject(const std::vector<std::pair<std::string, std::string>>& fields)
+{
+    std::string out = "{";
+    bool first = true;
+    for (const auto& field : fields) {
+        if (!first) out += ",";
+        first = false;
+        out += '"';
+        out += jsonEscape(field.first);
+        out += '"';
+        out += ':';
+        // numbers; everything else is a JSON string.
+        const std::string& v = field.second;
+        bool numeric = !v.empty() && v != "-" && v != "." &&
+            v.find_first_not_of("0123456789.-") == std::string::npos;
+        // Reject leading-zero multi-digit forms ("0123") so nothing that a
+        // strict parser would flag as malformed prints as a bare number.
+        if (numeric && v == "-0") numeric = false;
+        if (numeric && v.size() > 1 && v[0] == '0' && v.find_first_of(".-") != 1) numeric = false;
+        if (numeric && v.size() > 2 && v.compare(0, 2, "-0") == 0 && v[2] != '.') numeric = false;
+        if (numeric) out += v;
+        else {
+            out += '"';
+            out += jsonEscape(v);
+            out += '"';
+        }
+    }
+    out += "}";
     return out;
 }
 

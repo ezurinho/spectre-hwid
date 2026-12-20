@@ -8,8 +8,11 @@
 
 #include <windows.h>
 
+#include "audit.hpp"
+
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace spectre {
@@ -96,6 +99,46 @@ bool runHidden(const std::wstring& commandLine);
 struct DoctorCheck { std::string name; bool ok; std::string detail; };
 std::string doctorFormat(const DoctorCheck& c);        // "[OK]/[FAIL] name - detail"
 std::string doctorVerdict(int passed, int total);       // "ready N/N" or "issues N/M"
+
+// 1.26: rotate config. The last spoof timestamp and the optional interval live
+// in rotate.txt so --verify and the next run can decide without touching the
+// registry. Pure helpers for the scheduling math and the line format.
+struct RotateConfig { bool enabled = false; int intervalHours = 0; long long lastEpoch = 0; };
+std::string rotateConfigLine(const RotateConfig& c);      // "enabled=1 hours=48 last=1734691200"
+bool rotateConfigParse(const std::string& line, RotateConfig& out);
+// Pure: true when a rotation is due. Not enabled -> never; bad interval ->
+// never (fail closed); otherwise now - last >= interval hours. A last of 0
+// (never spoofed under this config) counts as due so the first run happens.
+bool rotateDue(const RotateConfig& c, long long nowEpoch);
+std::string rotateStatusLine(const RotateConfig& c, long long nowEpoch);
+
+// 1.26: named backup profiles. Each slot stores a full copy of backup.json in
+// %ProgramData%\Spectreackups\<name>.json with its own sha256 sidecar.
+std::string backupProfileDir();
+bool backupProfilePath(const std::string& name, std::string& out); // rejects bad names
+bool backupProfileSave(const std::string& name, std::string& error);
+std::vector<std::string> backupProfileList();
+bool backupProfileRestore(const std::string& name, std::string& error);
+std::string backupProfileStatusLine(const std::string& name, const std::string& found,
+    const std::string& health);
+
+// 1.26: drift verification helpers (pure, for --verify). Compares the audit
+// snapshot saved at the last spoof against the current one, per device class.
+struct VerifyDrift { std::string device; std::string before; std::string after; };
+// Buckets an audit label into a device class: disk, smbios, volume, mac,
+// registry, hostname or other. Pure.
+std::string verifyDeviceClass(const std::string& label);
+// Pure: drift lines between two audits (same rules as auditDiff but bucketed
+// per device and ignoring hardware labels a user-mode spoof cannot move).
+std::vector<VerifyDrift> verifyDrift(const std::vector<AuditEntry>& before,
+    const std::vector<AuditEntry>& after);
+std::string verifyLine(const VerifyDrift& d);   // "drift disk0/diskN before -> after"
+std::string verifyVerdict(const std::vector<VerifyDrift>& drift);
+
+// 1.26: JSON output helpers. Shared string escaping and a key-value object
+// builder so every --json output uses the same quoting rules.
+std::string jsonEscape(const std::string& text);
+std::string jsonObject(const std::vector<std::pair<std::string, std::string>>& fields);
 
 // 1.24: spoof/restore/clean history log. One line per run, appended to
 // %ProgramData%\Spectre\history.log. Pure helpers for formatting/parsing.
