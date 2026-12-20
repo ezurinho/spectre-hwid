@@ -26,6 +26,7 @@
 namespace spectre {
 
 namespace {
+void unstyleCombo(HWND combo);
 
 constexpr int kIdProfile = 101;
 constexpr int kIdDryRun = 102;
@@ -92,12 +93,12 @@ enum BrushId {
 };
 
 COLORREF gColor[BrCount] = {
-    RGB(0x0B, 0x0D, 0x12), // window        #0B0D12 obsidian
-    RGB(0x13, 0x18, 0x22), // surface       #131822
-    RGB(0x09, 0x0C, 0x12), // input         #090C12
-    RGB(0x22, 0x2B, 0x38), // hairline      #222B38
+    RGB(0x08, 0x0B, 0x10), // window        #080B10 obsidian
+    RGB(0x11, 0x17, 0x20), // surface       #111720
+    RGB(0x0A, 0x0E, 0x15), // input         #0A0E15
+    RGB(0x21, 0x2C, 0x3A), // hairline      #212C3A
     RGB(0xE9, 0xEE, 0xF4), // text          #E9EEF4
-    RGB(0x8B, 0x97, 0xA8), // muted         #8B97A8
+    RGB(0x85, 0x93, 0xA6), // muted         #8593A6
     RGB(0x3D, 0xDC, 0x97), // accent        #3DDC97 mint
     RGB(0x6B, 0xF0, 0xB8), // accent hover  #6BF0B8
     RGB(0x4A, 0xDE, 0x80), // success       #4ADE80
@@ -121,17 +122,17 @@ bool gGlassTheme = true; // 1.21: animated glass backdrop + glossy buttons
 // accent brushes. Returns true when the color changed (so the caller repaints).
 bool applyAccentCycle(unsigned long long nowMs)
 {
-    int r = 173, g = 143, b = 233;
-    guiHueToRgb(static_cast<double>(nowMs) / 1000.0 * 0.12, r, g, b);
-    if (gColor[BrAccent] == RGB(r, g, b) && gRgbCycle) {
-        // still rebuild on first call or toggle
-    }
+    // 1.29: the cycle starts on the mint brand hue (phase 0.42 = ~151 deg) and
+    // drifts slowly, so the window never opens on a random purple accent.
+    const double phase = 0.42 + static_cast<double>(nowMs) / 1000.0 * 0.085;
+    int r = 0, g = 0, b = 0;
+    guiHueToRgb(phase, r, g, b, 0.70f, 0.92f);
     int rb = 0, gb = 0, bb = 0;
-    guiHueToRgb(static_cast<double>(nowMs) / 1000.0 * 0.12 + 0.04, rb, gb, bb, 0.45f, 1.f);
+    guiHueToRgb(phase + 0.03, rb, gb, bb, 0.55f, 1.f);
     const COLORREF accent = RGB(r, g, b);
     const COLORREF hover = RGB(rb, gb, bb);
     const COLORREF disabled = RGB((r + 0x4B) / 2, (g + 0x44) / 2, (b + 0x5E) / 2);
-    const COLORREF subtle = RGB((r * 45 + 0x12 * 211) / 256, (g *45 + 0x12 * 211) / 256, (b * 45 + 0x14 * 211) / 256);
+    const COLORREF subtle = RGB((r * 45 + 0x11 * 211) / 256, (g * 45 + 0x17 * 211) / 256, (b * 45 + 0x20 * 211) / 256);
     if (gColor[BrAccent] == accent && gColor[BrAccentHover] == hover
         && gColor[BrAccentDisabled] == disabled && gColor[BrAccentSubtle] == subtle)
         return false;
@@ -147,7 +148,7 @@ bool applyAccentCycle(unsigned long long nowMs)
     return true;
 }
 
-// 1.18: restore the original purple kit accent (RGB off).
+// 1.18: restore the static mint brand accent (RGB off).
 void resetAccentPalette()
 {
     gColor[BrAccent] = RGB(0x3D, 0xDC, 0x97);
@@ -218,6 +219,16 @@ struct GuiState {
     HWND hover = nullptr;
     RECT logRect{};
     int logLineHeight = 0;
+    // 1.29: single-title header mark, section captions, helper hint, sliding pill bar.
+    RECT titleRect{};
+    RECT pillRowRect{};
+    RECT logCaptionRect{};
+    std::vector<std::pair<RECT, std::wstring>> captions;
+    std::wstring hint;
+    RECT hintRect{};
+    double pillBarX = -1.0, pillBarFrom = -1.0, pillBarTo = -1.0;
+    unsigned long long pillBarStart = 0;
+    bool allowAnim = true;
 };
 
 int S(int dpi, int px)
@@ -563,22 +574,29 @@ constexpr UINT_PTR kScrollSubclassId = 77;
 
 LRESULT CALLBACK scrollSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR)
 {
-    if (msg == WM_THEMECHANGED || msg == WM_NCDESTROY) {
-        UINT_PTR dark = reinterpret_cast<UINT_PTR>(GetPropW(hwnd, L"SpectreDarkScroll"));
-        if (dark) {
-            if (HMODULE uxtheme = GetModuleHandleW(L"uxtheme.dll")) {
-                if (auto setTheme = reinterpret_cast<SetWindowThemeFn>(GetProcAddress(uxtheme, "SetWindowTheme"))) {
-                    setTheme(hwnd, L"DarkMode_Explorer", nullptr);
+    if (msg == WM_NCDESTROY) {
+        // 1.30: never call SetWindowTheme while the control is being destroyed.
+        // It re-enters this subclass with WM_THEMECHANGED and overflows the stack
+        // (0xC00000FD / 0xC000041D when the window closes).
+        RemoveWindowSubclass(hwnd, scrollSubclassProc, id);
+        RemovePropW(hwnd, L"SpectreDarkScroll");
+        return DefSubclassProc(hwnd, msg, wp, lp);
+    }
+    if (msg == WM_THEMECHANGED) {
+        static thread_local int busy = 0;
+        if (!busy) {
+            const UINT_PTR dark = reinterpret_cast<UINT_PTR>(GetPropW(hwnd, L"SpectreDarkScroll"));
+            if (dark) {
+                if (HMODULE uxtheme = GetModuleHandleW(L"uxtheme.dll")) {
+                    if (auto setTheme = reinterpret_cast<SetWindowThemeFn>(GetProcAddress(uxtheme, "SetWindowTheme"))) {
+                        ++busy;
+                        setTheme(hwnd, L"DarkMode_Explorer", nullptr);
+                        --busy;
+                    }
                 }
-            }
-            if (msg == WM_NCDESTROY) {
-                RemoveWindowSubclass(hwnd, scrollSubclassProc, id);
-                RemovePropW(hwnd, L"SpectreDarkScroll");
-                return DefSubclassProc(hwnd, msg, wp, lp);
             }
         }
     }
-    // The owner callback wants WM_THEMECHANGED/WM_NCDESTROY to refresh the dark set.
     const LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
     switch (msg) {
     case WM_SETTINGCHANGE:
@@ -619,6 +637,76 @@ void makeScrollbarDark(HWND control)
     DWORD_PTR existing = 0;
     if (GetWindowSubclass(control, scrollSubclassProc, kScrollSubclassId, &existing)) return;
     SetWindowSubclass(control, scrollSubclassProc, kScrollSubclassId, 0);
+}
+
+// 1.29: the native combo arrow button ignores the dark palette on several
+// Windows builds (white box in the middle of a dark card). Paint over it: a dark
+// input fill, a hairline divider and an accent chevron drawn by hand.
+constexpr UINT_PTR kComboArrowSubclass = 88;
+void allowDarkWindow(HWND hwnd);
+
+void paintComboArrow(HWND hwnd, HDC dc)
+{
+    if (!dc) return;
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    const int h = rc.bottom - rc.top;
+    const int w = rc.right - rc.left;
+    if (h <= 0 || w <= 0) return;
+    int box = h;
+    if (box > 22) box = 22;
+    if (box > w / 2) box = w / 2;
+    if (box < 8) return;
+    RECT arrow{ rc.right - box, rc.top + 1, rc.right - 1, rc.bottom - 1 };
+    HBRUSH fill = CreateSolidBrush(gColor[BrInput]);
+    FillRect(dc, &arrow, fill);
+    DeleteObject(fill);
+    HPEN sep = CreatePen(PS_SOLID, 1, gColor[BrHairline]);
+    HGDIOBJ oldPen = SelectObject(dc, sep);
+    MoveToEx(dc, arrow.left, arrow.top + 3, nullptr);
+    LineTo(dc, arrow.left, arrow.bottom - 3);
+    SelectObject(dc, oldPen);
+    DeleteObject(sep);
+    const int cx = (arrow.left + arrow.right) / 2;
+    const int cy = (arrow.top + arrow.bottom) / 2;
+    const int dx = std::max(3, box / 5);
+    HPEN pen = CreatePen(PS_SOLID, std::max(1, box / 11), gColor[BrAccent]);
+    oldPen = SelectObject(dc, pen);
+    MoveToEx(dc, cx - dx, cy - dx / 2, nullptr);
+    LineTo(dc, cx, cy + dx / 2 + 1);
+    LineTo(dc, cx + dx, cy - dx / 2);
+    SelectObject(dc, oldPen);
+    DeleteObject(pen);
+}
+
+LRESULT CALLBACK comboArrowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR)
+{
+    const LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
+    if (msg == WM_PAINT) {
+        HDC dc = GetDC(hwnd);
+        if (dc) {
+            paintComboArrow(hwnd, dc);
+            ReleaseDC(hwnd, dc);
+        }
+    } else if (msg == WM_PRINTCLIENT) {
+        paintComboArrow(hwnd, reinterpret_cast<HDC>(wp));
+    }
+    return result;
+}
+
+void unstyleCombo(HWND combo)
+{
+    if (!combo) return;
+    RemoveWindowSubclass(combo, comboArrowProc, kComboArrowSubclass);
+}
+
+void styleCombo(HWND combo)
+{
+    if (!combo) return;
+    allowDarkWindow(combo);
+    DWORD_PTR existing = 0;
+    if (GetWindowSubclass(combo, comboArrowProc, kComboArrowSubclass, &existing)) return;
+    SetWindowSubclass(combo, comboArrowProc, kComboArrowSubclass, 0);
 }
 
 
@@ -769,6 +857,25 @@ void paintGlassBackdrop(HWND hwnd, HDC dc)
     }
 }
 
+void notePillTarget(GuiState& state, int targetX)
+{
+    const double target = static_cast<double>(targetX);
+    const unsigned long long nowMs = GetTickCount64();
+    if (state.pillBarTo < 0.0) {
+        state.pillBarFrom = state.pillBarTo = state.pillBarX = target;
+        state.pillBarStart = nowMs;
+        return;
+    }
+    if (std::fabs(state.pillBarTo - target) > 0.5) {
+        const double t = state.allowAnim ? guiAnimProgress(state.pillBarStart, nowMs, 160) : 1.0;
+        state.pillBarFrom = state.pillBarFrom + (state.pillBarTo - state.pillBarFrom) * t;
+        state.pillBarTo = target;
+        state.pillBarStart = nowMs;
+    }
+    const double t = state.allowAnim ? guiAnimProgress(state.pillBarStart, nowMs, 160) : 1.0;
+    state.pillBarX = state.pillBarFrom + (state.pillBarTo - state.pillBarFrom) * t;
+}
+
 void drawChips(HWND hwnd, GuiState& state, HDC dc)
 {
     RECT client{};
@@ -780,8 +887,20 @@ void drawChips(HWND hwnd, GuiState& state, HDC dc)
     chips.insert(chips.end(), verifyChip.begin(), verifyChip.end());
     const ChipLayout cl = measureChips(dc, state.bodyFont, chips, state.dpi);
     int x = left + contentWidth - cl.total;
-    const int top = S(state.dpi, 14);
+    const int top = S(state.dpi, 16);
     const int height = S(state.dpi, 24);
+    // 1.29: the version is shown in one place only: a small chip beside the status.
+    {
+        const std::wstring vtext = L"v" + toWide(versionString());
+        HGDIOBJ oldFont = state.bodyFont ? SelectObject(dc, state.bodyFont) : nullptr;
+        SIZE sz{};
+        GetTextExtentPoint32W(dc, vtext.c_str(), static_cast<int>(vtext.size()), &sz);
+        if (oldFont) SelectObject(dc, oldFont);
+        const int vw = sz.cx + S(state.dpi, 18);
+        const RECT vpill{ x - cl.gap - vw, top, x - cl.gap, top + height };
+        drawRoundRect(dc, vpill, S(state.dpi, 12), BrAccentSubtle, true, BrHairline, 1);
+        drawLabel(dc, state.bodyFont, vtext.c_str(), vpill, gColor[BrAccent], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
     for (size_t i = 0; i < chips.size(); ++i) {
         const RECT pill{ x, top, x + cl.widths[i], top + height };
         drawRoundRect(dc, pill, S(state.dpi, 12), BrSurface, true, BrHairline, 1);
@@ -806,18 +925,19 @@ void drawChips(HWND hwnd, GuiState& state, HDC dc)
         const ProfileEntry* current = selectedProfile(state.profile);
         pills = guiPresetPills(state.entries, current ? current->name : std::string());
     }
-    const int pillH = S(state.dpi, 24);
-    const int pillY = S(state.dpi, 82);
+    const int pillH = S(state.dpi, 26);
+    const int pillY = state.pillRowRect.bottom > state.pillRowRect.top ? state.pillRowRect.top : S(state.dpi, 82);
     const int pillGap = S(state.dpi, 6);
     int px = left;
     state.pillRects.assign(pills.size(), RECT{ 0, 0, 0, 0 });
+    int activeCenter = -1;
     for (size_t i = 0; i < pills.size(); ++i) {
         SIZE sz{};
         const std::wstring wtext = toWide(pills[i].label);
         HGDIOBJ oldFont = state.bodyFont ? SelectObject(dc, state.bodyFont) : nullptr;
         GetTextExtentPoint32W(dc, wtext.c_str(), static_cast<int>(wtext.size()), &sz);
         if (oldFont) SelectObject(dc, oldFont);
-        const int pw = sz.cx + S(state.dpi, 22);
+        const int pw = sz.cx + S(state.dpi, 24);
         if (px + pw > left + contentWidth) break;
         RECT pill{ px, pillY, px + pw, pillY + pillH };
         const bool active = pills[i].active;
@@ -827,8 +947,10 @@ void drawChips(HWND hwnd, GuiState& state, HDC dc)
         drawLabel(dc, state.bodyFont, wtext.c_str(), pill,
             active ? gColor[BrWindow] : gColor[BrText], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         if (i < state.pillRects.size()) state.pillRects[i] = pill;
+        if (active) activeCenter = (pill.left + pill.right) / 2;
         px += pw + pillGap;
     }
+    if (activeCenter >= 0) notePillTarget(state, activeCenter);
 }
 
 enum ButtonRole {
@@ -1029,12 +1151,27 @@ void drawSummary(const DRAWITEMSTRUCT* item, const GuiState& state)
     HDC dc = item->hDC;
     const RECT r = item->rcItem;
     FillRect(dc, &r, gBrush[BrWindow]);
-    drawRoundRect(dc, r, S(state.dpi, 8), BrSurface, true, BrHairline, 1);
+    RECT card = r;
+    InflateRect(&card, -1, -1);
+    drawRoundRect(dc, card, S(state.dpi, 10), BrSurface, true, BrHairline, 1);
+    // 1.29: accent stripe + two-line hierarchy (what runs in bright text, where the backup goes in muted).
+    const int stripeW = S(state.dpi, 3);
+    RECT stripe{ card.left + S(state.dpi, 10), card.top + S(state.dpi, 9), card.left + S(state.dpi, 10) + stripeW, card.bottom - S(state.dpi, 9) };
+    drawRoundRect(dc, stripe, S(state.dpi, 2), BrAccent, false, BrHairline, 1);
     wchar_t text[1024]{};
     GetWindowTextW(item->hwndItem, text, static_cast<int>(sizeof(text) / sizeof(text[0])));
-    RECT tr = r;
-    InflateRect(&tr, -S(state.dpi, 12), -S(state.dpi, 10));
-    drawLabel(dc, state.bodyFont, text, tr, gColor[BrMuted], DT_LEFT | DT_TOP | DT_WORDBREAK);
+    const std::wstring all(text);
+    const size_t nl = all.find(L"\r\n");
+    const std::wstring first = nl == std::wstring::npos ? all : all.substr(0, nl);
+    const std::wstring second = nl == std::wstring::npos ? std::wstring() : all.substr(nl + 2);
+    RECT tr = card;
+    tr.left += S(state.dpi, 22);
+    tr.right -= S(state.dpi, 10);
+    tr.top += S(state.dpi, 9);
+    drawLabel(dc, state.bodyFont, first.c_str(), tr, gColor[BrText], DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+    RECT tr2 = tr;
+    tr2.top += S(state.dpi, 21);
+    drawLabel(dc, state.bodyFont, second.c_str(), tr2, gColor[BrMuted], DT_LEFT | DT_TOP | DT_SINGLELINE | DT_PATH_ELLIPSIS);
 }
 
 void drawComboItem(const DRAWITEMSTRUCT* item, const GuiState& state)
@@ -1131,6 +1268,7 @@ bool loadUiRgb()
     std::string text, second;
     in >> text >> second;
     if (second == "norgb") return false;
+    if (second.empty()) return true; // 1.29: old one-word ui.txt keeps the new default (RGB on)
     return guiParseRgb(second);
 }
 
@@ -1385,7 +1523,9 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             return child;
         };
-        state->title = make(L"STATIC", L"SPECTRE", SS_LEFT | SS_CENTERIMAGE | SS_ENDELLIPSIS, kIdTitle);
+        // 1.30: the wordmark is painted in WM_PAINT (no child STATIC: no white box in
+        // captures or on glass, and one title only).
+        state->title = nullptr;
         state->profileLabel = make(L"STATIC", L"Profile", SS_LEFT | SS_CENTERIMAGE, kIdProfileLabel);
         state->profile = make(L"COMBOBOX", L"",
             CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP, kIdProfile);
@@ -1501,6 +1641,10 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (HWND comboList = ::FindWindowExW(state->slotCombo, nullptr, L"ComboLBox", nullptr)) makeScrollbarDark(comboList);
         if (HWND comboEdit = ::FindWindowExW(state->profile, nullptr, L"Edit", nullptr)) makeScrollbarDark(comboEdit);
         if (HWND comboList = ::FindWindowExW(state->profile, nullptr, L"ComboLBox", nullptr)) makeScrollbarDark(comboList);
+        styleCombo(state->profile);
+        styleCombo(state->rotateHours);
+        styleCombo(state->slotCombo);
+        { BOOL anim = TRUE; if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &anim, 0)) state->allowAnim = anim != FALSE; } // 1.29: reduce-motion
         SetTimer(hwnd, kHoverTimer, 80, nullptr);
         fillProfiles(*state);
         fillRotatePanel(*state);
@@ -1611,6 +1755,10 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 state->hoverPill = -1;
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
+            // 1.29: repaint while the accent bar slides under the new preset pill.
+            if (state->allowAnim && state->pillBarFrom >= 0.0 && guiAnimProgress(state->pillBarStart, GetTickCount64(), 160) < 1.0) {
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
             return 0;
         }
         break;
@@ -1652,10 +1800,9 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             SetBkColor(dc, gColor[BrInput]);
             return reinterpret_cast<LRESULT>(gBrush[BrInput]);
         }
-        SetBkMode(dc, OPAQUE);
-        SetBkColor(dc, gColor[BrWindow]);
+        SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, id == kIdTitle ? gColor[BrText] : gColor[BrMuted]);
-        return reinterpret_cast<LRESULT>(gBrush[BrWindow]);
+        return reinterpret_cast<LRESULT>(GetStockObject(NULL_BRUSH));
     }
     case WM_CTLCOLOREDIT: {
         HDC dc = reinterpret_cast<HDC>(wp);
@@ -1740,9 +1887,6 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 FillRect(dc, &rc, gBrush[BrWindow]);
             }
             if (state->logEdit && glass) {
-                // 1.21: the log EDIT is WS_EX_TRANSPARENT so it draws no background of
-                // its own; repaint the same main-window backdrop strip behind it so the
-                // glass gradient runs continuously behind the text.
                 RECT lr{};
                 GetWindowRect(state->logEdit, &lr);
                 POINT origin{ lr.left, lr.top };
@@ -1775,11 +1919,46 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     }
                 }
             }
+            // 1.30: brand mark (one accent bar) + the single wordmark, painted directly.
+            if (state->titleRect.right > state->titleRect.left) {
+                const int barW = S(state->dpi, 4);
+                const int barH = S(state->dpi, 22);
+                const int barY = state->titleRect.top + (state->titleRect.bottom - state->titleRect.top - barH) / 2;
+                RECT bar{ state->titleRect.left, barY, state->titleRect.left + barW, barY + barH };
+                drawRoundRect(dc, bar, S(state->dpi, 2), BrAccent, false, BrHairline, 1);
+                if (state->titleFont) {
+                    RECT tr{ state->titleRect.left + S(state->dpi, 14), state->titleRect.top,
+                             state->titleRect.right, state->titleRect.bottom };
+                    drawLabel(dc, state->titleFont, L"SPECTRE", tr, gColor[BrText],
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                }
+            }
             drawChips(hwnd, *state, dc);
+            // 1.29: sliding accent bar under the active preset pill (160 ms ease-out).
+            if (state->pillBarX >= 0.0 && state->pillRowRect.right > state->pillRowRect.left) {
+                const int half = S(state->dpi, 14);
+                const int by = state->pillRowRect.bottom + S(state->dpi, 4);
+                RECT bar{ static_cast<int>(state->pillBarX) - half, by, static_cast<int>(state->pillBarX) + half, by + S(state->dpi, 2) };
+                drawRoundRect(dc, bar, S(state->dpi, 1), BrAccent, false, BrHairline, 1);
+            }
+            // 1.29: section captions (Advanced) and the Output caption.
+            for (const auto& cap : state->captions) {
+                RECT r = cap.first;
+                drawLabel(dc, state->bodyFont, cap.second.c_str(), r, gColor[BrMuted], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            }
+            if (state->logCaptionRect.right > state->logCaptionRect.left) {
+                const int ty = state->logCaptionRect.bottom - S(state->dpi, 2);
+                RECT tick{ state->logCaptionRect.left, ty, state->logCaptionRect.left + S(state->dpi, 18), ty + S(state->dpi, 2) };
+                drawRoundRect(dc, tick, S(state->dpi, 1), BrAccent, false, BrHairline, 1);
+            }
+            // 1.29: muted helper text next to Close in Simple.
+            if (!state->hint.empty() && state->hintRect.right > state->hintRect.left) {
+                drawLabel(dc, state->bodyFont, state->hint.c_str(), state->hintRect, gColor[BrMuted], DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            }
             if (state->logRect.right > state->logRect.left) {
                 RECT border = state->logRect;
                 InflateRect(&border, 1, 1);
-                FrameRect(dc, &border, gBrush[glass ? BrAccent : BrHairline]);
+                FrameRect(dc, &border, gBrush[BrHairline]);
             }
         }
         EndPaint(hwnd, &ps);
@@ -2042,6 +2221,9 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         KillTimer(hwnd, kHoverTimer);
         GuiState* state = stateOf(hwnd);
         if (state) {
+            unstyleCombo(state->profile);
+            unstyleCombo(state->rotateHours);
+            unstyleCombo(state->slotCombo);
             if (state->bodyFont) DeleteObject(state->bodyFont);
             if (state->titleFont) DeleteObject(state->titleFont);
             delete state;
@@ -2061,9 +2243,11 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
     int left = 0, contentWidth = 0;
     contentMetrics(width, scale, left, contentWidth);
     const int gap = S(scale, 8);
-    const int chipsWidth = chipsReservedWidth(hwnd, state);
-    int titleWidth = contentWidth - chipsWidth - gap;
-    if (titleWidth < S(scale, 120)) titleWidth = S(scale, 120);
+    state.captions.clear();
+    state.hint.clear();
+    state.hintRect = RECT{ 0, 0, 0, 0 };
+    state.logCaptionRect = RECT{ 0, 0, 0, 0 };
+    state.pillRowRect = RECT{ 0, 0, 0, 0 };
 
     auto place = [&](HWND child, int x, int y, int w, int h) {
         if (!child) return;
@@ -2071,121 +2255,211 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         if (h < 0) h = 0;
         MoveWindow(child, x, y, w, h, TRUE);
     };
+    auto hide = [&](HWND child) { place(child, 0, 0, 0, 0); };
+    auto caption = [&](const wchar_t* text, int& y) {
+        state.captions.push_back({ RECT{ left, y, left + contentWidth, y + S(scale, 16) }, std::wstring(text) });
+        y += S(scale, 20);
+    };
+    auto row = [&](const std::vector<HWND>& items, int& y, int h) {
+        if (items.empty()) return;
+        const int n = static_cast<int>(items.size());
+        const int w = (contentWidth - gap * (n - 1)) / n;
+        for (int i = 0; i < n; ++i) {
+            const int x = left + i * (w + gap);
+            const int cw = (i == n - 1) ? contentWidth - i * (w + gap) : w;
+            place(items[static_cast<size_t>(i)], x, y, cw, h);
+        }
+        y += h + gap;
+    };
+
+    // width of the version chip drawn left of the status chips (lives in drawChips)
+    int versionChip = 0;
+    {
+        HDC dc = GetDC(hwnd);
+        if (dc) {
+            SIZE sz{};
+            HGDIOBJ oldFont = state.bodyFont ? SelectObject(dc, state.bodyFont) : nullptr;
+            const std::wstring vt = L"v" + toWide(versionString());
+            GetTextExtentPoint32W(dc, vt.c_str(), static_cast<int>(vt.size()), &sz);
+            if (oldFont) SelectObject(dc, oldFont);
+            ReleaseDC(hwnd, dc);
+            versionChip = sz.cx + S(scale, 18) + gap;
+        }
+    }
+    const int chipsWidth = chipsReservedWidth(hwnd, state);
+    int titleWidth = contentWidth - chipsWidth - versionChip - S(scale, 14) - S(scale, 12);
+    if (titleWidth < S(scale, 96)) titleWidth = S(scale, 96);
 
     const bool adv = state.advanced;
-    const int modeW = S(scale, 158);
-    place(state.title, left, S(scale, 10), titleWidth, S(scale, 32));
-    place(state.profileLabel, left, S(scale, 48), S(scale, 64), S(scale, 32));
-    place(state.profile, left + S(scale, 72), S(scale, 48),
-        contentWidth - S(scale, 72) - modeW - gap - S(scale, 92) - gap - S(scale, 118) - gap, S(scale, 220));
-    place(state.btnMode, left + contentWidth - modeW, S(scale, 50), modeW, S(scale, 28));
-    const int rgbW = S(scale, 92);
-    const int themeW = S(scale, 118);
-    place(state.btnRgb, left + contentWidth - modeW - gap - rgbW - gap - themeW, S(scale, 50), rgbW, S(scale, 28));
-    place(state.btnTheme, left + contentWidth - modeW - gap - themeW, S(scale, 50), themeW, S(scale, 28));
+    const bool narrow = contentWidth < S(scale, 600);
+    const int rowH = S(scale, 30);
 
-    int logY = S(scale, 344);
-    if (adv) {
-        place(state.dryRun, left, S(scale, 104), contentWidth, S(scale, 28));
-        place(state.summary, left, S(scale, 140), contentWidth, S(scale, 72));
+    int y = S(scale, 12);
+    state.titleRect = RECT{ left, y, left + titleWidth + S(scale, 14), y + S(scale, 34) };
+    place(state.title, left + S(scale, 14), y, titleWidth, S(scale, 34));
+    y += S(scale, 40);
 
-        const int row1Y = S(scale, 220);
-        const int rowH = S(scale, 32);
-        const int w4 = (contentWidth - gap * 3) / 4;
-        place(state.btnSpoof, left, row1Y, w4, rowH);
-        place(state.btnPreview, left + (w4 + gap), row1Y, w4, rowH);
-        place(state.btnClean, left + (w4 + gap) * 2, row1Y, w4, rowH);
-        place(state.btnRestore, left + (w4 + gap) * 3, row1Y, contentWidth - (w4 + gap) * 3, rowH);
-
-        const int row2Y = S(scale, 260);
-        if (state.updateAvailable) {
-            const int w3 = (contentWidth - gap * 2) / 3;
-            place(state.btnRefresh, left, row2Y, w3, rowH);
-            place(state.btnUpdate, left + (w3 + gap), row2Y, w3, rowH);
-            place(state.btnUpdateApply, left + (w3 + gap) * 2, row2Y, contentWidth - (w3 + gap) * 2, rowH);
-        } else {
-            // 1.17: no update pending -> two buttons fill the row, update apply hidden.
-            const int w2 = (contentWidth - gap) / 2;
-            place(state.btnRefresh, left, row2Y, w2, rowH);
-            place(state.btnUpdate, left + (w2 + gap), row2Y, contentWidth - (w2 + gap), rowH);
-            place(state.btnUpdateApply, 0, 0, 0, 0);
-        }
-
-        const int row3Y = S(scale, 300);
-        const int row3H = S(scale, 28);
-        const int w4s = (contentWidth - gap * 3) / 4;
-        place(state.btnCopyLog, left, row3Y, w4s, row3H);
-        place(state.btnSaveLog, left + (w4s + gap), row3Y, w4s, row3H);
-        place(state.btnElevate, left + (w4s + gap) * 2, row3Y, w4s, row3H);
-        place(state.btnExit, left + (w4s + gap) * 3, row3Y, contentWidth - (w4s + gap) * 3, row3H);
-
-        // 1.27: auto-rotate panel + backup slots panel.
-        const int panelRowH = S(scale, 28);
-        const int rotateY = S(scale, 340);
-        place(state.rotateToggle, left, rotateY, S(scale, 190), panelRowH);
-        place(state.rotateHours, left + S(scale, 200), rotateY, S(scale, 110), S(scale, 220));
-        place(state.btnRotateNow, left + S(scale, 320), rotateY,
-            contentWidth - S(scale, 320), panelRowH);
-        const int rotateStatusY = rotateY + panelRowH + S(scale, 8);
-        place(state.rotateStatus, left, rotateStatusY, contentWidth, S(scale, 20));
-
-        // 1.28: verify row between the rotate panel and the slots panel.
-        // 1.29: the CSV export rides on the same row, right-aligned.
-        const int verifyY = rotateStatusY + S(scale, 28);
-        const int exportW = S(scale, 170);
-        place(state.btnVerifyNow, left, verifyY, S(scale, 190), panelRowH);
-        place(state.btnExportCsv, left + contentWidth - exportW, verifyY, exportW, panelRowH);
-        place(state.verifyStatus, left + S(scale, 200), verifyY + S(scale, 4),
-            contentWidth - S(scale, 200) - exportW, S(scale, 20));
-        const int verifyStatusY = verifyY + panelRowH + S(scale, 8);
-
-        const int slotsY = verifyStatusY + S(scale, 8);
-        place(state.slotCombo, left, slotsY, S(scale, 180), S(scale, 220));
-        const int slotW = (contentWidth - S(scale, 190) - gap * 2) / 3;
-        place(state.btnSlotSave, left + S(scale, 190), slotsY, slotW, panelRowH);
-        place(state.btnSlotRestore, left + S(scale, 190) + (slotW + gap), slotsY, slotW, panelRowH);
-        place(state.btnSlotDelete, left + S(scale, 190) + (slotW + gap) * 2, slotsY,
-            contentWidth - S(scale, 190) - (slotW + gap) * 2, panelRowH);
-        const int slotStatusY = slotsY + panelRowH + S(scale, 8);
-        place(state.slotStatus, left, slotStatusY, contentWidth, S(scale, 20));
-
-        logY = slotStatusY + S(scale, 30);
+    // profile row + display pills (wrap on narrow widths so nothing overlaps)
+    if (narrow) {
+        place(state.profileLabel, left, y + S(scale, 2), S(scale, 56), rowH);
+        place(state.profile, left + S(scale, 60), y, contentWidth - S(scale, 60), S(scale, 26));
+        y += S(scale, 40);
+        const int w3 = (contentWidth - gap * 2) / 3;
+        place(state.btnRgb, left, y, w3, S(scale, 28));
+        place(state.btnTheme, left + w3 + gap, y, w3, S(scale, 28));
+        place(state.btnMode, left + (w3 + gap) * 2, y, contentWidth - (w3 + gap) * 2, S(scale, 28));
+        y += S(scale, 28) + S(scale, 8);
     } else {
-        // Simple view (default): profile + summary + the four actions + close.
-        place(state.dryRun, 0, 0, 0, 0);
-        place(state.btnRefresh, 0, 0, 0, 0);
-        place(state.btnUpdate, 0, 0, 0, 0);
-        place(state.btnCopyLog, 0, 0, 0, 0);
-        place(state.btnSaveLog, 0, 0, 0, 0);
-        place(state.btnElevate, 0, 0, 0, 0);
-        place(state.summary, left, S(scale, 108), contentWidth, S(scale, 72));
-
-        const int row1Y = S(scale, 190);
-        const int rowH = S(scale, 36);
-        const int w4 = (contentWidth - gap * 3) / 4;
-        place(state.btnSpoof, left, row1Y, w4, rowH);
-        place(state.btnPreview, left + (w4 + gap), row1Y, w4, rowH);
-        place(state.btnClean, left + (w4 + gap) * 2, row1Y, w4, rowH);
-        place(state.btnRestore, left + (w4 + gap) * 3, row1Y, contentWidth - (w4 + gap) * 3, rowH);
-
-        const int closeW = S(scale, 120);
-        const int closeH = S(scale, 28);
-        const int closeY = row1Y + rowH + S(scale, 10);
-        place(state.btnExit, left + contentWidth - closeW, closeY, closeW, closeH);
-        if (state.updateAvailable) {
-            // 1.17: Simple view shows the update button only when a release is pending.
-            const int updW = S(scale, 170);
-            place(state.btnUpdateApply, left + contentWidth - closeW - gap - updW, closeY, updW, closeH);
-        } else {
-            place(state.btnUpdateApply, 0, 0, 0, 0);
-        }
-        logY = closeY + closeH + S(scale, 12);
+        const int modeW = S(scale, 158);
+        const int rgbW = S(scale, 92);
+        const int themeW = S(scale, 118);
+        place(state.profileLabel, left, y + S(scale, 2), S(scale, 56), rowH);
+        place(state.profile, left + S(scale, 60), y,
+            contentWidth - S(scale, 60) - modeW - rgbW - themeW - gap * 3, S(scale, 26));
+        place(state.btnRgb, left + contentWidth - modeW - gap - rgbW - gap - themeW, y + S(scale, 1), rgbW, S(scale, 28));
+        place(state.btnTheme, left + contentWidth - modeW - gap - themeW, y + S(scale, 1), themeW, S(scale, 28));
+        place(state.btnMode, left + contentWidth - modeW, y + S(scale, 1), modeW, S(scale, 28));
+        y += S(scale, 40);
     }
-    int logH = height - logY - S(scale, 16);
+    // preset pills row is painted in drawChips; keep 8 px below for the sliding bar
+    state.pillRowRect = RECT{ left, y, left + contentWidth, y + S(scale, 26) };
+    y += S(scale, 36);
+
+    if (!adv) {
+        hide(state.dryRun); hide(state.btnRefresh); hide(state.btnUpdate); hide(state.btnCopyLog);
+        hide(state.btnSaveLog); hide(state.btnElevate);
+        hide(state.rotateToggle); hide(state.rotateHours); hide(state.btnRotateNow); hide(state.rotateStatus);
+        hide(state.btnVerifyNow); hide(state.verifyStatus); hide(state.btnExportCsv);
+        hide(state.slotCombo); hide(state.btnSlotSave); hide(state.btnSlotRestore); hide(state.btnSlotDelete); hide(state.slotStatus);
+
+        place(state.summary, left, y, contentWidth, S(scale, 64));
+        y += S(scale, 64) + S(scale, 12);
+
+        if (narrow) {
+            place(state.btnSpoof, left, y, contentWidth, S(scale, 42));
+            y += S(scale, 42) + gap;
+            row({ state.btnPreview, state.btnRestore }, y, S(scale, 34));
+            row({ state.btnClean, state.btnExit }, y, S(scale, 32));
+            if (state.updateAvailable) {
+                place(state.btnUpdateApply, left, y, contentWidth, S(scale, 32));
+                y += S(scale, 32) + gap;
+            } else {
+                place(state.btnUpdateApply, 0, 0, 0, 0);
+            }
+        } else {
+            const int w4 = (contentWidth - gap * 3) / 4;
+            place(state.btnSpoof, left, y, w4, S(scale, 40));
+            place(state.btnPreview, left + (w4 + gap), y, w4, S(scale, 40));
+            place(state.btnRestore, left + (w4 + gap) * 2, y, w4, S(scale, 40));
+            place(state.btnClean, left + (w4 + gap) * 3, y, contentWidth - (w4 + gap) * 3, S(scale, 40));
+            y += S(scale, 40) + S(scale, 12);
+            const int closeW = S(scale, 110);
+            place(state.btnExit, left + contentWidth - closeW, y, closeW, S(scale, 28));
+            int hintRight = left + contentWidth - closeW - gap;
+            if (state.updateAvailable) {
+                const int updW = S(scale, 180);
+                place(state.btnUpdateApply, hintRight - updW, y, updW, S(scale, 28));
+                hintRight -= updW + gap;
+            } else {
+                place(state.btnUpdateApply, 0, 0, 0, 0);
+            }
+            state.hint = L"ready - pick a profile, then Spoof now";
+            state.hintRect = RECT{ left, y, hintRight, y + S(scale, 28) };
+            y += S(scale, 28) + S(scale, 12);
+        }
+    } else {
+        place(state.dryRun, left, y, contentWidth, S(scale, 26));
+        y += S(scale, 30);
+        place(state.summary, left, y, contentWidth, S(scale, 64));
+        y += S(scale, 64) + S(scale, 10);
+
+        caption(L"Actions", y);
+        if (narrow) {
+            place(state.btnSpoof, left, y, contentWidth, S(scale, 38));
+            y += S(scale, 38) + gap;
+            row({ state.btnPreview, state.btnRestore }, y, S(scale, 32));
+            row({ state.btnClean, state.btnRefresh }, y, S(scale, 32));
+            place(state.btnUpdate, left, y, contentWidth, S(scale, 32));
+            y += S(scale, 32) + gap;
+            if (state.updateAvailable) {
+                place(state.btnUpdateApply, left, y, contentWidth, S(scale, 32));
+                y += S(scale, 32) + gap;
+            } else {
+                place(state.btnUpdateApply, 0, 0, 0, 0);
+            }
+            place(state.btnElevate, left, y, contentWidth, S(scale, 32));
+            y += S(scale, 32) + gap;
+            row({ state.btnCopyLog, state.btnSaveLog, state.btnExit }, y, S(scale, 30));
+        } else {
+            const int w4 = (contentWidth - gap * 3) / 4;
+            place(state.btnSpoof, left, y, w4, S(scale, 34));
+            place(state.btnPreview, left + (w4 + gap), y, w4, S(scale, 34));
+            place(state.btnRestore, left + (w4 + gap) * 2, y, w4, S(scale, 34));
+            place(state.btnClean, left + (w4 + gap) * 3, y, contentWidth - (w4 + gap) * 3, S(scale, 34));
+            y += S(scale, 34) + gap;
+            if (state.updateAvailable) row({ state.btnRefresh, state.btnUpdate, state.btnUpdateApply, state.btnElevate }, y, S(scale, 30));
+            else row({ state.btnRefresh, state.btnUpdate, state.btnElevate }, y, S(scale, 30));
+            row({ state.btnCopyLog, state.btnSaveLog, state.btnExit }, y, S(scale, 28));
+        }
+        y += S(scale, 2);
+
+        caption(L"Auto-rotate identity", y);
+        if (narrow) {
+            place(state.rotateToggle, left, y, contentWidth, S(scale, 26));
+            y += S(scale, 40);
+            place(state.rotateHours, left, y, S(scale, 120), S(scale, 26));
+            place(state.btnRotateNow, left + S(scale, 128), y, contentWidth - S(scale, 128), S(scale, 26));
+            y += S(scale, 40);
+        } else {
+            place(state.rotateToggle, left, y, S(scale, 180), S(scale, 26));
+            place(state.rotateHours, left + S(scale, 188), y, S(scale, 104), S(scale, 26));
+            place(state.btnRotateNow, left + S(scale, 300), y, contentWidth - S(scale, 300), S(scale, 26));
+            y += S(scale, 40);
+        }
+        place(state.rotateStatus, left, y, contentWidth, S(scale, 18));
+        y += S(scale, 26);
+
+        caption(L"Drift check", y);
+        if (narrow) {
+            place(state.btnVerifyNow, left, y, S(scale, 150), S(scale, 26));
+            place(state.btnExportCsv, left + S(scale, 158), y, contentWidth - S(scale, 158), S(scale, 26));
+            y += S(scale, 30);
+            place(state.verifyStatus, left, y, contentWidth, S(scale, 22));
+            y += S(scale, 28);
+        } else {
+            const int exportW = S(scale, 170);
+            place(state.btnVerifyNow, left, y, S(scale, 150), S(scale, 26));
+            place(state.btnExportCsv, left + contentWidth - exportW, y, exportW, S(scale, 26));
+            place(state.verifyStatus, left + S(scale, 158), y, contentWidth - S(scale, 158) - exportW - gap, S(scale, 26));
+            y += S(scale, 32);
+        }
+
+        caption(L"Backup slots", y);
+        if (narrow) {
+            place(state.slotCombo, left, y, contentWidth, S(scale, 26));
+            y += S(scale, 40);
+            row({ state.btnSlotSave, state.btnSlotRestore, state.btnSlotDelete }, y, S(scale, 26));
+            y += S(scale, 6);
+        } else {
+            place(state.slotCombo, left, y, S(scale, 170), S(scale, 26));
+            const int slotX = left + S(scale, 178);
+            const int slotW = (contentWidth - S(scale, 178) - gap * 2) / 3;
+            place(state.btnSlotSave, slotX, y, slotW, S(scale, 26));
+            place(state.btnSlotRestore, slotX + slotW + gap, y, slotW, S(scale, 26));
+            place(state.btnSlotDelete, slotX + (slotW + gap) * 2, y, contentWidth - S(scale, 178) - (slotW + gap) * 2, S(scale, 26));
+            y += S(scale, 40);
+        }
+        place(state.slotStatus, left, y, contentWidth, S(scale, 18));
+        y += S(scale, 26);
+    }
+
+    // Output caption + log box
+    state.logCaptionRect = RECT{ left, y, left + contentWidth, y + S(scale, 16) };
+    state.captions.push_back({ state.logCaptionRect, L"Output" });
+    y += S(scale, 22);
+    const int logY = y;
+    int logH = height - logY - S(scale, 14);
     if (logH < S(scale, 80)) logH = S(scale, 80);
-    // RichEdit has no top padding (it would show a clipped sliver of the line
-    // scrolled past the top), and at max scroll it bottom-aligns the text. Keep
-    // the visible height a whole number of font lines so the top line never clips.
     {
         int lineH = state.logLineHeight;
         if (lineH <= 0) {
@@ -2206,9 +2480,6 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         wchar_t className[32]{};
         GetClassNameW(state.log, className, static_cast<int>(sizeof(className) / sizeof(className[0])));
         if (std::wcscmp(className, MSFTEDIT_CLASS) == 0) {
-            // RichEdit: the control paints its own background, so EM_SETRECT gives
-            // it side padding. Keep the top/bottom at 0 so scrolled lines clip
-            // cleanly at the control edge instead of showing a sliver in the margin.
             RECT textRect{ S(scale, 8), 0, contentWidth - S(scale, 8), logH };
             if (textRect.right > textRect.left && textRect.bottom > textRect.top) {
                 SendMessageW(state.log, EM_SETRECT, 0, reinterpret_cast<LPARAM>(&textRect));
@@ -2223,7 +2494,19 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
 
 std::string guiTitle()
 {
-    return std::string("spectre ") + versionString() + " - HWID spoofer";
+    return std::string("spectre");
+}
+
+// 1.29: eased progress for the 120-220 ms transitions. 0 before start, 1 at
+// duration, ease-out cubic between. durationMs 0 means instant (reduce-motion).
+double guiAnimProgress(unsigned long long startMs, unsigned long long nowMs, unsigned int durationMs)
+{
+    if (durationMs == 0) return 1.0;
+    if (nowMs <= startMs) return 0.0;
+    const double t = static_cast<double>(nowMs - startMs) / static_cast<double>(durationMs);
+    if (t >= 1.0) return 1.0;
+    const double inv = 1.0 - t;
+    return 1.0 - inv * inv * inv;
 }
 
 std::string guiSummaryText(const SpoofOptions& options)
@@ -2453,13 +2736,15 @@ int renderGui(const std::string& dir)
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     GuiState* state = stateOf(hwnd);
     if (state) {
-        // Captures prove the default: RGB accent on, Simple mode, single title.
+        // Captures prove the default: RGB accent on (starting on the mint brand hue), Simple mode, single title.
         state->rgbCycle = true;
         gRgbCycle = true;
         state->advanced = false;
+        state->allowAnim = false; // still frames: instant accent bar placement
         if (state->btnMode) SetWindowTextW(state->btnMode, toWide(guiModeLabel(false)).c_str());
         if (state->btnRgb) SetWindowTextW(state->btnRgb, toWide(guiRgbLabel(true)).c_str());
-        applyAccentCycle(GetTickCount64());
+        if (state->btnTheme) SetWindowTextW(state->btnTheme, toWide(guiThemeLabel(true)).c_str());
+        applyAccentCycle(0);
         appendLog(state->log, "[i] spectre " + std::string(versionString()) + " ready - Windows 11 24H2");
         appendLog(state->log, "[i] backup verified 4f2a91c0e3b1.. - 34 registry, 1 boot sector");
         appendLog(state->log, "[spoof] profile full");
@@ -2468,15 +2753,19 @@ int renderGui(const std::string& dir)
         appendLog(state->log, "[i] original values saved to C:\\ProgramData\\Spectre\\backup.json");
         updateSummaryAndControls(hwnd, *state);
     }
-    struct Shot { int w; int h; const char* name; bool advanced; };
+    struct Shot { int w; int h; const char* name; bool advanced; unsigned long long accelMs; };
     const Shot shots[] = {
-        { 720, 640, "spectre-124-simple.bmp", false },
-        { 960, 860, "spectre-124-advanced.bmp", true },
-        { 420, 700, "spectre-124-narrow.bmp", false },
+        { 1440, 900, "spectre-133-1440x900-simple.bmp", false, 0 },
+        { 1920, 1080, "spectre-133-1920x1080-advanced.bmp", true, 0 },
+        { 390, 844, "spectre-133-390x844-simple.bmp", false, 0 },
+        { 390, 844, "spectre-133-390x844-advanced.bmp", true, 0 },
+        // same window 6 s later: the accent hue has moved on (RGB cycling is real)
+        { 1440, 900, "spectre-133-1440x900-simple-rgb2.bmp", false, 6000 },
     };
     for (const Shot& shot : shots) {
         if (state) {
             state->advanced = shot.advanced;
+            if (shot.accelMs) applyAccentCycle(shot.accelMs);
             if (state->btnMode) SetWindowTextW(state->btnMode, toWide(guiModeLabel(shot.advanced)).c_str());
             updateSummaryAndControls(hwnd, *state);
         }
@@ -2494,6 +2783,11 @@ int renderGui(const std::string& dir)
         HDC mem = CreateCompatibleDC(screen);
         HBITMAP bmp = CreateCompatibleBitmap(screen, cw, ch);
         HGDIOBJ old = SelectObject(mem, bmp);
+        for (int settle = 0; settle < 4; ++settle) {
+            MSG m2{};
+            while (PeekMessageW(&m2, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m2); DispatchMessageW(&m2); }
+            Sleep(25);
+        }
         PrintWindow(hwnd, mem, 2 /* PW_RENDERFULLCONTENT */);
         SelectObject(mem, old);
         const std::string out = dir + "\\" + shot.name;
@@ -2501,6 +2795,11 @@ int renderGui(const std::string& dir)
         DeleteObject(bmp);
         DeleteDC(mem);
         ReleaseDC(nullptr, screen);
+    }
+    if (GuiState* st = stateOf(hwnd)) {
+        unstyleCombo(st->profile);
+        unstyleCombo(st->rotateHours);
+        unstyleCombo(st->slotCombo);
     }
     DestroyWindow(hwnd);
     for (int i = 0; i < BrCount; ++i) { if (gBrush[i]) { DeleteObject(gBrush[i]); gBrush[i] = nullptr; } }

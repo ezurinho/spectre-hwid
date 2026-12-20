@@ -74,4 +74,7 @@ struct GuiPill {
 };
 std::vector<GuiPill> guiPresetPills(const std::vector<ProfileEntry>& profiles, const std::string& selected);
 
+// 1.29: eased progress (0..1) for the 120-220 ms GUI transitions. Pure, tested.
+double guiAnimProgress(unsigned long long startMs, unsigned long long nowMs, unsigned int durationMs);
+
 } // namespace spectre

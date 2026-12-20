@@ -968,6 +968,15 @@ int main()
         }
         CHECK(namedFull);
         CHECK(guiTitle().find("spectre") != std::string::npos);
+        // 1.32: eased progress for the 120-220 ms transitions.
+        CHECK(guiAnimProgress(100, 100, 160) == 0.0);
+        CHECK(guiAnimProgress(100, 260, 160) == 1.0);
+        CHECK(guiAnimProgress(100, 900, 160) == 1.0);
+        CHECK(guiAnimProgress(100, 180, 160) > 0.0 && guiAnimProgress(100, 180, 160) < 1.0);
+        CHECK(guiAnimProgress(100, 180, 160) > 0.5); // ease-out: past halfway at half time
+        CHECK(guiAnimProgress(100, 120, 0) == 1.0);  // reduce-motion: instant
+        CHECK(guiAnimProgress(500, 400, 160) == 0.0); // clock before start
+        CHECK(guiTitle() == std::string("spectre"));
         const std::string present = guiBackupState(true, "C:\\x\\backup.json");
         const std::string missing = guiBackupState(false, "C:\\x\\backup.json");
         CHECK(present.find("backup present") == 0 && missing.find("no backup yet") == 0);
@@ -1023,7 +1032,11 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
+<<<<<<< HEAD
     CHECK(std::string(versionString()) == "1.31");
+=======
+    CHECK(std::string(versionString()) == "1.33");
+>>>>>>> ddaed38 (spectre 1.32: fix close crash (SetWindowTheme re-entry on WM_NCDESTROY), real GUI redesign (single painted wordmark, captions, responsive 390 layout, hand-drawn combo arrows, 160 ms sliding accent bar, RGB on by default), verify chip and CSV export kept; 1648 checks)
 
     // 1.23: backup integrity (pure helpers).
     {

@@ -1,6 +1,22 @@
 # spectre
 
-[![Download spectre 1.27](https://img.shields.io/badge/Download-v1.27-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.33](https://img.shields.io/badge/Download-v1.33-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+
+## What 1.33 changes
+
+- Fixed the crash when the window closes (`0xC00000FD` / `0xC000041D`): the scrollbar subclass no longer calls
+  `SetWindowTheme` on `WM_NCDESTROY`, which re-entered itself with `WM_THEMECHANGED` and overflowed the stack.
+  The combo boxes also drop their arrow subclass before `DestroyWindow`.
+- Real GUI redesign: one wordmark painted directly (no child static, no doubled title, no white box), a single
+  accent bar, status chips for elevated / backup / last verify plus the version chip, section captions
+  (Actions, Auto-rotate identity, Drift check, Backup slots, Output) and a muted helper line in Simple.
+- Responsive layout: below 600 px the display pills and action rows wrap; combos use the closed 26 px height so
+  status lines never collide; the Advanced view stacks cleanly at 390 px.
+- Real RGB accent cycling on by default (two captures 6 s apart show different hues) and a 160 ms ease-out
+  sliding accent bar under the active preset pill (instant under Windows reduce-motion). Combo arrows are drawn
+  by hand in the theme colors instead of the white native arrow box.
+- Export history CSV (1.29) and the verify chip (1.30) stay in the new layout.
+- 1648 checks, 0 failures. Renders at docs/renders/spectre-133-*.png.
 
 ## What 1.27 changes
 
