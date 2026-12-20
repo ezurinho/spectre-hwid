@@ -191,6 +191,9 @@ struct GuiState {
     HWND verifyStatus = nullptr; // 1.28
     HWND btnExportCsv = nullptr; // 1.29
     HWND btnDoctor = nullptr; // 1.38
+    // 1.43: status chip rects for click-to-act.
+    struct ChipHit { RECT rc; std::string text; };
+    std::vector<ChipHit> chipRects;
     // 1.27: backup slots panel.
     HWND slotCombo = nullptr;
     HWND btnSlotSave = nullptr;
@@ -918,8 +921,10 @@ void drawChips(HWND hwnd, GuiState& state, HDC dc)
         drawRoundRect(dc, vpill, S(state.dpi, 12), BrAccentSubtle, true, BrHairline, 1);
         drawLabel(dc, state.bodyFont, vtext.c_str(), vpill, gColor[BrAccent], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
+    state.chipRects.clear(); // 1.43: click-to-act on chips
     for (size_t i = 0; i < chips.size(); ++i) {
         const RECT pill{ x, top, x + cl.widths[i], top + height };
+        state.chipRects.push_back({ pill, chips[i].text });
         drawRoundRect(dc, pill, S(state.dpi, 12), BrSurface, true, BrHairline, 1);
         const BrushId tone = brushForTone(chips[i].tone);
         const int dot = S(state.dpi, 6);
@@ -1402,6 +1407,44 @@ std::wstring firstNoteLine(const std::string& notes)
     return {};
 }
 
+// 1.43: shared verify-now used by the button and the chip click. Reports to
+// the log and refreshes the verify chip.
+void runVerifyNow(HWND hwnd, GuiState& state)
+{
+    (void)hwnd;
+    // 1.28: same check the CLI --verify runs, reported to the log box.
+    std::ifstream in(widen(dataDir() + "\\audit-last.json").c_str());
+    if (!in) {
+        appendLog(state.log, "[verify] no saved audit snapshot - run a spoof first");
+        return;
+    }
+    std::stringstream buffer;
+    buffer << in.rdbuf();
+    const std::vector<AuditEntry> before = parseAuditSnapshotText(buffer.str());
+    if (before.empty()) {
+        appendLog(state.log, "[verify] snapshot has no entries (broken snapshot)");
+        return;
+    }
+    const std::vector<AuditEntry> after = collectAudit();
+    const std::vector<VerifyDrift> drift = verifyDrift(before, after);
+    // Same refresh semantics as the CLI: the next verify measures from now.
+    {
+        std::ofstream out(widen(dataDir() + "\\audit-last.json").c_str(),
+            std::ios::binary | std::ios::trunc);
+        if (out) out << auditJson(after);
+        std::ofstream stamp(widen(dataDir() + "\\verify-last.txt").c_str(),
+            std::ios::binary | std::ios::trunc);
+        if (stamp) stamp << std::time(nullptr);
+    }
+    if (drift.empty()) {
+        appendLog(state.log, "[verify] clean - no drift since the last check");
+    } else {
+        appendLog(state.log, "[verify] DRIFT detected:");
+        for (const VerifyDrift& d : drift) appendLog(state.log, "  " + verifyLine(d));
+    }
+    refreshVerifyStatus(state);
+}
+
 void runAction(HWND hwnd, GuiState& state, const std::string& kind)
 {
     const ProfileEntry* entry = selectedProfile(state.profile);
@@ -1725,6 +1768,37 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         GuiState* state = stateOf(hwnd);
         if (state) {
             const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+            // 1.43: click-to-act on the status chips. Verify chip -> drift
+            // check; history chip -> CSV export like the button.
+            for (const GuiState::ChipHit& hit : state->chipRects) {
+                if (x < hit.rc.left || x >= hit.rc.right || y < hit.rc.top || y >= hit.rc.bottom)
+                    continue;
+                const std::string& s = hit.text;
+                const bool isVerify = s.rfind("never verified", 0) == 0
+                    || s.find("min ago") != std::string::npos
+                    || s.find("h ago") != std::string::npos
+                    || s.find("day ago") != std::string::npos
+                    || s.find("days ago") != std::string::npos;
+                if (isVerify) {
+                    runVerifyNow(hwnd, *state);
+                    return 0;
+                }
+                const bool isHistory = s == "no runs yet"
+                    || (!s.empty() && s[0] >= '0' && s[0] <= '9');
+                if (isHistory && s != "never restored") {
+                    std::ifstream hin(widen(spoofHistoryPath()));
+                    std::vector<SpoofHistoryEntry> entries;
+                    if (hin) {
+                        std::stringstream buf;
+                        buf << hin.rdbuf();
+                        entries = parseSpoofHistory(buf.str());
+                    }
+                    std::ofstream out(widen("spectre-history.csv"), std::ios::binary | std::ios::trunc);
+                    if (out) out << historyCsv(entries);
+                    appendLog(state->log, "[history] exported spectre-history.csv");
+                    return 0;
+                }
+            }
             for (size_t i = 0; i < state->pillRects.size(); ++i) {
                 const RECT& r = state->pillRects[i];
                 if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) {
@@ -2069,37 +2143,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         if (id == kIdVerifyNow) {
-            // 1.28: same check the CLI --verify runs, reported to the log box.
-            std::ifstream in(widen(dataDir() + "\\audit-last.json").c_str());
-            if (!in) {
-                appendLog(state->log, "[verify] no saved audit snapshot - run a spoof first");
-                return 0;
-            }
-            std::stringstream buffer;
-            buffer << in.rdbuf();
-            const std::vector<AuditEntry> before = parseAuditSnapshotText(buffer.str());
-            if (before.empty()) {
-                appendLog(state->log, "[verify] snapshot has no entries (broken snapshot)");
-                return 0;
-            }
-            const std::vector<AuditEntry> after = collectAudit();
-            const std::vector<VerifyDrift> drift = verifyDrift(before, after);
-            // Same refresh semantics as the CLI: the next verify measures from now.
-            {
-                std::ofstream out(widen(dataDir() + "\\audit-last.json").c_str(),
-                    std::ios::binary | std::ios::trunc);
-                if (out) out << auditJson(after);
-                std::ofstream stamp(widen(dataDir() + "\\verify-last.txt").c_str(),
-                    std::ios::binary | std::ios::trunc);
-                if (stamp) stamp << std::time(nullptr);
-            }
-            if (drift.empty()) {
-                appendLog(state->log, "[verify] clean - no drift since the last check");
-            } else {
-                appendLog(state->log, "[verify] DRIFT detected:");
-                for (const VerifyDrift& d : drift) appendLog(state->log, "  " + verifyLine(d));
-            }
-            refreshVerifyStatus(*state);
+            runVerifyNow(hwnd, *state);
             return 0;
         }
         if (id == kIdDoctor) {
