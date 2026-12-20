@@ -1032,7 +1032,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.36");
+    CHECK(std::string(versionString()) == "1.37");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -1469,6 +1469,16 @@ int main()
         CHECK(limited.size() == 2);
         CHECK(limited[0].timestamp == "2025-02-01 10:00:00");
         CHECK(limited[1].action == "restore");
+    }
+
+    // 1.37: --status JSON embeds the four subsystem lines.
+    {
+        const std::string js = jsonObject({{"command", "status"},
+            {"verify", "ok"}, {"rotate", "off"},
+            {"backup", "present"}, {"history_rows", "3"}});
+        CHECK(js.find("\"command\":\"status\"") != std::string::npos);
+        CHECK(js.find("history_rows") != std::string::npos);
+        CHECK(js.find("3") != std::string::npos);
     }
 
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);

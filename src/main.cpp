@@ -587,6 +587,54 @@ bool doVerifyStatus(bool jsonOut)
     return true;
 }
 
+// 1.37: one-shot status: verify age, rotate schedule, backup health and the
+// history row count in a single human or JSON block, so a scheduled task or a
+// dashboard needs one call instead of four.
+bool doStatusAll(bool jsonOut)
+{
+    const long long now = static_cast<long long>(std::time(nullptr));
+
+    const long long lastVerify = lastVerifyEpoch();
+    const std::string verifyLine = verifyAgeLine(now, lastVerify);
+
+    RotateConfig rc;
+    loadRotateConfigFile(rc);
+    const std::string rotateLine = rotateStatusLine(rc, now);
+
+    Backup backup;
+    const BackupHealth health = backup.health();
+    const std::string backupLine = health.present
+        ? (health.sidecar && !health.verified ? health.line + " (CHANGED)" : health.line)
+        : "none yet (created on the first spoof)";
+
+    size_t historyRows = 0;
+    {
+        std::ifstream in(widen(spoofHistoryPath()));
+        if (in) {
+            std::stringstream buf;
+            buf << in.rdbuf();
+            historyRows = parseSpoofHistory(buf.str()).size();
+        }
+    }
+
+    if (jsonOut) {
+        std::printf("%s\n", jsonObject({
+            {"command", "status"},
+            {"verify", verifyLine},
+            {"verify_last", std::to_string(lastVerify)},
+            {"rotate", rotateLine},
+            {"backup", backupLine},
+            {"history_rows", std::to_string(historyRows)},
+        }).c_str());
+        return true;
+    }
+    std::printf("[status] verify: %s\n", verifyLine.c_str());
+    std::printf("[status] rotate: %s\n", rotateLine.c_str());
+    std::printf("[status] backup: %s\n", backupLine.c_str());
+    std::printf("[status] history: %zu run(s)\n", historyRows);
+    return true;
+}
+
 // 1.26: show the auto-rotate configuration and whether a rotation is due.
 bool doRotateStatus(bool jsonOut)
 {
@@ -843,6 +891,7 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--backup-status") == 0) mode = "backup-status";
         else if (std::strcmp(arg, "--doctor") == 0) mode = "doctor";
         else if (std::strcmp(arg, "--history") == 0) mode = "history";
+        else if (std::strcmp(arg, "--status") == 0) mode = "status"; // 1.37
         else if (std::strcmp(arg, "--force") == 0) flagForce = true;
         else if (std::strcmp(arg, "--json") == 0) flagJson = true;
         else if (std::strcmp(arg, "--since") == 0 && i + 1 < argc) flagSince = argv[++i]; // 1.32
@@ -1323,6 +1372,7 @@ int main(int argc, char** argv)
     if (mode == "history") return doHistory(flagJson, flagSince, flagCsv, flagLimit) ? 0 : 1;
     if (!exportCsvPath.empty()) return doExportCsv(exportCsvPath) ? 0 : 1;
     if (mode == "verify-status") return doVerifyStatus(flagJson) ? 0 : 1;
+    if (mode == "status") return doStatusAll(flagJson) ? 0 : 1; // 1.37
     if (mode == "verify") {
         if (flagWatch) {
             // 1.28: continuous drift watch. Each cycle is a full --verify
