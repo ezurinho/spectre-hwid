@@ -93,6 +93,8 @@ void usage()
         "      --new-identity             rotate the stable identity seed (default: reuse it for consistency)\n"
         "      --tune-bounds              keep the spoofed BIOS date within +-3 years of the original\n"
         "      --guard                    guard mode: same as --new-identity plus bios date tuned\n"
+        "      --status                   one-shot status (verify/rotate/backup/history)\n"
+        "      --watch[=SECS]             with --status or --doctor: re-run every SECS seconds (default 30)\n"
         "  spectre                        open the Windows GUI (default - no terminal)\n"
         "  spectre --gui                  open the Windows GUI\n"
         "  spectre --cli                  classic interactive terminal menu\n"
@@ -1299,7 +1301,17 @@ int main(int argc, char** argv)
     }
 
     if (mode == "render-gui") return renderGui(renderDir.empty() ? "." : renderDir);
-    if (mode == "doctor") return doDoctor(flagJson) ? 0 : 1;
+    if (mode == "doctor") {
+        const int waitMs = watchSecs <= 0 ? 0 : (watchSecs > 3600 ? 3600 : watchSecs) * 1000;
+        if (waitMs <= 0) return doDoctor(flagJson) ? 0 : 1;
+        for (;;) { // 1.47: doctor watch shares the --watch flag
+            if (!doDoctor(flagJson)) return 1;
+            const long long now = static_cast<long long>(std::time(nullptr));
+            if (!flagJson) std::printf("%s\n", watchSeparator(now).c_str());
+            std::fflush(stdout);
+            Sleep(static_cast<DWORD>(waitMs));
+        }
+    }
     if (mode == "history") return doHistory(flagJson, flagSince, flagCsv, flagLimit) ? 0 : 1;
     if (!exportCsvPath.empty()) return doExportCsv(exportCsvPath) ? 0 : 1;
     if (mode == "verify-status") return doVerifyStatus(flagJson) ? 0 : 1;

@@ -1032,7 +1032,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.46");
+    CHECK(std::string(versionString()) == "1.47");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -1549,6 +1549,11 @@ int main()
         CHECK(doctorChipLine(8, 8) == "doctor: 8 ok");
         CHECK(doctorChipLine(6, 8) == "doctor: 2 failed");
         CHECK(doctorChipLine(0, 0) == "doctor: no checks");
+    }
+
+    // 1.47: separator reuse for doctor.
+    {
+        CHECK(watchSeparator(1758000000).find("----") != std::string::npos);
     }
 
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);
