@@ -1017,7 +1017,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.23");
+    CHECK(std::string(versionString()) == "1.24");
 
     // 1.23: backup integrity (pure helpers).
     {

@@ -434,6 +434,7 @@ int main(int argc, char** argv)
     std::string profileExport;
     std::string profileImport;
     bool flagForce = false;
+    std::string renderDir;
 
     for (int i = 1; i < argc; ++i) {
         const char* arg = argv[i];
@@ -449,6 +450,10 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--clean") == 0) mode = "clean";
         else if (std::strcmp(arg, "--profiles") == 0) mode = "profiles";
         else if (std::strcmp(arg, "--gui") == 0) mode = "gui";
+        else if (std::strcmp(arg, "--render-gui") == 0) {
+            mode = "render-gui";
+            if (i + 1 < argc) renderDir = argv[++i];
+        }
         else if (std::strcmp(arg, "--cli") == 0) mode = "cli";
         else if (std::strcmp(arg, "--version") == 0) mode = "version";
         else if (std::strcmp(arg, "--check-update") == 0) mode = "check-update";
@@ -820,6 +825,7 @@ int main(int argc, char** argv)
         return 0;
     }
 
+    if (mode == "render-gui") return renderGui(renderDir.empty() ? "." : renderDir);
     if (mode.empty() || mode == "gui") return runGui();
     if (mode == "cli") {
         if (!requireAdmin(argc, argv)) return isAdmin() ? 1 : 0;

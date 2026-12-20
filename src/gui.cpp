@@ -76,25 +76,25 @@ enum BrushId {
 };
 
 COLORREF gColor[BrCount] = {
-    RGB(0x12, 0x12, 0x14), // window        #121214
-    RGB(0x1C, 0x1D, 0x22), // surface       #1C1D22
-    RGB(0x0E, 0x0F, 0x11), // input         #0E0F11
-    RGB(0x2A, 0x2C, 0x33), // hairline      #2A2C33
-    RGB(0xDE, 0xDE, 0xE2), // text          #DEDEE2
-    RGB(0x96, 0x9C, 0xCD), // muted         #969CCD
-    RGB(0xAD, 0x8F, 0xE9), // accent        #AD8FE9
-    RGB(0xBF, 0xA6, 0xF3), // accent hover  #BFA6F3
-    RGB(0x78, 0xE6, 0x96), // success       #78E696
-    RGB(0xFF, 0xBE, 0x50), // warning       #FFBE50
-    RGB(0xFF, 0x78, 0x6E), // danger        #FF786E
-    RGB(0x12, 0x12, 0x14), // on accent
-    RGB(0x2D, 0x26, 0x44), // accent subtle
-    RGB(0x3A, 0x22, 0x24), // danger subtle
-    RGB(0x26, 0x27, 0x30), // surface hover
-    RGB(0x20, 0x21, 0x27), // disabled fill
-    RGB(0x4B, 0x44, 0x5E), // accent disabled
-    RGB(0x6C, 0x70, 0x88), // muted disabled
-    RGB(0x3A, 0x3D, 0x48), // border hover
+    RGB(0x0B, 0x0D, 0x12), // window        #0B0D12 obsidian
+    RGB(0x13, 0x18, 0x22), // surface       #131822
+    RGB(0x09, 0x0C, 0x12), // input         #090C12
+    RGB(0x22, 0x2B, 0x38), // hairline      #222B38
+    RGB(0xE9, 0xEE, 0xF4), // text          #E9EEF4
+    RGB(0x8B, 0x97, 0xA8), // muted         #8B97A8
+    RGB(0x3D, 0xDC, 0x97), // accent        #3DDC97 mint
+    RGB(0x6B, 0xF0, 0xB8), // accent hover  #6BF0B8
+    RGB(0x4A, 0xDE, 0x80), // success       #4ADE80
+    RGB(0xFB, 0xBF, 0x24), // warning       #FBBF24
+    RGB(0xF8, 0x71, 0x71), // danger        #F87171
+    RGB(0x04, 0x14, 0x0D), // on accent
+    RGB(0x12, 0x2C, 0x25), // accent subtle
+    RGB(0x2E, 0x1A, 0x1C), // danger subtle
+    RGB(0x1A, 0x21, 0x30), // surface hover
+    RGB(0x16, 0x1C, 0x26), // disabled fill
+    RGB(0x22, 0x4A, 0x3B), // accent disabled
+    RGB(0x5A, 0x66, 0x78), // muted disabled
+    RGB(0x33, 0x41, 0x55), // border hover
 };
 
 HBRUSH gBrush[BrCount]{};
@@ -134,10 +134,10 @@ bool applyAccentCycle(unsigned long long nowMs)
 // 1.18: restore the original purple kit accent (RGB off).
 void resetAccentPalette()
 {
-    gColor[BrAccent] = RGB(0xAD, 0x8F, 0xE9);
-    gColor[BrAccentHover] = RGB(0xBF, 0xA6, 0xF3);
-    gColor[BrAccentDisabled] = RGB(0x4B, 0x44, 0x5E);
-    gColor[BrAccentSubtle] = RGB(0x2D, 0x26, 0x44);
+    gColor[BrAccent] = RGB(0x3D, 0xDC, 0x97);
+    gColor[BrAccentHover] = RGB(0x6B, 0xF0, 0xB8);
+    gColor[BrAccentDisabled] = RGB(0x22, 0x4A, 0x3B);
+    gColor[BrAccentSubtle] = RGB(0x12, 0x2C, 0x25);
     const BrushId accentIds[] = { BrAccent, BrAccentHover, BrAccentDisabled, BrAccentSubtle };
     for (BrushId id : accentIds) {
         if (gBrush[id]) DeleteObject(gBrush[id]);
@@ -762,34 +762,33 @@ void drawButton(const DRAWITEMSTRUCT* item, const GuiState& state)
         if (body.bottom > full.bottom) body.bottom = full.bottom;
     }
     if (state.glassTheme) {
-        // 1.21: glossy owner-draw button: glass card with a top highlight and a
-        // stronger accent glow for the primary action.
-        const COLORREF base = gColor[fill];
-        const COLORREF edge = gColor[border];
         drawRoundRect(dc, body, S(dpi, 8), fill, true, border, 1);
-        RECT gloss = body;
-        gloss.left += 1; gloss.right -= 1; gloss.top += 1;
-        gloss.bottom = body.top + S(dpi, 14);
-        const HBRUSH hi = CreateSolidBrush(RGB(std::min(255, static_cast<int>(GetRValue(base)) + 26),
-            std::min(255, static_cast<int>(GetGValue(base)) + 26),
-            std::min(255, static_cast<int>(GetBValue(base)) + 26)));
-        HBRUSH old = reinterpret_cast<HBRUSH>(SelectObject(dc, hi));
-        FillRect(dc, &gloss, hi);
-        SelectObject(dc, old);
-        DeleteObject(hi);
-        HPEN glow = CreatePen(PS_SOLID, S(dpi, 1), edge);
-        HGDIOBJ oldPen2 = SelectObject(dc, glow);
-        HGDIOBJ oldBrush2 = SelectObject(dc, GetStockObject(NULL_BRUSH));
-        RoundRect(dc, body.left, body.top, body.right, body.bottom, S(dpi, 14), S(dpi, 14));
-        SelectObject(dc, oldBrush2);
-        SelectObject(dc, oldPen2);
-        DeleteObject(glow);
+        if (role == RolePrimary && !disabled) {
+            RECT bar = body;
+            bar.left += S(dpi, 1); bar.right -= S(dpi, 1); bar.top += 1;
+            bar.bottom = body.top + S(dpi, 3);
+            HBRUSH hi = CreateSolidBrush(RGB(std::min(255, static_cast<int>(GetRValue(gColor[fill])) + 40),
+                std::min(255, static_cast<int>(GetGValue(gColor[fill])) + 40),
+                std::min(255, static_cast<int>(GetBValue(gColor[fill])) + 40)));
+            FillRect(dc, &bar, hi);
+            DeleteObject(hi);
+        }
         wchar_t textBuffer[128]{};
         GetWindowTextW(item->hwndItem, textBuffer, static_cast<int>(sizeof(textBuffer) / sizeof(textBuffer[0])));
         RECT tr = body;
         if (pressed && !disabled) OffsetRect(&tr, 0, S(dpi, 1));
-        const COLORREF labelColor = (role == RolePrimary && !disabled) ? RGB(0x12, 0x12, 0x14) : gColor[text];
+        const COLORREF labelColor = (role == RolePrimary && !disabled) ? gColor[BrOnAccent] : gColor[text];
         drawLabel(dc, state.bodyFont, textBuffer, tr, labelColor, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        if (focused && !disabled) {
+            RECT ring = full;
+            InflateRect(&ring, -S(dpi, 3), -S(dpi, 3));
+            HPEN pen = CreatePen(PS_SOLID, std::max(1, S(dpi, 2)), gColor[BrAccent]);
+            HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+            HGDIOBJ oldPen = SelectObject(dc, pen);
+            RoundRect(dc, ring.left, ring.top, ring.right, ring.bottom, S(dpi, 6) * 2, S(dpi, 6) * 2);
+            SelectObject(dc, oldPen); SelectObject(dc, oldBrush);
+            DeleteObject(pen);
+        }
         return;
     }
     drawRoundRect(dc, body, S(dpi, 6), fill, true, border, 1);
@@ -967,9 +966,10 @@ void saveUiSettings(bool advanced, bool rgb);
 bool loadUiRgb()
 {
     std::ifstream in(widen(uiModePath()));
-    if (!in) return false;
+    if (!in) return true; // RGB cycles by default; ui.txt "norgb" turns it off
     std::string text, second;
     in >> text >> second;
+    if (second == "norgb") return false;
     return guiParseRgb(second);
 }
 
@@ -992,7 +992,7 @@ void saveUiSettings(bool advanced, bool rgb)
 {
     ensureDir(dataDir());
     std::ofstream out(widen(uiModePath()), std::ios::binary | std::ios::trunc);
-    if (out) out << (advanced ? "advanced" : "simple") << (rgb ? "\nrgb" : "") << "\n" << (gGlassTheme ? "glass" : "classic") << "\n";
+    if (out) out << (advanced ? "advanced" : "simple") << "\n" << (rgb ? "rgb" : "norgb") << "\n" << (gGlassTheme ? "glass" : "classic") << "\n";
 }
 
 void updateSummaryAndControls(HWND hwnd, GuiState& state)
@@ -1099,6 +1099,8 @@ void runAction(HWND hwnd, GuiState& state, const std::string& kind)
         Backup backup;
         if (!backup.exists()) {
             appendLog(state.log, "[!] no backup to restore");
+        } else if (!backup.verifyIntegrity()) {
+            appendLog(state.log, "[!] backup CHANGED since it was written (sha256 mismatch) - restore refused. Run spectre --restore --force in a terminal if you mean it.");
         } else {
             const SpoofReport report = runRestore(backup);
             appendLog(state.log, "[restore]");
@@ -1178,8 +1180,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             return child;
         };
-        const std::wstring titleText = toWide(guiTitle());
-        state->title = make(L"STATIC", titleText.c_str(), SS_LEFT | SS_CENTERIMAGE | SS_ENDELLIPSIS, kIdTitle);
+        state->title = make(L"STATIC", L"SPECTRE", SS_LEFT | SS_CENTERIMAGE | SS_ENDELLIPSIS, kIdTitle);
         state->profileLabel = make(L"STATIC", L"Profile", SS_LEFT | SS_CENTERIMAGE, kIdProfileLabel);
         state->profile = make(L"COMBOBOX", L"",
             CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP, kIdProfile);
@@ -1948,13 +1949,15 @@ void guiBackdropAt(double x, double y, double phase, int& r, int& g, int& b)
     const double py = y * 2.0 - 1.0;
     const double a1 = 0.5 + 0.5 * std::sin(phase * 6.283185307179586);
     const double a2 = 0.5 + 0.5 * std::cos(phase * 6.283185307179586);
-    const double d1 = std::sqrt((px - (-0.55 + 0.35 * a1)) * (px - (-0.55 + 0.35 * a1)) + (py - (-0.35 + 0.25 * a2)) * (py - (-0.35 + 0.25 * a2)));
-    const double d2 = std::sqrt((px - (0.45 - 0.30 * a2)) * (px - (0.45 - 0.30 * a2)) + (py - (0.30 - 0.20 * a1)) * (py - (0.30 - 0.20 * a1)));
-    const double l1 = smooth(1.0 - d1 * 0.9);
-    const double l2 = smooth(1.0 - d2 * 0.9);
-    const double baseR = 16.0, baseG = 16.0, baseB = 20.0;
-    const double light1R = 120.0, light1G = 90.0, light1B = 200.0;
-    const double light2R = 40.0, light2G = 90.0, light2B = 180.0;
+    const double cx1 = -0.60 + 0.30 * a1, cy1 = -0.55 + 0.20 * a2;
+    const double cx2 = 0.55 - 0.25 * a2, cy2 = 0.45 - 0.15 * a1;
+    const double d1 = std::sqrt((px - cx1) * (px - cx1) + (py - cy1) * (py - cy1));
+    const double d2 = std::sqrt((px - cx2) * (px - cx2) + (py - cy2) * (py - cy2));
+    const double l1 = smooth(1.0 - d1 * 0.85);
+    const double l2 = smooth(1.0 - d2 * 0.85);
+    const double baseR = 9.0, baseG = 11.0, baseB = 16.0;
+    const double light1R = 8.0, light1G = 58.0, light1B = 44.0;   // mint glow, top left
+    const double light2R = 8.0, light2G = 26.0, light2B = 48.0;   // cold steel, bottom right
     r = static_cast<int>(baseR + light1R * l1 + light2R * l2);
     g = static_cast<int>(baseG + light1G * l1 + light2G * l2);
     b = static_cast<int>(baseB + light1B * l1 + light2B * l2);
@@ -1975,6 +1978,121 @@ std::vector<GuiPill> guiPresetPills(const std::vector<ProfileEntry>& profiles, c
         pills.push_back(pill);
     }
     return pills;
+}
+
+// 1.24: headless GUI capture. The real window is created off-screen (never on
+// the user's desktop), laid out at each width, and painted with PrintWindow to
+// a 32-bit BMP. No input, no focus change, the window never appears on screen.
+bool saveBmp32(const std::string& path, HDC dc, HBITMAP bmp, int w, int h)
+{
+    BITMAPFILEHEADER fh{};
+    BITMAPINFOHEADER ih{};
+    ih.biSize = sizeof(ih);
+    ih.biWidth = w;
+    ih.biHeight = -h; // top-down
+    ih.biPlanes = 1;
+    ih.biBitCount = 32;
+    ih.biCompression = BI_RGB;
+    ih.biSizeImage = static_cast<DWORD>(w * h * 4);
+    fh.bfType = 0x4D42;
+    fh.bfOffBits = sizeof(fh) + sizeof(ih);
+    fh.bfSize = fh.bfOffBits + ih.biSizeImage;
+    HDC mem = CreateCompatibleDC(dc);
+    HGDIOBJ old = SelectObject(mem, bmp);
+    BITMAPINFO bi{};
+    bi.bmiHeader = ih;
+    std::vector<unsigned char> pixels(static_cast<size_t>(w) * h * 4);
+    GetDIBits(mem, bmp, 0, static_cast<UINT>(h), pixels.data(), &bi, DIB_RGB_COLORS);
+    SelectObject(mem, old);
+    DeleteDC(mem);
+    std::ofstream out(widen(path), std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    out.write(reinterpret_cast<const char*>(&fh), sizeof(fh));
+    out.write(reinterpret_cast<const char*>(&ih), sizeof(ih));
+    out.write(reinterpret_cast<const char*>(pixels.data()), static_cast<std::streamsize>(pixels.size()));
+    return static_cast<bool>(out);
+}
+
+int renderGui(const std::string& dir)
+{
+    SetProcessDPIAware();
+    enableProcessDarkMode();
+    for (int i = 0; i < BrCount; ++i) gBrush[i] = CreateSolidBrush(gColor[i]);
+    INITCOMMONCONTROLSEX icc{};
+    icc.dwSize = sizeof(icc);
+    icc.dwICC = ICC_STANDARD_CLASSES;
+    InitCommonControlsEx(&icc);
+    loadRichEdit();
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = proc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
+    wc.hbrBackground = gBrush[BrWindow];
+    wc.lpszClassName = L"SpectreGuiWindow";
+    wc.style = CS_DBLCLKS;
+    RegisterClassExW(&wc);
+    const int dpi = systemDpi();
+    RECT rc{ 0, 0, S(dpi, 560), S(dpi, 600) };
+    adjustWindowRect(rc, kWindowStyle, dpi);
+    HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName, toWide(guiTitle()).c_str(),
+        kWindowStyle, -32000, -32000, rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, wc.hInstance, nullptr);
+    if (!hwnd) return 1;
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    GuiState* state = stateOf(hwnd);
+    if (state) {
+        // Captures prove the default: RGB accent on, Simple mode, single title.
+        state->rgbCycle = true;
+        gRgbCycle = true;
+        state->advanced = false;
+        if (state->btnMode) SetWindowTextW(state->btnMode, toWide(guiModeLabel(false)).c_str());
+        if (state->btnRgb) SetWindowTextW(state->btnRgb, toWide(guiRgbLabel(true)).c_str());
+        applyAccentCycle(GetTickCount64());
+        appendLog(state->log, "[i] spectre " + std::string(versionString()) + " ready - Windows 11 24H2");
+        appendLog(state->log, "[i] backup verified 4f2a91c0e3b1.. - 34 registry, 1 boot sector");
+        appendLog(state->log, "[spoof] profile full");
+        for (int i = 0; i < 6; ++i) appendLog(state->log, "  + applied hardware identity " + std::to_string(i + 1));
+        for (int i = 0; i < 3; ++i) appendLog(state->log, "  . skipped network adapter " + std::to_string(i + 1) + " (virtual)");
+        appendLog(state->log, "[i] original values saved to C:\\ProgramData\\Spectre\\backup.json");
+        updateSummaryAndControls(hwnd, *state);
+    }
+    struct Shot { int w; int h; const char* name; bool advanced; };
+    const Shot shots[] = {
+        { 720, 640, "spectre-124-simple.bmp", false },
+        { 960, 700, "spectre-124-advanced.bmp", true },
+        { 420, 700, "spectre-124-narrow.bmp", false },
+    };
+    for (const Shot& shot : shots) {
+        if (state) {
+            state->advanced = shot.advanced;
+            if (state->btnMode) SetWindowTextW(state->btnMode, toWide(guiModeLabel(shot.advanced)).c_str());
+            updateSummaryAndControls(hwnd, *state);
+        }
+        RECT wr{ 0, 0, S(dpi, shot.w), S(dpi, shot.h) };
+        adjustWindowRect(wr, kWindowStyle, dpi);
+        SetWindowPos(hwnd, nullptr, -32000, -32000, wr.right - wr.left, wr.bottom - wr.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        MSG pump{};
+        while (PeekMessageW(&pump, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&pump); DispatchMessageW(&pump); }
+        RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        RECT client{};
+        GetClientRect(hwnd, &client);
+        const int cw = client.right - client.left, ch = client.bottom - client.top;
+        if (cw <= 0 || ch <= 0) continue;
+        HDC screen = GetDC(nullptr);
+        HDC mem = CreateCompatibleDC(screen);
+        HBITMAP bmp = CreateCompatibleBitmap(screen, cw, ch);
+        HGDIOBJ old = SelectObject(mem, bmp);
+        PrintWindow(hwnd, mem, 2 /* PW_RENDERFULLCONTENT */);
+        SelectObject(mem, old);
+        const std::string out = dir + "\\" + shot.name;
+        if (saveBmp32(out, screen, bmp, cw, ch)) std::printf("[gui] wrote %s (%dx%d)\n", out.c_str(), cw, ch);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+        ReleaseDC(nullptr, screen);
+    }
+    DestroyWindow(hwnd);
+    for (int i = 0; i < BrCount; ++i) { if (gBrush[i]) { DeleteObject(gBrush[i]); gBrush[i] = nullptr; } }
+    return 0;
 }
 
 int runGui()

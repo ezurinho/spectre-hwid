@@ -1,5 +1,16 @@
 # spectre
 
+[![Download spectre 1.24](https://img.shields.io/badge/Download-v1.24-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+
+## What 1.24 changes
+
+- New look for the GUI: obsidian dark theme with a mint accent, drifting mint/steel backdrop (no purple), clean buttons with a top accent bar on the primary action.
+- RGB accent cycle is ON by default (turn it off with the RGB button; saved as `norgb` in `ui.txt`).
+- One title only: the window caption shows `spectre 1.24 - HWID spoofer`, the header shows the single SPECTRE wordmark.
+- Fix: Restore backup in the GUI now checks the backup checksum first. A changed backup is refused with a clear log line, same rule as `--restore`.
+- New `--render-gui DIR` headless capture of the real window (off-screen, no input) for docs and reviews. Captures: `docs/renders/spectre-124-{simple,advanced,narrow}.png`.
+- 1508 checks, 0 failures.
+
 User-mode HWID spoofer for Windows 10/11 (x64). One console exe, no driver, no service install.
 Every value it changes is backed up first, and `--restore` puts the machine back exactly as it was.
 

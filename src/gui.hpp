@@ -20,6 +20,7 @@ struct GuiResult {
 };
 
 int runGui();
+int renderGui(const std::string& dir);
 
 // 1.7: tone ids returned by guiLogTone and used by the status chips.
 enum GuiTone {
