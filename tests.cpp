@@ -1032,7 +1032,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.37");
+    CHECK(std::string(versionString()) == "1.38");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -1479,6 +1479,15 @@ int main()
         CHECK(js.find("\"command\":\"status\"") != std::string::npos);
         CHECK(js.find("history_rows") != std::string::npos);
         CHECK(js.find("3") != std::string::npos);
+    }
+
+    // 1.38: the shared doctor battery is callable without a CLI.
+    {
+        const std::vector<DoctorCheck> checks = collectDoctorChecks();
+        CHECK(checks.size() >= 6);              // the full battery is wired
+        bool named = false;
+        for (const auto& c : checks) if (c.name == "system disk") named = true;
+        CHECK(named);
     }
 
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);

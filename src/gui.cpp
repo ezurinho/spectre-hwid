@@ -58,6 +58,7 @@ constexpr int kIdRotateStatus = 125;
 constexpr int kIdVerifyNow = 131;
 constexpr int kIdVerifyStatus = 132;
 constexpr int kIdExportCsv = 133; // 1.29
+constexpr int kIdDoctor = 134; // 1.38
 constexpr int kIdSlotCombo = 126;
 constexpr int kIdSlotSave = 127;
 constexpr int kIdSlotRestore = 128;
@@ -189,6 +190,7 @@ struct GuiState {
     HWND btnVerifyNow = nullptr; // 1.28
     HWND verifyStatus = nullptr; // 1.28
     HWND btnExportCsv = nullptr; // 1.29
+    HWND btnDoctor = nullptr; // 1.38
     // 1.27: backup slots panel.
     HWND slotCombo = nullptr;
     HWND btnSlotSave = nullptr;
@@ -1348,6 +1350,7 @@ void updateSummaryAndControls(HWND hwnd, GuiState& state)
     show(state.btnVerifyNow, adv); // 1.28
     show(state.verifyStatus, adv); // 1.28
     show(state.btnExportCsv, adv); // 1.29
+    show(state.btnDoctor, adv); // 1.38
     show(state.slotCombo, adv);
     show(state.btnSlotSave, adv);
     show(state.btnSlotRestore, adv);
@@ -1575,6 +1578,8 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         state->verifyStatus = make(L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE | SS_ENDELLIPSIS, kIdVerifyStatus);
         state->btnExportCsv = make(L"BUTTON", L"Export history CSV",
             BS_OWNERDRAW | WS_TABSTOP, kIdExportCsv); // 1.29
+        state->btnDoctor = make(L"BUTTON", L"Run doctor",
+            BS_OWNERDRAW | WS_TABSTOP, kIdDoctor); // 1.38
         state->slotCombo = make(L"COMBOBOX", L"",
             CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP, kIdSlotCombo);
         state->btnSlotSave = make(L"BUTTON", L"Save slot",
@@ -2082,6 +2087,18 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             refreshVerifyStatus(*state);
             return 0;
         }
+        if (id == kIdDoctor) {
+            // 1.38: the same battery the CLI --doctor runs, reported to the log.
+            const std::vector<DoctorCheck> checks = collectDoctorChecks();
+            int passed = 0;
+            appendLog(state->log, "[doctor]");
+            for (const DoctorCheck& c : checks) {
+                if (c.ok) ++passed;
+                appendLog(state->log, "  " + doctorFormat(c));
+            }
+            appendLog(state->log, "  => " + doctorVerdict(passed, static_cast<int>(checks.size())));
+            return 0;
+        }
         if (id == kIdExportCsv) {
             // 1.29: dump the shared run history next to the log for the user.
             const std::string path = "spectre-history.csv";
@@ -2329,7 +2346,7 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         hide(state.dryRun); hide(state.btnRefresh); hide(state.btnUpdate); hide(state.btnCopyLog);
         hide(state.btnSaveLog); hide(state.btnElevate);
         hide(state.rotateToggle); hide(state.rotateHours); hide(state.btnRotateNow); hide(state.rotateStatus);
-        hide(state.btnVerifyNow); hide(state.verifyStatus); hide(state.btnExportCsv);
+        hide(state.btnVerifyNow); hide(state.verifyStatus); hide(state.btnExportCsv); hide(state.btnDoctor);
         hide(state.slotCombo); hide(state.btnSlotSave); hide(state.btnSlotRestore); hide(state.btnSlotDelete); hide(state.slotStatus);
 
         place(state.summary, left, y, contentWidth, S(scale, 64));
@@ -2424,14 +2441,19 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
             place(state.btnVerifyNow, left, y, S(scale, 150), S(scale, 26));
             place(state.btnExportCsv, left + S(scale, 158), y, contentWidth - S(scale, 158), S(scale, 26));
             y += S(scale, 30);
+            place(state.btnDoctor, left, y, S(scale, 150), S(scale, 26));
+            y += S(scale, 30);
             place(state.verifyStatus, left, y, contentWidth, S(scale, 22));
             y += S(scale, 28);
         } else {
             const int exportW = S(scale, 170);
+            const int doctorW = S(scale, 150);
             place(state.btnVerifyNow, left, y, S(scale, 150), S(scale, 26));
             place(state.btnExportCsv, left + contentWidth - exportW, y, exportW, S(scale, 26));
             place(state.verifyStatus, left + S(scale, 158), y, contentWidth - S(scale, 158) - exportW - gap, S(scale, 26));
             y += S(scale, 32);
+            place(state.btnDoctor, left, y, doctorW, S(scale, 26));
+            y += S(scale, 30);
         }
 
         caption(L"Backup slots", y);
@@ -2563,7 +2585,7 @@ std::vector<int> guiControlIds()
         kIdLog, kIdSummary, kIdAdmin, kIdUpdate, kIdElevate, kIdCopyLog, kIdSaveLog,
         kIdPreview, kIdUpdateApply, kIdTitle, kIdProfileLabel, kIdMode, kIdRgb, kIdTheme,
         kIdRotateToggle, kIdRotateHours, kIdRotateNow, kIdRotateStatus,
-        kIdVerifyNow, kIdVerifyStatus, kIdExportCsv,
+        kIdVerifyNow, kIdVerifyStatus, kIdExportCsv, kIdDoctor,
         kIdSlotCombo, kIdSlotSave, kIdSlotRestore, kIdSlotDelete, kIdSlotStatus
     };
 }

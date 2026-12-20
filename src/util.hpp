@@ -101,6 +101,8 @@ std::string doctorFormat(const DoctorCheck& c);        // "[OK]/[FAIL] name - de
 std::string doctorVerdict(int passed, int total);       // "ready N/N" or "issues N/M"
 // 1.27: --doctor --json. Human output stays untouched; this builds the
 // machine-readable twin over the same DoctorCheck list.
+// 1.38: the shared battery behind --doctor and the GUI doctor button.
+std::vector<DoctorCheck> collectDoctorChecks();
 std::string doctorJson(const std::vector<DoctorCheck>& checks);
 
 // 1.26: rotate config. The last spoof timestamp and the optional interval live
