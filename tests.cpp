@@ -1032,7 +1032,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.41");
+    CHECK(std::string(versionString()) == "1.42");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -1517,6 +1517,13 @@ int main()
         CHECK(std::string(restoreAgeLine(3600, 3500)) == "1 min ago");
         CHECK(std::string(restoreAgeLine(1000 + 7200, 1000)) == "2 h ago");
         CHECK(std::string(restoreAgeLine(1000, 999)) == "0 min ago"); // seconds floor
+    }
+
+    // 1.42: restore chip wording edges already pinned in restoreAgeLine tests;
+    // pin the chip wrapper shape here (tone only).
+    {
+        const std::vector<GuiChip> chips = guiStatusChips(true, true);
+        CHECK(chips.size() == 3); // 1.39 history chip + 2 fixed
     }
 
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);

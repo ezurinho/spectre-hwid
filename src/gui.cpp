@@ -815,11 +815,24 @@ std::vector<GuiChip> verifyStatusChip()
     return { GuiChip{ text, toneId } };
 }
 
+// 1.42: restore chip mirrors the verify chip — reads restore-last.txt,
+// wording via the pure restoreAgeLine, muted until a restore exists.
+std::vector<GuiChip> restoreStatusChip()
+{
+    long long last = 0;
+    std::ifstream in(widen(dataDir() + "\restore-last.txt"));
+    if (in) in >> last;
+    const long long now = static_cast<long long>(std::time(nullptr));
+    return { GuiChip{ restoreAgeLine(now, last), last > 0 ? GuiToneSuccess : GuiToneMuted } };
+}
+
 int chipsReservedWidth(HWND hwnd, const GuiState& state)
 {
     std::vector<GuiChip> chips = guiStatusChips(state.adminFlag, state.backupExists);
     const std::vector<GuiChip> verifyChip = verifyStatusChip(); // 1.30
     chips.insert(chips.end(), verifyChip.begin(), verifyChip.end());
+    const std::vector<GuiChip> restoreChip = restoreStatusChip(); // 1.42
+    chips.insert(chips.end(), restoreChip.begin(), restoreChip.end());
     HDC dc = GetDC(hwnd);
     if (!dc) return 0;
     const ChipLayout layout = measureChips(dc, state.bodyFont, chips, state.dpi);
@@ -887,6 +900,8 @@ void drawChips(HWND hwnd, GuiState& state, HDC dc)
     std::vector<GuiChip> chips = guiStatusChips(state.adminFlag, state.backupExists);
     const std::vector<GuiChip> verifyChip = verifyStatusChip(); // 1.30
     chips.insert(chips.end(), verifyChip.begin(), verifyChip.end());
+    const std::vector<GuiChip> restoreChip = restoreStatusChip(); // 1.42
+    chips.insert(chips.end(), restoreChip.begin(), restoreChip.end());
     const ChipLayout cl = measureChips(dc, state.bodyFont, chips, state.dpi);
     int x = left + contentWidth - cl.total;
     const int top = S(state.dpi, 16);
