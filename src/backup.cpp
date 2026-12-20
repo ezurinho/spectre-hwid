@@ -83,6 +83,22 @@ bool restoreAllowed(bool tampered, bool force)
     return !tampered || force;
 }
 
+// 1.27: slot integrity marker for the GUI panel. Reads the slot file and its
+// sidecar and applies the exact same rules as backupHealth on the live backup,
+// so a slot that reads verified here is one --restore would accept.
+BackupHealth backupSlotHealth(const std::string& name)
+{
+    BackupHealth missing;
+    std::string target;
+    if (!backupProfilePath(name, target)) {
+        missing.line = "bad slot name";
+        return missing;
+    }
+    BackupHealth health = backupHealth(readTextFile(target), readTextFile(target + ".sha256"));
+    if (!health.present) health.line = "no slot saved yet";
+    return health;
+}
+
 std::string Backup::sidecarPath() const
 {
     return backupPath() + ".sha256";

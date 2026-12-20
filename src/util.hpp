@@ -99,6 +99,9 @@ bool runHidden(const std::wstring& commandLine);
 struct DoctorCheck { std::string name; bool ok; std::string detail; };
 std::string doctorFormat(const DoctorCheck& c);        // "[OK]/[FAIL] name - detail"
 std::string doctorVerdict(int passed, int total);       // "ready N/N" or "issues N/M"
+// 1.27: --doctor --json. Human output stays untouched; this builds the
+// machine-readable twin over the same DoctorCheck list.
+std::string doctorJson(const std::vector<DoctorCheck>& checks);
 
 // 1.26: rotate config. The last spoof timestamp and the optional interval live
 // in rotate.txt so --verify and the next run can decide without touching the
@@ -106,6 +109,11 @@ std::string doctorVerdict(int passed, int total);       // "ready N/N" or "issue
 struct RotateConfig { bool enabled = false; int intervalHours = 0; long long lastEpoch = 0; };
 std::string rotateConfigLine(const RotateConfig& c);      // "enabled=1 hours=48 last=1734691200"
 bool rotateConfigParse(const std::string& line, RotateConfig& out);
+// 1.27: rotate.txt file I/O shared by the CLI and the GUI auto-rotate panel.
+// load returns false (with defaults in `out`) when the file does not exist;
+// a corrupt line still parses back to defaults via rotateConfigParse.
+bool loadRotateConfigFile(RotateConfig& out);
+bool saveRotateConfigFile(const RotateConfig& c);
 // Pure: true when a rotation is due. Not enabled -> never; bad interval ->
 // never (fail closed); otherwise now - last >= interval hours. A last of 0
 // (never spoofed under this config) counts as due so the first run happens.
@@ -146,6 +154,9 @@ struct SpoofHistoryEntry { std::string timestamp; std::string action; std::strin
 std::string spoofHistoryLine(const std::string& timestamp, const std::string& action,
     const std::string& profile, const std::string& seed);
 std::vector<SpoofHistoryEntry> parseSpoofHistory(const std::string& text);
+// 1.27: --history --json. Stable fields per entry: timestamp, action, profile.
+// Same array-in-a-string convention as the 1.26 --json output (jsonObject).
+std::string historyJson(const std::vector<SpoofHistoryEntry>& entries);
 // Appends one capped line to %ProgramData%\Spectre\history.log (real I/O).
 void appendSpoofHistory(const std::string& timestamp, const std::string& action,
     const std::string& profile, const std::string& seed);

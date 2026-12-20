@@ -1,5 +1,6 @@
 #include "gui.hpp"
 
+#include "backup.hpp"
 #include "selfupdate.hpp"
 #include "util.hpp"
 
@@ -47,6 +48,16 @@ constexpr int kIdProfileLabel = 118;
 constexpr int kIdMode = 119;
 constexpr int kIdRgb = 120; // 1.18: RGB accent cycle toggle
 constexpr int kIdTheme = 121; // 1.21: Glass / Classic theme toggle
+// 1.27: auto-rotate panel + backup slots panel (Advanced view).
+constexpr int kIdRotateToggle = 122;
+constexpr int kIdRotateHours = 123;
+constexpr int kIdRotateNow = 124;
+constexpr int kIdRotateStatus = 125;
+constexpr int kIdSlotCombo = 126;
+constexpr int kIdSlotSave = 127;
+constexpr int kIdSlotRestore = 128;
+constexpr int kIdSlotDelete = 129;
+constexpr int kIdSlotStatus = 130;
 
 constexpr UINT_PTR kHoverTimer = 1;
 constexpr UINT kMsgUpdateChecked = WM_APP + 2; // 1.17: background update check finished (lParam = new UpdateInfo*)
@@ -165,6 +176,17 @@ struct GuiState {
     HWND btnSaveLog = nullptr;
     HWND btnElevate = nullptr;
     HWND btnExit = nullptr;
+    // 1.27: auto-rotate panel.
+    HWND rotateToggle = nullptr;
+    HWND rotateHours = nullptr;
+    HWND btnRotateNow = nullptr;
+    HWND rotateStatus = nullptr;
+    // 1.27: backup slots panel.
+    HWND slotCombo = nullptr;
+    HWND btnSlotSave = nullptr;
+    HWND btnSlotRestore = nullptr;
+    HWND btnSlotDelete = nullptr;
+    HWND slotStatus = nullptr;
     std::vector<ProfileEntry> entries;
     HFONT bodyFont = nullptr;
     HFONT titleFont = nullptr;
@@ -235,7 +257,9 @@ void applyFonts(HWND hwnd, GuiState& state)
         state.title, state.profileLabel, state.profile, state.dryRun, state.summary, state.log,
         state.btnSpoof, state.btnPreview, state.btnClean, state.btnRestore,
         state.btnRefresh, state.btnUpdate, state.btnUpdateApply,
-        state.btnCopyLog, state.btnSaveLog, state.btnElevate, state.btnExit
+        state.btnCopyLog, state.btnSaveLog, state.btnElevate, state.btnExit,
+        state.rotateToggle, state.rotateHours, state.btnRotateNow, state.rotateStatus,
+        state.slotCombo, state.btnSlotSave, state.btnSlotRestore, state.btnSlotDelete, state.slotStatus
     };
     for (HWND control : controls) {
         if (!control) continue;
@@ -383,8 +407,6 @@ void scrollLogToEnd(HWND log)
     if (std::wcscmp(className, MSFTEDIT_CLASS) == 0) scrollToBottom(log);
 }
 
-// 1.7: BS_OWNERDRAW buttons do not keep a button state, so the dry-run checkbox
-// stores its on/off as a window property.
 constexpr const wchar_t* kCheckProp = L"SpectreChecked";
 
 bool isCheckboxOn(HWND checkbox)
@@ -399,6 +421,110 @@ void setCheckboxOn(HWND checkbox, bool on)
     else RemovePropW(checkbox, kCheckProp);
     InvalidateRect(checkbox, nullptr, FALSE);
 }
+
+// ---- 1.27: auto-rotate panel + backup slots panel (Advanced view) ----
+
+// Hour presets for the panel dropdown; the CLI still accepts any value in 6-72.
+constexpr int kRotateHourChoices[] = { 6, 12, 24, 48, 72 };
+
+int selectedRotateHours(HWND combo)
+{
+    const LRESULT index = SendMessageW(combo, CB_GETCURSEL, 0, 0);
+    if (index < 0 || index >= static_cast<LRESULT>(sizeof(kRotateHourChoices) / sizeof(kRotateHourChoices[0])))
+        return 0;
+    return kRotateHourChoices[index];
+}
+
+void refreshRotateStatus(GuiState& state)
+{
+    if (!state.rotateStatus) return;
+    RotateConfig c;
+    loadRotateConfigFile(c);
+    const std::string text = rotateStatusLine(c, static_cast<long long>(std::time(nullptr)));
+    SetWindowTextW(state.rotateStatus, toWide(text).c_str());
+    InvalidateRect(state.rotateStatus, nullptr, FALSE);
+}
+
+void fillRotatePanel(GuiState& state)
+{
+    if (!state.rotateHours) return;
+    SendMessageW(state.rotateHours, CB_RESETCONTENT, 0, 0);
+    for (const int hours : kRotateHourChoices) {
+        const std::wstring label = toWide(std::to_string(hours) + " hours");
+        SendMessageW(state.rotateHours, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+    }
+    RotateConfig c;
+    loadRotateConfigFile(c);
+    setCheckboxOn(state.rotateToggle, c.enabled);
+    // A CLI-set interval outside the presets (e.g. 7h) shows the default 24;
+    // the status line next to it stays truthful, it reads the saved config.
+    int index = 2;
+    for (size_t i = 0; i < sizeof(kRotateHourChoices) / sizeof(kRotateHourChoices[0]); ++i)
+        if (kRotateHourChoices[i] == c.intervalHours) index = static_cast<int>(i);
+    SendMessageW(state.rotateHours, CB_SETCURSEL, static_cast<WPARAM>(index), 0);
+    InvalidateRect(state.rotateHours, nullptr, TRUE);
+    refreshRotateStatus(state);
+}
+
+std::string selectedSlotName(HWND combo)
+{
+    const LRESULT index = SendMessageW(combo, CB_GETCURSEL, 0, 0);
+    if (index == CB_ERR) return {};
+    wchar_t buffer[128]{};
+    const LRESULT length = SendMessageW(combo, CB_GETLBTEXTLEN, static_cast<WPARAM>(index), 0);
+    if (length < 0 || length >= static_cast<LRESULT>(sizeof(buffer) / sizeof(buffer[0])) - 1) return {};
+    SendMessageW(combo, CB_GETLBTEXT, static_cast<WPARAM>(index), reinterpret_cast<LPARAM>(buffer));
+    return utf8(std::wstring(buffer));
+}
+
+void refreshSlotStatus(GuiState& state)
+{
+    if (!state.slotStatus) return;
+    const std::string name = selectedSlotName(state.slotCombo);
+    const std::string text = name.empty()
+        ? "no slot selected"
+        : backupSlotHealth(name).line;
+    SetWindowTextW(state.slotStatus, toWide(name.empty() ? text : name + ": " + text).c_str());
+    InvalidateRect(state.slotStatus, nullptr, FALSE);
+}
+
+// Re-reads the slot folder and keeps `select` (when still present) highlighted.
+void fillSlots(GuiState& state, const std::string& select)
+{
+    if (!state.slotCombo) return;
+    SendMessageW(state.slotCombo, CB_RESETCONTENT, 0, 0);
+    const std::vector<std::string> names = backupProfileList();
+    int selectIndex = -1;
+    for (size_t i = 0; i < names.size(); ++i) {
+        const std::wstring label = toWide(names[i]);
+        SendMessageW(state.slotCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+        if (!select.empty() && names[i] == select)
+            selectIndex = static_cast<int>(i);
+    }
+    SendMessageW(state.slotCombo, CB_SETCURSEL,
+        static_cast<WPARAM>(selectIndex >= 0 ? selectIndex : (names.empty() ? -1 : 0)), 0);
+    InvalidateRect(state.slotCombo, nullptr, TRUE);
+    refreshSlotStatus(state);
+}
+
+// First free "slotN" name for the save button when no slot is selected.
+std::string firstFreeSlotName()
+{
+    const std::vector<std::string> names = backupProfileList();
+    for (int n = 1; n <= 1000; ++n) {
+        const std::string candidate = "slot" + std::to_string(n);
+        bool taken = false;
+        for (const std::string& name : names) {
+            if (name == candidate) { taken = true; break; }
+        }
+        if (!taken) return candidate;
+    }
+    return {};
+}
+
+// 1.7: BS_OWNERDRAW buttons do not keep a button state, so the dry-run checkbox
+// stores its on/off as a window property.
+
 
 using SetWindowThemeFn = HRESULT(WINAPI*)(HWND, LPCWSTR, LPCWSTR);
 
@@ -1027,6 +1153,9 @@ void updateSummaryAndControls(HWND hwnd, GuiState& state)
     enable(kIdPreview, entry != nullptr);
     enable(kIdElevate, !state.adminFlag);
     enable(kIdRestore, backupExists);
+    // 1.27: slot save needs a live backup to snapshot; rotate-now needs a profile.
+    enable(kIdRotateNow, entry != nullptr);
+    enable(kIdSlotSave, backupExists);
     auto show = [&](HWND control, bool visible) {
         if (control) ShowWindow(control, visible ? SW_SHOW : SW_HIDE);
     };
@@ -1039,6 +1168,16 @@ void updateSummaryAndControls(HWND hwnd, GuiState& state)
     show(state.btnCopyLog, adv);
     show(state.btnSaveLog, adv);
     show(state.btnElevate, adv);
+    // 1.27: panels live in Advanced view; Simple stays exactly as 1.24-1.26 had it.
+    show(state.rotateToggle, adv);
+    show(state.rotateHours, adv);
+    show(state.btnRotateNow, adv);
+    show(state.rotateStatus, adv);
+    show(state.slotCombo, adv);
+    show(state.btnSlotSave, adv);
+    show(state.btnSlotRestore, adv);
+    show(state.btnSlotDelete, adv);
+    show(state.slotStatus, adv);
     RECT client{};
     GetClientRect(hwnd, &client);
     layout(hwnd, state, client.right - client.left, client.bottom - client.top, state.dpi);
@@ -1112,6 +1251,30 @@ void runAction(HWND hwnd, GuiState& state, const std::string& kind)
             for (const std::string& line : report.failed) appendLog(state.log, "  ! " + line);
             if (report.ok()) appendLog(state.log, "[i] original values are back. Reboot to finish.");
             appendSpoofHistory(timestamp(), report.ok() ? "restore" : "restore-failed", "backup", "");
+        }
+    } else if (kind == "rotate") {
+        // 1.27: one-click rotation - the selected profile with a fresh identity
+        // seed, exactly what --spoof --new-identity does on the CLI, plus the
+        // rotate.txt epoch update the CLI doSpoof already does.
+        SpoofOptions opt = entry->options;
+        opt.dryRun = false;
+        opt.newIdentity = true;
+        Backup backup;
+        backup.loadOrCreate();
+        const SpoofReport report = runSpoof(opt, backup);
+        appendLog(state.log, "[rotate] profile " + entry->name + " (new identity)");
+        for (const std::string& line : report.applied) appendLog(state.log, "  + " + line);
+        for (const std::string& line : report.skipped) appendLog(state.log, "  . " + line);
+        for (const std::string& line : report.failed) appendLog(state.log, "  ! " + line);
+        if (!report.ok()) {
+            appendSpoofHistory(timestamp(), "spoof-failed", entry->name, "");
+        } else {
+            appendLog(state.log, "[i] original values saved to " + backup.path());
+            appendSpoofHistory(timestamp(), "spoof", entry->name, "");
+            RotateConfig rc;
+            loadRotateConfigFile(rc);
+            rc.lastEpoch = static_cast<long long>(std::time(nullptr));
+            saveRotateConfigFile(rc);
         }
     } else if (kind == "update-check") {
         appendLog(state.log, "[update] checking GitHub releases...");
@@ -1221,6 +1384,23 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         gGlassTheme = state->glassTheme;
         state->btnTheme = make(L"BUTTON", toWide(guiThemeLabel(state->glassTheme)).c_str(),
             BS_OWNERDRAW | WS_TABSTOP, kIdTheme);
+        // 1.27: auto-rotate panel + backup slots panel (shown in Advanced view).
+        state->rotateToggle = make(L"BUTTON", L"Auto-rotate identity",
+            BS_OWNERDRAW | WS_TABSTOP, kIdRotateToggle);
+        state->rotateHours = make(L"COMBOBOX", L"",
+            CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP, kIdRotateHours);
+        state->btnRotateNow = make(L"BUTTON", L"Rotate now",
+            BS_OWNERDRAW | WS_TABSTOP, kIdRotateNow);
+        state->rotateStatus = make(L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE | SS_ENDELLIPSIS, kIdRotateStatus);
+        state->slotCombo = make(L"COMBOBOX", L"",
+            CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP, kIdSlotCombo);
+        state->btnSlotSave = make(L"BUTTON", L"Save slot",
+            BS_OWNERDRAW | WS_TABSTOP, kIdSlotSave);
+        state->btnSlotRestore = make(L"BUTTON", L"Restore slot",
+            BS_OWNERDRAW | WS_TABSTOP, kIdSlotRestore);
+        state->btnSlotDelete = make(L"BUTTON", L"Delete slot",
+            BS_OWNERDRAW | WS_TABSTOP, kIdSlotDelete);
+        state->slotStatus = make(L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE | SS_ENDELLIPSIS, kIdSlotStatus);
         const bool richLog = std::wcscmp(logClass(), MSFTEDIT_CLASS) == 0;
         if (richLog) {
             // RichEdit without ES_AUTOVSCROLL: EM_SETRECT plus a normal scrollbar
@@ -1267,10 +1447,21 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         allowDarkWindow(state->log);
         makeScrollbarDark(state->log);
         makeScrollbarDark(state->profile);
+        // 1.27: the two new combos get the same dark treatment as the profile one.
+        allowDarkWindow(state->rotateHours);
+        makeScrollbarDark(state->rotateHours);
+        if (HWND comboEdit = ::FindWindowExW(state->rotateHours, nullptr, L"Edit", nullptr)) makeScrollbarDark(comboEdit);
+        if (HWND comboList = ::FindWindowExW(state->rotateHours, nullptr, L"ComboLBox", nullptr)) makeScrollbarDark(comboList);
+        allowDarkWindow(state->slotCombo);
+        makeScrollbarDark(state->slotCombo);
+        if (HWND comboEdit = ::FindWindowExW(state->slotCombo, nullptr, L"Edit", nullptr)) makeScrollbarDark(comboEdit);
+        if (HWND comboList = ::FindWindowExW(state->slotCombo, nullptr, L"ComboLBox", nullptr)) makeScrollbarDark(comboList);
         if (HWND comboEdit = ::FindWindowExW(state->profile, nullptr, L"Edit", nullptr)) makeScrollbarDark(comboEdit);
         if (HWND comboList = ::FindWindowExW(state->profile, nullptr, L"ComboLBox", nullptr)) makeScrollbarDark(comboList);
         SetTimer(hwnd, kHoverTimer, 80, nullptr);
         fillProfiles(*state);
+        fillRotatePanel(*state);
+        fillSlots(*state, "");
         updateSummaryAndControls(hwnd, *state);
         startUpdateCheckAsync(hwnd); // 1.17: silent launch check
         return 0;
@@ -1394,7 +1585,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         const DRAWITEMSTRUCT* item = reinterpret_cast<const DRAWITEMSTRUCT*>(lp);
         if (!state || !item) break;
         if (item->CtlType == ODT_BUTTON) {
-            if (item->CtlID == kIdDryRun) drawCheckbox(item, *state);
+            if (item->CtlID == kIdDryRun || item->CtlID == kIdRotateToggle) drawCheckbox(item, *state);
             else drawButton(item, *state);
             return TRUE;
         }
@@ -1600,6 +1791,87 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         if (id == kIdSpoof) { runAction(hwnd, *state, "spoof"); return 0; }
+        if (id == kIdRotateToggle) {
+            // Same owner-draw checkbox convention as the dry-run one: the state
+            // lives in a window property, so the config write follows it.
+            setCheckboxOn(state->rotateToggle, !isCheckboxOn(state->rotateToggle));
+            RotateConfig c;
+            loadRotateConfigFile(c);
+            c.enabled = isCheckboxOn(state->rotateToggle);
+            if (c.enabled) {
+                // Enabling with a stale 0 interval takes the selected preset so
+                // the schedule math never runs on the fail-closed zero.
+                if (c.intervalHours <= 0) c.intervalHours = selectedRotateHours(state->rotateHours);
+            } else {
+                c.intervalHours = 0;
+            }
+            saveRotateConfigFile(c);
+            refreshRotateStatus(*state);
+            return 0;
+        }
+        if (id == kIdRotateHours && code == CBN_SELCHANGE) {
+            const int hours = selectedRotateHours(state->rotateHours);
+            if (hours > 0) {
+                RotateConfig c;
+                loadRotateConfigFile(c);
+                c.intervalHours = hours;
+                saveRotateConfigFile(c);
+                refreshRotateStatus(*state);
+            }
+            return 0;
+        }
+        if (id == kIdRotateNow) {
+            runAction(hwnd, *state, "rotate");
+            refreshRotateStatus(*state);
+            return 0;
+        }
+        if (id == kIdSlotCombo) {
+            if (code == CBN_SELCHANGE) refreshSlotStatus(*state);
+            return 0;
+        }
+        if (id == kIdSlotSave) {
+            std::string name = selectedSlotName(state->slotCombo);
+            if (name.empty()) name = firstFreeSlotName();
+            std::string error;
+            if (backupProfileSave(name, error))
+                appendLog(state->log, "[slots] saved backup to slot " + name);
+            else
+                appendLog(state->log, "[!] " + error);
+            fillSlots(*state, name);
+            return 0;
+        }
+        if (id == kIdSlotRestore) {
+            const std::string name = selectedSlotName(state->slotCombo);
+            if (name.empty()) {
+                appendLog(state->log, "[!] pick a slot first");
+                return 0;
+            }
+            std::string error;
+            if (!backupProfileRestore(name, error)) {
+                appendLog(state->log, "[!] " + error);
+                return 0;
+            }
+            appendLog(state->log, "[slots] slot " + name + " copied over the live backup");
+            runAction(hwnd, *state, "restore");
+            return 0;
+        }
+        if (id == kIdSlotDelete) {
+            const std::string name = selectedSlotName(state->slotCombo);
+            if (name.empty()) {
+                appendLog(state->log, "[!] pick a slot first");
+                return 0;
+            }
+            std::string target;
+            if (!backupProfilePath(name, target)) {
+                appendLog(state->log, "[!] bad slot name");
+                return 0;
+            }
+            DeleteFileW(widen(target).c_str());
+            DeleteFileW(widen(target + ".sha256").c_str());
+            appendLog(state->log, "[slots] slot " + name + " deleted");
+            fillSlots(*state, "");
+            return 0;
+        }
         if (id == kIdPreview) { runAction(hwnd, *state, "dry"); return 0; }
         if (id == kIdClean) { runAction(hwnd, *state, "clean"); return 0; }
         if (id == kIdRestore) { runAction(hwnd, *state, "restore"); return 0; }
@@ -1748,6 +2020,28 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         place(state.btnSaveLog, left + (w4s + gap), row3Y, w4s, row3H);
         place(state.btnElevate, left + (w4s + gap) * 2, row3Y, w4s, row3H);
         place(state.btnExit, left + (w4s + gap) * 3, row3Y, contentWidth - (w4s + gap) * 3, row3H);
+
+        // 1.27: auto-rotate panel + backup slots panel.
+        const int panelRowH = S(scale, 28);
+        const int rotateY = S(scale, 340);
+        place(state.rotateToggle, left, rotateY, S(scale, 190), panelRowH);
+        place(state.rotateHours, left + S(scale, 200), rotateY, S(scale, 110), S(scale, 220));
+        place(state.btnRotateNow, left + S(scale, 320), rotateY,
+            contentWidth - S(scale, 320), panelRowH);
+        const int rotateStatusY = rotateY + panelRowH + S(scale, 8);
+        place(state.rotateStatus, left, rotateStatusY, contentWidth, S(scale, 20));
+
+        const int slotsY = rotateStatusY + S(scale, 28);
+        place(state.slotCombo, left, slotsY, S(scale, 180), S(scale, 220));
+        const int slotW = (contentWidth - S(scale, 190) - gap * 2) / 3;
+        place(state.btnSlotSave, left + S(scale, 190), slotsY, slotW, panelRowH);
+        place(state.btnSlotRestore, left + S(scale, 190) + (slotW + gap), slotsY, slotW, panelRowH);
+        place(state.btnSlotDelete, left + S(scale, 190) + (slotW + gap) * 2, slotsY,
+            contentWidth - S(scale, 190) - (slotW + gap) * 2, panelRowH);
+        const int slotStatusY = slotsY + panelRowH + S(scale, 8);
+        place(state.slotStatus, left, slotStatusY, contentWidth, S(scale, 20));
+
+        logY = slotStatusY + S(scale, 30);
     } else {
         // Simple view (default): profile + summary + the four actions + close.
         place(state.dryRun, 0, 0, 0, 0);
@@ -1865,6 +2159,7 @@ int guiLogTone(const std::string& line)
     auto starts = [&line](const char* prefix) { return line.rfind(prefix, 0) == 0; };
     if (starts("[!]") || starts("  !")) return GuiToneDanger;
     if (starts("[dry run]") || starts("[update]")) return GuiToneWarning;
+    if (starts("[rotate]") || starts("[slots]")) return GuiToneAccent;
     if (starts("[i]") || starts("  .")) return GuiToneMuted;
     if (starts("  +")) return GuiToneSuccess;
     return GuiToneText;
@@ -1875,7 +2170,9 @@ std::vector<int> guiControlIds()
     return {
         kIdProfile, kIdDryRun, kIdSpoof, kIdClean, kIdRestore, kIdRefresh, kIdExit,
         kIdLog, kIdSummary, kIdAdmin, kIdUpdate, kIdElevate, kIdCopyLog, kIdSaveLog,
-        kIdPreview, kIdUpdateApply, kIdTitle, kIdProfileLabel, kIdMode, kIdRgb, kIdTheme
+        kIdPreview, kIdUpdateApply, kIdTitle, kIdProfileLabel, kIdMode, kIdRgb, kIdTheme,
+        kIdRotateToggle, kIdRotateHours, kIdRotateNow, kIdRotateStatus,
+        kIdSlotCombo, kIdSlotSave, kIdSlotRestore, kIdSlotDelete, kIdSlotStatus
     };
 }
 

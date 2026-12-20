@@ -31,6 +31,9 @@ struct BackupHealth {
 
 // Pure: health of a backup from its JSON text and the sidecar text (empty when absent).
 BackupHealth backupHealth(const std::string& jsonText, const std::string& sidecarText);
+// 1.27: health of a named slot (file + sidecar), same rules as the live backup.
+// A bad name or a missing file reads as not present, never as verified.
+BackupHealth backupSlotHealth(const std::string& name);
 // Pure: restore is allowed unless the backup changed and --force was not given.
 bool restoreAllowed(bool tampered, bool force);
 

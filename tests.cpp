@@ -950,6 +950,12 @@ int main()
     for (int id : ids) if (id == 121) hasTheme = true;
     CHECK(hasTheme);
         CHECK(hasMode);
+        // 1.27: the auto-rotate and backup slots panel ids are registered too.
+        for (int id = 122; id <= 130; ++id) {
+            bool found = false;
+            for (int known : ids) if (known == id) found = true;
+            CHECK(found);
+        }
     }
         opt.dryRun = true;
         CHECK(guiSummaryText(opt).find("action: dry run") != std::string::npos);
@@ -1017,7 +1023,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.26");
+    CHECK(std::string(versionString()) == "1.27");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -1290,6 +1296,61 @@ int main()
         CHECK(jsonObject({{"n", "-0.5"}}) == "{\"n\":-0.5}");
         CHECK(jsonObject({{"n", "0.5"}}) == "{\"n\":0.5}");
         CHECK(jsonObject({{"n", "48"}}) == "{\"n\":48}");
+        // an interior dash is text, never a bare number ("20261220-023159")
+        CHECK(jsonObject({{"n", "20261220-023159"}}) == "{\"n\":\"20261220-023159\"}");
+        CHECK(jsonObject({{"n", "-0.5"}}) == "{\"n\":-0.5}");
+    }
+
+    // 1.27: --history --json (stable fields: timestamp, action, profile).
+    {
+        CHECK(historyJson({}) == "{\"command\":\"history\",\"count\":0,\"entries\":\"[]\"}");
+        std::vector<SpoofHistoryEntry> runs = {
+            {"20261219-223000", "spoof", "guard", ""},
+            {"20261219-224500", "restore", "backup", ""},
+        };
+        const std::string json = historyJson(runs);
+        CHECK(json.find("\"command\":\"history\"") != std::string::npos);
+        CHECK(json.find("\"count\":2") != std::string::npos);
+        // the entry array is carried as an escaped string (jsonObject convention)
+        CHECK(json.find("\\\"timestamp\\\"") != std::string::npos);
+        CHECK(json.find("20261219-223000") != std::string::npos);
+        CHECK(json.find("20261219-224500") != std::string::npos);
+        CHECK(json.find("spoof") != std::string::npos);
+        CHECK(json.find("restore") != std::string::npos);
+        CHECK(json.find("guard") != std::string::npos);
+        CHECK(json.find("backup") != std::string::npos);
+        // values get the shared escaping (quotes inside a profile would break parsers)
+        runs[0].profile = "a\"b";
+        CHECK(historyJson(runs).find("a\\\\\\\"b") != std::string::npos);
+    }
+
+    // 1.27: --doctor --json.
+    {
+        std::vector<DoctorCheck> checks = {
+            {"elevated", true, "yes"},
+            {"backup", false, "none yet (created on the first spoof)"},
+        };
+        const std::string json = doctorJson(checks);
+        CHECK(json.find("\"command\":\"doctor\"") != std::string::npos);
+        CHECK(json.find("\"passed\":1") != std::string::npos);
+        CHECK(json.find("\"total\":2") != std::string::npos);
+        CHECK(json.find("\"verdict\":\"issues 1/2\"") != std::string::npos);
+        // checks ride as an escaped string, same convention as --verify items
+        CHECK(json.find("\\\"name\\\"") != std::string::npos);
+        CHECK(json.find("elevated") != std::string::npos);
+        CHECK(json.find("true") != std::string::npos);
+        CHECK(json.find("false") != std::string::npos);
+        CHECK(doctorJson({}).find("\"total\":0") != std::string::npos);
+    }
+
+    // 1.27: slot integrity marker (bad name / missing file read as not present).
+    {
+        const BackupHealth bad = backupSlotHealth("..");
+        CHECK(!bad.present);
+        CHECK(bad.line == "bad slot name");
+        const BackupHealth missing = backupSlotHealth("tests-no-such-slot-1.27");
+        CHECK(!missing.present);
+        CHECK(missing.line == "no slot saved yet");
     }
 
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);

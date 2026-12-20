@@ -1,6 +1,24 @@
 # spectre
 
-[![Download spectre 1.26](https://img.shields.io/badge/Download-v1.26-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.27](https://img.shields.io/badge/Download-v1.27-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+
+## What 1.27 changes
+
+- GUI auto-rotate panel (Advanced view): an enable toggle, an hours selector (6/12/24/48/72), a
+  live status line and a "Rotate now" button that runs the selected profile with a fresh identity
+  seed and records the epoch, same as `--spoof --new-identity` on the CLI. The panel reads and
+  writes the same `rotate.txt` the CLI uses.
+- GUI backup slots panel (Advanced view): a slot list with Save / Restore / Delete per slot and an
+  integrity marker under the list, computed from the slot's sha256 sidecar with the same rules
+  `--restore` applies to the live backup.
+- New `spectre --audit-save`: writes the current audit to `%ProgramData%\Spectre\audit-last.json`
+  (the file `--verify` reads), so a baseline can be saved without spoofing. `--verify` is unchanged.
+- New `spectre --history --json`: one object per run with stable fields (timestamp, action,
+  profile) over the same JSON helpers as 1.26.
+- `--json` now also works on `--doctor` and `--backup-status`; without the flag the human output is
+  byte-identical to 1.26. The shared JSON helper no longer prints timestamp-like values
+  (`20261220-023159`) as bare numbers, which strict parsers would reject.
+- 1611 checks, 0 failures.
 
 ## What 1.26 changes
 

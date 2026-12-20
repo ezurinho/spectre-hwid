@@ -23,27 +23,8 @@ std::string historyPath()
     return dataDir() + "\\audit-history.txt";
 }
 
-// 1.26: auto-rotate config (one line in rotate.txt, same style as history).
-std::string rotateConfigPath()
-{
-    return dataDir() + "\\rotate.txt";
-}
-
-RotateConfig loadRotateConfig()
-{
-    RotateConfig out;
-    std::ifstream in(widen(rotateConfigPath()));
-    std::string line;
-    if (std::getline(in, line)) rotateConfigParse(line, out);
-    return out;
-}
-
-void saveRotateConfig(const RotateConfig& c)
-{
-    ensureDir(dataDir());
-    std::ofstream out(widen(rotateConfigPath()), std::ios::binary | std::ios::trunc);
-    out << rotateConfigLine(c) << "\n";
-}
+// 1.26: auto-rotate config lives in rotate.txt; 1.27 moved the file I/O into
+// util so the GUI auto-rotate panel shares the exact same load/save path.
 
 // 1.24: spoof/restore/clean history (one line per run, capped at 200 lines).
 std::string spoofHistoryPath()
@@ -96,6 +77,7 @@ void usage()
         "  spectre --audit-compare A B    compare realism scores of two --audit-json snapshots\n"
         "  spectre --audit-score          record the current realism score and print the trend\n"
         "  spectre --audit-reset          clear the stored audit score history\n"
+        "  spectre --audit-save           save the current audit as the baseline --verify compares against\n"
         "  spectre --export FILE          export the identity seed bundle (portable, v1)\n"
         "  spectre --import FILE          import an identity seed bundle written by --export\n"
         "  spectre --verify-update        check + download + SHA256 verify the latest exe, write nothing\n"
@@ -129,9 +111,9 @@ void usage()
         "  spectre --profile-export FILE  write custom profiles (name|flags|description lines)\n"
         "  spectre --profile-import FILE  merge custom profiles from a --profile-export file\n"
         "  spectre --restore              put back everything from the backup\n"
-        "  spectre --backup-status        show backup size, checksum state and contents\n"
-        "  spectre --doctor               preflight: elevation, data folder, backup, SMBIOS key, disk\n"
-        "  spectre --history              show the last spoof/restore/clean runs\n"
+        "  spectre --backup-status        show backup size, checksum state and contents (--json for machine output)\n"
+        "  spectre --doctor               preflight: elevation, data folder, backup, SMBIOS key, disk (--json supported)\n"
+        "  spectre --history              show the last spoof/restore/clean runs (--json for machine output)\n"
         "  spectre --verify               compare the current IDs against the last spoof snapshot\n"
         "  spectre --rotate-enable --rotate-hours N   auto-rotate every N hours (6-72)\n"
         "  spectre --rotate-disable       turn auto-rotate off\n"
@@ -318,9 +300,10 @@ bool doSpoof(const SpoofOptions& opt, const std::string& label = "custom")
                 std::ios::binary | std::ios::trunc);
             if (snapshot) snapshot << auditJson(collectAudit());
             // Record the last spoof epoch for the auto-rotate schedule.
-            RotateConfig rc = loadRotateConfig();
+            RotateConfig rc;
+            loadRotateConfigFile(rc);
             rc.lastEpoch = static_cast<long long>(std::time(nullptr));
-            saveRotateConfig(rc);
+            saveRotateConfigFile(rc);
         }
     }
     if (!opt.dryRun && report.ok()) {
@@ -330,10 +313,23 @@ bool doSpoof(const SpoofOptions& opt, const std::string& label = "custom")
     return report.ok();
 }
 
-bool doBackupStatus()
+bool doBackupStatus(bool jsonOut)
 {
     Backup backup;
     const BackupHealth h = backup.health();
+    if (jsonOut) {
+        // 1.27: machine-readable twin. "integrity" is one of verified / changed /
+        // unverified (no sidecar) / none (no backup file).
+        std::string integrity = "none";
+        if (h.present) integrity = h.sidecar ? (h.verified ? "verified" : "changed") : "unverified";
+        std::printf("%s\n", jsonObject({
+            {"command", "backup-status"}, {"path", backup.path()},
+            {"present", h.present ? "true" : "false"}, {"integrity", integrity},
+            {"registry", std::to_string(h.registry)}, {"sectors", std::to_string(h.sectors)},
+            {"hostname", h.hostname ? "true" : "false"},
+            {"sha256", h.present ? h.sha256 : ""}, {"created", h.created}}).c_str());
+        return true;
+    }
     std::printf("[backup] %s\n", backup.path().c_str());
     std::printf("  %s\n", h.line.c_str());
     if (h.present) {
@@ -381,7 +377,9 @@ bool doClean()
 
 // 1.24: read-only preflight. Reports what a spoof run will be able to do
 // before it starts writing, so a failed run is explained up front.
-bool doDoctor()
+// 1.27: --json prints the machine-readable twin; without it the output is
+// byte-identical to 1.24-1.26.
+bool doDoctor(bool jsonOut)
 {
     std::vector<DoctorCheck> checks;
     auto add = [&](const std::string& name, bool ok, const std::string& detail) {
@@ -427,6 +425,10 @@ bool doDoctor()
         diskOk ? std::to_string(freeMb) + " MB free" : std::string("free space not readable"));
 
     int passed = 0;
+    if (jsonOut) {
+        std::printf("%s\n", doctorJson(checks).c_str());
+        return true;
+    }
     std::printf("\n[doctor] preflight\n");
     for (const DoctorCheck& check : checks) {
         if (check.ok) ++passed;
@@ -538,7 +540,8 @@ bool doVerify(bool jsonOut)
 // 1.26: show the auto-rotate configuration and whether a rotation is due.
 bool doRotateStatus()
 {
-    const RotateConfig c = loadRotateConfig();
+    RotateConfig c;
+    loadRotateConfigFile(c);
     const long long now = static_cast<long long>(std::time(nullptr));
     std::printf("[rotate] %s\n", rotateStatusLine(c, now).c_str());
     if (rotateDue(c, now)) std::printf("  a rotation is due - run --spoof --new-identity\n");
@@ -547,7 +550,8 @@ bool doRotateStatus()
 
 bool doRotateEnable(bool enabled, int hours)
 {
-    RotateConfig c = loadRotateConfig();
+    RotateConfig c;
+    loadRotateConfigFile(c);
     c.enabled = enabled;
     if (enabled) {
         if (hours < 6 || hours > 72) {
@@ -557,7 +561,7 @@ bool doRotateEnable(bool enabled, int hours)
         c.intervalHours = hours;
     }
     if (!enabled) c.intervalHours = 0;
-    saveRotateConfig(c);
+    saveRotateConfigFile(c);
     std::printf("[rotate] %s\n", rotateStatusLine(c, static_cast<long long>(std::time(nullptr))).c_str());
     return true;
 }
@@ -611,16 +615,26 @@ bool doBackupRestore(const std::string& name)
     return doRestore(false);
 }
 
-bool doHistory()
+// 1.27: --history --json prints stable fields (timestamp, action, profile)
+// built by historyJson; the human output stays unchanged.
+bool doHistory(bool jsonOut)
 {
     std::ifstream in(widen(spoofHistoryPath()));
     if (!in) {
-        std::printf("[history] no runs recorded yet (%s)\n", spoofHistoryPath().c_str());
+        if (jsonOut)
+            std::printf("%s\n", jsonObject({{"command", "history"}, {"count", "0"},
+                                            {"entries", "[]"}}).c_str());
+        else
+            std::printf("[history] no runs recorded yet (%s)\n", spoofHistoryPath().c_str());
         return true;
     }
     std::stringstream buffer;
     buffer << in.rdbuf();
     const std::vector<SpoofHistoryEntry> entries = parseSpoofHistory(buffer.str());
+    if (jsonOut) {
+        std::printf("%s\n", historyJson(entries).c_str());
+        return true;
+    }
     std::printf("[history] %s (%zu run(s))\n", spoofHistoryPath().c_str(), entries.size());
     const size_t first = entries.size() > 20 ? entries.size() - 20 : 0;
     for (size_t i = first; i < entries.size(); ++i) {
@@ -754,8 +768,9 @@ int main(int argc, char** argv)
         if (std::strcmp(arg, "--list") == 0) mode = "list";
         else if (std::strcmp(arg, "--audit") == 0) mode = "audit";
         else if (std::strcmp(arg, "--audit-json") == 0) mode = "audit-json";
-    else if (std::strcmp(arg, "--audit-score") == 0) mode = "audit-score";
+        else if (std::strcmp(arg, "--audit-score") == 0) mode = "audit-score";
     else if (std::strcmp(arg, "--audit-reset") == 0) mode = "audit-reset";
+        else if (std::strcmp(arg, "--audit-save") == 0) mode = "audit-save";
         else if (std::strcmp(arg, "--spoof") == 0) mode = "spoof";
         else if (std::strcmp(arg, "--restore") == 0) mode = "restore";
         else if (std::strcmp(arg, "--backup-status") == 0) mode = "backup-status";
@@ -911,6 +926,25 @@ int main(int argc, char** argv)
         const std::vector<AuditEntry> entries = collectAudit();
         std::printf("%s", auditJson(entries).c_str());
         return 0;
+    }
+    // 1.27: baseline without spoofing. Writes the same audit-last.json file a
+    // spoof snapshots, so --verify measures drift from "now" without changing
+    // a single identifier. Read-only against the machine.
+    if (mode == "audit-save") {
+        const std::string snapshotPath = dataDir() + "\\audit-last.json";
+        ensureDir(dataDir());
+        std::ofstream out(widen(snapshotPath), std::ios::binary | std::ios::trunc);
+        const bool ok = static_cast<bool>(out);
+        if (ok) out << auditJson(collectAudit());
+        if (flagJson)
+            std::printf("%s\n", jsonObject({{"command", "audit-save"},
+                                            {"status", ok ? "written" : "write-failed"},
+                                            {"path", snapshotPath}}).c_str());
+        else if (ok)
+            std::printf("[audit-save] baseline snapshot written to %s\n", snapshotPath.c_str());
+        else
+            std::printf("[!] could not write %s\n", snapshotPath.c_str());
+        return ok ? 0 : 1;
     }
     if (mode == "audit-reset") {
         { std::error_code ec; std::filesystem::remove(std::filesystem::path(widen(historyPath())), ec); }
@@ -1159,8 +1193,8 @@ int main(int argc, char** argv)
     }
 
     if (mode == "render-gui") return renderGui(renderDir.empty() ? "." : renderDir);
-    if (mode == "doctor") return doDoctor() ? 0 : 1;
-    if (mode == "history") return doHistory() ? 0 : 1;
+    if (mode == "doctor") return doDoctor(flagJson) ? 0 : 1;
+    if (mode == "history") return doHistory(flagJson) ? 0 : 1;
     if (mode == "verify") return doVerify(flagJson) ? 0 : 3;
     if (mode == "rotate-status") return doRotateStatus() ? 0 : 1;
     if (flagRotateEnable || flagRotateDisable) return doRotateEnable(flagRotateEnable, rotateHours) ? 0 : 1;
@@ -1178,7 +1212,7 @@ int main(int argc, char** argv)
     if (!requireAdmin(argc, argv)) return isAdmin() ? 1 : 0;
 
     if (mode == "spoof") return doSpoof(opt, !profile.empty() ? profile : (hasOnly ? "custom" : "all")) ? 0 : 1;
-    if (mode == "backup-status") return doBackupStatus() ? 0 : 1;
+    if (mode == "backup-status") return doBackupStatus(flagJson) ? 0 : 1;
     if (mode == "restore") return doRestore(flagForce) ? 0 : 1;
     if (mode == "clean") return doClean() ? 0 : 1;
     return 0;

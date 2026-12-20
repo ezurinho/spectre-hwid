@@ -894,6 +894,27 @@ std::string rotateStatusLine(const RotateConfig& c, long long nowEpoch)
     return out.str();
 }
 
+// ===== 1.27: rotate.txt file I/O (shared by CLI and GUI panel) =====
+
+bool loadRotateConfigFile(RotateConfig& out)
+{
+    out = RotateConfig();
+    std::ifstream in(widen(dataDir() + "\\rotate.txt"));
+    std::string line;
+    if (!std::getline(in, line)) return false;
+    rotateConfigParse(line, out);
+    return true;
+}
+
+bool saveRotateConfigFile(const RotateConfig& c)
+{
+    if (!ensureDir(dataDir())) return false;
+    std::ofstream out(widen(dataDir() + "\\rotate.txt"), std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    out << rotateConfigLine(c) << "\n";
+    return static_cast<bool>(out);
+}
+
 // ===== 1.26: named backup profiles =====
 
 std::string backupProfileDir()
@@ -1104,6 +1125,22 @@ std::string verifyVerdict(const std::vector<VerifyDrift>& drift)
     return "drift " + std::to_string(drift.size()) + " value(s) since the last spoof";
 }
 
+// ===== 1.27: --history --json =====
+
+std::string historyJson(const std::vector<SpoofHistoryEntry>& entries)
+{
+    std::string items;
+    for (size_t i = 0; i < entries.size(); ++i) {
+        if (i) items += ",";
+        items += jsonObject({{"timestamp", entries[i].timestamp},
+                             {"action", entries[i].action},
+                             {"profile", entries[i].profile}});
+    }
+    return jsonObject({{"command", "history"},
+                       {"count", std::to_string(entries.size())},
+                       {"entries", "[" + items + "]"}});
+}
+
 // ===== 1.26: JSON helpers =====
 
 std::string jsonEscape(const std::string& text)
@@ -1150,6 +1187,12 @@ std::string jsonObject(const std::vector<std::pair<std::string, std::string>>& f
         if (numeric && v == "-0") numeric = false;
         if (numeric && v.size() > 1 && v[0] == '0' && v.find_first_of(".-") != 1) numeric = false;
         if (numeric && v.size() > 2 && v.compare(0, 2, "-0") == 0 && v[2] != '.') numeric = false;
+        // A '-' anywhere but a leading sign is text ("20261220-023159"), not a
+        // number; a bare 20261220-023159 would not parse back as JSON.
+        if (numeric) {
+            const size_t dash = v.find('-');
+            if (dash != std::string::npos && dash != 0) numeric = false;
+        }
         if (numeric) out += v;
         else {
             out += '"';
@@ -1159,6 +1202,26 @@ std::string jsonObject(const std::vector<std::pair<std::string, std::string>>& f
     }
     out += "}";
     return out;
+}
+
+// ===== 1.27: --doctor --json =====
+
+std::string doctorJson(const std::vector<DoctorCheck>& checks)
+{
+    int passed = 0;
+    std::string items;
+    for (size_t i = 0; i < checks.size(); ++i) {
+        if (checks[i].ok) ++passed;
+        if (i) items += ",";
+        items += jsonObject({{"name", checks[i].name},
+                             {"ok", checks[i].ok ? "true" : "false"},
+                             {"detail", checks[i].detail}});
+    }
+    return jsonObject({{"command", "doctor"},
+                       {"passed", std::to_string(passed)},
+                       {"total", std::to_string(checks.size())},
+                       {"verdict", doctorVerdict(passed, static_cast<int>(checks.size()))},
+                       {"checks", "[" + items + "]"}});
 }
 
 } // namespace spectre
