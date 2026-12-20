@@ -792,6 +792,7 @@ int main(int argc, char** argv)
     bool flagForce = false;
     std::string renderDir;
     bool flagJson = false; // 1.26: machine-readable output for the main commands
+    int watchSecs = 0; // 1.45: --status --watch N re-runs every N seconds (1-3600)
     std::string flagSince; // 1.32: --since YYYY-MM-DD for history
     bool flagCsv = false; // 1.35: --history --csv prints the shared CSV
     size_t flagLimit = 0; // 1.36: --history --limit N keeps the last N rows
@@ -822,6 +823,8 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--restore-status") == 0) mode = "restore-status"; // 1.41
         else if (std::strcmp(arg, "--force") == 0) flagForce = true;
         else if (std::strcmp(arg, "--json") == 0) flagJson = true;
+        else if (std::strncmp(arg, "--watch=", 8) == 0) watchSecs = std::atoi(arg + 8); // 1.45
+        else if (std::strcmp(arg, "--watch") == 0) watchSecs = 30; // 1.45
         else if (std::strcmp(arg, "--since") == 0 && i + 1 < argc) flagSince = argv[++i]; // 1.32
         else if (std::strcmp(arg, "--csv") == 0) flagCsv = true; // 1.35
         else if (std::strcmp(arg, "--limit") == 0 && i + 1 < argc) flagLimit = static_cast<size_t>(std::strtoul(argv[++i], nullptr, 10)); // 1.36
@@ -1300,7 +1303,17 @@ int main(int argc, char** argv)
     if (mode == "history") return doHistory(flagJson, flagSince, flagCsv, flagLimit) ? 0 : 1;
     if (!exportCsvPath.empty()) return doExportCsv(exportCsvPath) ? 0 : 1;
     if (mode == "verify-status") return doVerifyStatus(flagJson) ? 0 : 1;
-    if (mode == "status") return doStatusAll(flagJson) ? 0 : 1; // 1.37
+    if (mode == "status") {
+        const int waitMs = watchSecs <= 0 ? 0 : (watchSecs > 3600 ? 3600 : watchSecs) * 1000;
+        if (waitMs <= 0) return doStatusAll(flagJson) ? 0 : 1; // 1.37
+        for (;;) { // 1.45: watch mode until Ctrl+C
+            if (!doStatusAll(flagJson)) return 1;
+            const long long now = static_cast<long long>(std::time(nullptr));
+            if (!flagJson) std::printf("%s\n", watchSeparator(now).c_str());
+            std::fflush(stdout);
+            Sleep(static_cast<DWORD>(waitMs));
+        }
+    }
     if (mode == "restore-status") { // 1.41: epoch chip data for scripts
         long long last = 0;
         std::ifstream in(widen(dataDir() + "\restore-last.txt"));

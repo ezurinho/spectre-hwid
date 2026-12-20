@@ -754,6 +754,19 @@ std::string timestamp()
     return out;
 }
 
+std::string watchSeparator(long long epoch)
+{
+    std::tm tmv{};
+#ifdef _WIN32
+    localtime_s(&tmv, &epoch);
+#else
+    localtime_r(&epoch, &tmv);
+#endif
+    char buf[64]{};
+    std::strftime(buf, sizeof(buf), "---- %Y-%m-%d %H:%M:%S ----", &tmv);
+    return buf;
+}
+
 bool runHidden(const std::wstring& commandLine)
 {
     STARTUPINFOW si{};

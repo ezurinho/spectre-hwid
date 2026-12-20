@@ -1032,7 +1032,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.44");
+    CHECK(std::string(versionString()) == "1.45");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -1534,6 +1534,14 @@ int main()
         CHECK(chipTipFor("3 runs, last 5 min ago") == "Exports the run history to spectre-history.csv");
         CHECK(chipTipFor("never restored") == "No restore has run yet");
         CHECK(chipTipFor("") == "");
+    }
+
+    // 1.45: watch separator.
+    {
+        const std::string sep = watchSeparator(1758000000); // 2025-09-16 in any tz
+        CHECK(sep.size() == 29);
+        CHECK(sep.rfind("---- ", 0) == 0);
+        CHECK(sep.find("----", 4) != std::string::npos);
     }
 
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);

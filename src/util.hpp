@@ -92,6 +92,8 @@ std::string exeDir();
 std::string dataDir();
 bool ensureDir(const std::string& path);
 std::string timestamp();
+// 1.45: --watch separator between status passes. Pure.
+std::string watchSeparator(long long epoch);
 bool runHidden(const std::wstring& commandLine);
 
 // 1.24: preflight diagnostics. Pure formatting helpers so the checks can be
