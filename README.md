@@ -1,6 +1,14 @@
 # spectre
 
-[![Download spectre 1.24](https://img.shields.io/badge/Download-v1.24-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.25](https://img.shields.io/badge/Download-v1.25-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+
+## What 1.25 changes
+
+- New `spectre --doctor`: read-only preflight (elevation, data folder, backup integrity, SMBIOS key,
+  disk free space) with `[OK]`/`[FAIL]` lines and a `ready N/N` verdict.
+- New spoof history: every real spoof/restore/clean run (CLI and GUI) appends a line to
+  `%ProgramData%\Spectre\history.log`; `spectre --history` shows the last 20 runs, failures included.
+- 1522 checks, 0 failures.
 
 ## What 1.24 changes
 
