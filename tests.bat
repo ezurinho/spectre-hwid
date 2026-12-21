@@ -1,10 +1,10 @@
 @echo off
 setlocal
 pushd "%~dp0"
-set "VS=C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat"
-if not exist "%VS%" set "VS=C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
-if not exist "%VS%" (
-  echo [tests] vcvars64.bat not found
+set "VS="
+call :find_vc
+if not defined VS (
+  echo [tests] vcvars64.bat not found - install the MSVC x64 build tools or run from a Developer Command Prompt instead
   popd
   exit /b 1
 )
@@ -22,3 +22,17 @@ build\spectre-tests.exe
 set "RC=%ERRORLEVEL%"
 popd
 endlocal & exit /b %RC%
+
+:find_vc
+if exist "%ProgramFiles%\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" (
+  set "VS=%ProgramFiles%\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat"
+  exit /b 0
+)
+if exist "%ProgramFiles(x86)%\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat" (
+  set "VS=%ProgramFiles(x86)%\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+  exit /b 0
+)
+set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+if not exist "%VSWHERE%" exit /b 0
+for /f "usebackq delims=" %%I in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do if exist "%%I\VC\Auxiliary\Build\vcvars64.bat" set "VS=%%I\VC\Auxiliary\Build\vcvars64.bat"
+exit /b 0
