@@ -936,6 +936,31 @@ int main()
         const std::vector<int> ids = guiControlIds();
         CHECK(std::find(ids.begin(), ids.end(), 135) != ids.end()); // kIdStream
     }
+    // 1.54: Copy report button (plain-text bug report, last 8 non-empty log lines).
+    {
+        const std::vector<int> ids = guiControlIds();
+        CHECK(std::find(ids.begin(), ids.end(), 136) != ids.end()); // kIdReport
+        const std::string rep = guiReportText("1.54", true, true, false, "glass", true, true,
+            { "a", "", "b", "c", "d", "e", "f", "g", "h", "i", "j" });
+        CHECK(rep.rfind("Spectre HWID report\n", 0) == 0);
+        CHECK(rep.find("version 1.54 · advanced\n") != std::string::npos);
+        CHECK(rep.find("theme glass · RGB on · stream visible\n") != std::string::npos);
+        CHECK(rep.find("elevated: yes · backup: present\n") != std::string::npos);
+        CHECK(rep.find("last log (8 of 10):\n") != std::string::npos);
+        CHECK(rep.find("\n  i\n") != std::string::npos);
+        CHECK(rep.find("\n  a\n") == std::string::npos); // only the last 8 kept
+        const std::string simple = guiReportText("1.54", false, false, true, "", false, false, {});
+        CHECK(simple.find("version 1.54 · simple\n") != std::string::npos);
+        CHECK(simple.find("theme glass · RGB off · stream hidden\n") != std::string::npos);
+        CHECK(simple.find("elevated: no · backup: none\n") != std::string::npos);
+        CHECK(simple.find("last log: empty\n") != std::string::npos);
+        const std::string zero = guiReportText("1.54", true, false, false, "classic", false, true, { "x" }, 0);
+        CHECK(zero.find("last log: empty\n") != std::string::npos);
+        const std::string only = guiReportText("", true, false, false, "", false, false, { "one" });
+        CHECK(only.find("version ? · advanced\n") != std::string::npos);
+        CHECK(only.find("last log (1 of 1):\n  one\n") != std::string::npos);
+        CHECK(only.find("smbios") == std::string::npos);
+    }
     {
         int r = 0, g = 0, b = 0;
         guiHueToRgb(0.0, r, g, b);
@@ -1046,7 +1071,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.53");
+    CHECK(std::string(versionString()) == "1.54");
 
     // 1.23: backup integrity (pure helpers).
     {

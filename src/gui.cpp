@@ -60,6 +60,7 @@ constexpr int kIdVerifyStatus = 132;
 constexpr int kIdExportCsv = 133; // 1.29
 constexpr int kIdDoctor = 134; // 1.38
 constexpr int kIdStream = 135; // 1.53: hide the window from screen capture (WDA_EXCLUDEFROMCAPTURE)
+constexpr int kIdReport = 136; // 1.54: copy a plain-text bug report to the clipboard
 constexpr int kIdSlotCombo = 126;
 constexpr int kIdSlotSave = 127;
 constexpr int kIdSlotRestore = 128;
@@ -184,6 +185,7 @@ struct GuiState {
     HWND btnUpdate = nullptr;
     HWND btnUpdateApply = nullptr;
     HWND btnCopyLog = nullptr;
+    HWND btnReport = nullptr;
     HWND btnSaveLog = nullptr;
     HWND btnElevate = nullptr;
     HWND btnExit = nullptr;
@@ -293,7 +295,7 @@ void applyFonts(HWND hwnd, GuiState& state)
         state.title, state.profileLabel, state.profile, state.dryRun, state.summary, state.log,
         state.btnSpoof, state.btnPreview, state.btnClean, state.btnRestore,
         state.btnRefresh, state.btnUpdate, state.btnUpdateApply,
-        state.btnCopyLog, state.btnSaveLog, state.btnElevate, state.btnExit,
+        state.btnCopyLog, state.btnReport, state.btnSaveLog, state.btnElevate, state.btnExit,
         state.rotateToggle, state.rotateHours, state.btnRotateNow, state.rotateStatus,
         state.slotCombo, state.btnSlotSave, state.btnSlotRestore, state.btnSlotDelete, state.slotStatus
     };
@@ -1467,6 +1469,7 @@ void updateSummaryAndControls(HWND hwnd, GuiState& state)
     // 1.17: the update button is only visible while a newer release is known to exist.
     show(state.btnUpdateApply, state.updateAvailable);
     show(state.btnCopyLog, adv);
+    show(state.btnReport, adv);
     show(state.btnSaveLog, adv);
     show(state.btnElevate, adv);
     // 1.27: panels live in Advanced view; Simple stays exactly as 1.24-1.26 had it.
@@ -1736,6 +1739,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         state->btnUpdate = make(L"BUTTON", L"Check for updates", BS_OWNERDRAW | WS_TABSTOP, kIdUpdate);
         state->btnUpdateApply = make(L"BUTTON", L"Download and update", BS_OWNERDRAW | WS_TABSTOP, kIdUpdateApply);
         state->btnCopyLog = make(L"BUTTON", L"Copy log", BS_OWNERDRAW | WS_TABSTOP, kIdCopyLog);
+        state->btnReport = make(L"BUTTON", L"Copy report", BS_OWNERDRAW | WS_TABSTOP, kIdReport);
         state->btnSaveLog = make(L"BUTTON", L"Save log", BS_OWNERDRAW | WS_TABSTOP, kIdSaveLog);
         state->btnElevate = make(L"BUTTON", L"Run elevated", BS_OWNERDRAW | WS_TABSTOP, kIdElevate);
         state->btnExit = make(L"BUTTON", L"Close", BS_OWNERDRAW | WS_TABSTOP, kIdExit);
@@ -2438,6 +2442,41 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             return 0;
         }
+        if (id == kIdReport) {
+            const int length = GetWindowTextLengthW(state->log);
+            std::wstring text(static_cast<size_t>(length) + 1, L'\0');
+            GetWindowTextW(state->log, text.data(), length + 1);
+            text.resize(static_cast<size_t>(length));
+            std::vector<std::string> lines;
+            std::string cur;
+            for (wchar_t ch : text) {
+                if (ch == L'\r') continue;
+                if (ch == L'\n') { if (!cur.empty()) lines.push_back(cur); cur.clear(); continue; }
+                cur += static_cast<char>(ch < 0x80 ? ch : '?');
+            }
+            if (!cur.empty()) lines.push_back(cur);
+            const std::string report = guiReportText(versionString(), state->advanced, state->rgbCycle,
+                state->streamProof, guiThemeLabel(state->glassTheme), state->adminFlag, state->backupExists, lines);
+            const std::wstring wreport = toWide(report);
+            if (OpenClipboard(hwnd)) {
+                EmptyClipboard();
+                const size_t bytes = (wreport.size() + 1) * sizeof(wchar_t);
+                HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+                if (mem) {
+                    void* target = GlobalLock(mem);
+                    if (target) {
+                        std::memcpy(target, wreport.c_str(), bytes);
+                        GlobalUnlock(mem);
+                        SetClipboardData(CF_UNICODETEXT, mem);
+                    } else {
+                        GlobalFree(mem);
+                    }
+                }
+                CloseClipboard();
+                appendLog(state->log, "[i] report copied to the clipboard");
+            }
+            return 0;
+        }
         if (id == kIdSaveLog) {
             const int length = GetWindowTextLengthW(state->log);
             std::wstring text(static_cast<size_t>(length) + 1, L'\0');
@@ -2609,7 +2648,7 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
     y += S(scale, 36);
 
     if (!adv) {
-        hide(state.dryRun); hide(state.btnRefresh); hide(state.btnUpdate); hide(state.btnCopyLog);
+        hide(state.dryRun); hide(state.btnRefresh); hide(state.btnUpdate); hide(state.btnCopyLog); hide(state.btnReport);
         hide(state.btnSaveLog); hide(state.btnElevate);
         hide(state.rotateToggle); hide(state.rotateHours); hide(state.btnRotateNow); hide(state.rotateStatus);
         hide(state.btnVerifyNow); hide(state.verifyStatus); hide(state.btnExportCsv); hide(state.btnDoctor); hide(state.btnStream);
@@ -2672,7 +2711,9 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
             }
             place(state.btnElevate, left, y, contentWidth, S(scale, 32));
             y += S(scale, 32) + gap;
-            row({ state.btnCopyLog, state.btnSaveLog, state.btnExit }, y, S(scale, 30));
+            row({ state.btnCopyLog, state.btnReport, state.btnSaveLog }, y, S(scale, 30));
+            place(state.btnExit, left, y, contentWidth, S(scale, 30));
+            y += S(scale, 30) + gap;
         } else {
             const int w4 = (contentWidth - gap * 3) / 4;
             place(state.btnSpoof, left, y, w4, S(scale, 34));
@@ -2682,7 +2723,7 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
             y += S(scale, 34) + gap;
             if (state.updateAvailable) row({ state.btnRefresh, state.btnUpdate, state.btnUpdateApply, state.btnElevate }, y, S(scale, 30));
             else row({ state.btnRefresh, state.btnUpdate, state.btnElevate }, y, S(scale, 30));
-            row({ state.btnCopyLog, state.btnSaveLog, state.btnExit }, y, S(scale, 28));
+            row({ state.btnCopyLog, state.btnReport, state.btnSaveLog, state.btnExit }, y, S(scale, 28));
         }
         y += S(scale, 2);
 
@@ -2885,7 +2926,7 @@ std::vector<int> guiControlIds()
 {
     return {
         kIdProfile, kIdDryRun, kIdSpoof, kIdClean, kIdRestore, kIdRefresh, kIdExit,
-        kIdLog, kIdSummary, kIdAdmin, kIdUpdate, kIdElevate, kIdCopyLog, kIdSaveLog,
+        kIdLog, kIdSummary, kIdAdmin, kIdUpdate, kIdElevate, kIdCopyLog, kIdReport, kIdSaveLog,
         kIdPreview, kIdUpdateApply, kIdTitle, kIdProfileLabel, kIdMode, kIdRgb, kIdTheme,
         kIdRotateToggle, kIdRotateHours, kIdRotateNow, kIdRotateStatus,
         kIdVerifyNow, kIdVerifyStatus, kIdExportCsv, kIdDoctor, kIdStream,
@@ -2973,6 +3014,33 @@ bool guiParseTheme(const std::string& text)
 
 // 1.53: stream-proof window hiding. Hidden from screen capture only when the
 // user turns it on; every other value (and old ui.txt files) keeps it visible.
+// 1.54: plain-text bug report for the "Copy report" button. Stable lines:
+// version + mode, display flags, chips state, then the last maxLines log lines.
+std::string guiReportText(const std::string& version, bool advanced, bool rgb, bool stream,
+    const std::string& theme, bool elevated, bool backup, const std::vector<std::string>& logLines,
+    size_t maxLines)
+{
+    std::string out;
+    out += "Spectre HWID report\n";
+    out += "version " + (version.empty() ? std::string("?") : version) + " · " + (advanced ? "advanced" : "simple") + "\n";
+    out += std::string("theme ") + (theme.empty() ? "glass" : theme) + " · " + (rgb ? "RGB on" : "RGB off")
+        + " · " + (stream ? "stream hidden" : "stream visible") + "\n";
+    out += std::string("elevated: ") + (elevated ? "yes" : "no") + " · " + (backup ? "backup: present" : "backup: none") + "\n";
+    std::vector<std::string> tail;
+    for (const std::string& line : logLines) {
+        if (line.empty()) continue;
+        tail.push_back(line);
+    }
+    const size_t keep = maxLines == 0 ? 0 : (tail.size() > maxLines ? maxLines : tail.size());
+    if (keep > 0) {
+        out += "last log (" + std::to_string(keep) + " of " + std::to_string(tail.size()) + "):\n";
+        for (size_t i = tail.size() - keep; i < tail.size(); ++i) out += "  " + tail[i] + "\n";
+    } else {
+        out += "last log: empty\n";
+    }
+    return out;
+}
+
 std::string guiStreamLabel(bool on)
 {
     return on ? "Stream: hidden" : "Stream: visible";

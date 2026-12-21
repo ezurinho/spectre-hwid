@@ -89,4 +89,11 @@ std::vector<std::string> guiRenderNames(const std::string& version);
 std::string guiStreamLabel(bool on);
 bool guiParseStream(const std::string& text);
 
+// 1.54: plain-text bug report copied by the "Copy report" button (Advanced).
+// Carries version, active display flags (mode, RGB, stream, theme) and the last
+// maxLines non-empty log lines; never any hardware serial. Pure, tested.
+std::string guiReportText(const std::string& version, bool advanced, bool rgb, bool stream,
+    const std::string& theme, bool elevated, bool backup, const std::vector<std::string>& logLines,
+    size_t maxLines = 8);
+
 } // namespace spectre

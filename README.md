@@ -1,6 +1,15 @@
 # spectre
 
-[![Download spectre 1.53](https://img.shields.io/badge/Download-v1.53-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.54](https://img.shields.io/badge/Download-v1.54-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+
+## What 1.54 changes
+
+- **Copy report** in the Advanced view: a new button next to Copy log puts a plain-text bug report on the clipboard —
+  version and mode, theme / RGB / stream flags, elevated and backup state, then the last 8 non-empty log lines
+  (`last log (8 of 10):`). The log line `[i] report copied to the clipboard` confirms it. No hardware serial is ever
+  included. Pure helper `guiReportText` (tested); the button stays hidden in Simple mode, and at 390 px Close moves to
+  its own full-width row under Copy log / Copy report / Save log.
+- 1749 checks, 0 failures. Renders at docs/renders/spectre-1.54-*.png.
 
 ## What 1.53 changes
 
