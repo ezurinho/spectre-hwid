@@ -1069,6 +1069,29 @@ int main()
         for (size_t i = 0; i < text.size(); ++i) if (text[i] == '\n') ++lines;
         CHECK(lines == 2 + 4);
     }
+    // 1.57: Save report button (writes the same bug report to a text file).
+    {
+        const std::vector<int> ids = guiControlIds();
+        CHECK(std::find(ids.begin(), ids.end(), 139) != ids.end()); // kIdSaveReport
+        CHECK(guiReportFileName("20261221-123456") == "spectre-report-20261221-123456.txt");
+        CHECK(guiReportFileName("20261221-123456").find("spectre-report-") == 0);
+        CHECK(guiReportFileName("") == "spectre-report.txt");
+        CHECK(guiReportFileName("   ") == "spectre-report.txt");
+        CHECK(guiReportFileName("...") == "spectre-report.txt");
+        CHECK(guiReportFileName("..\\..\\evil") == "spectre-report-evil.txt"); // dots and separators never survive
+        CHECK(guiReportFileName("a/b") == "spectre-report-ab.txt"); // separator dropped
+        CHECK(guiReportFileName("2026:12:21 12:00") == "spectre-report-2026-12-21-12-00.txt");
+        CHECK(guiReportFileName("-dash-") == "spectre-report-dash.txt");
+        CHECK(guiReportFileName("keep_THIS-09") == "spectre-report-keep_THIS-09.txt");
+        CHECK(guiReportSavePath("C:\\ProgramData\\Spectre", "t1") == "C:\\ProgramData\\Spectre\\spectre-report-t1.txt");
+        CHECK(guiReportSavePath("C:\\ProgramData\\Spectre\\", "t1") == "C:\\ProgramData\\Spectre\\spectre-report-t1.txt");
+        CHECK(guiReportSavePath("", "t1") == "spectre-report-t1.txt");
+        CHECK(guiReportSavePath("C:/tmp", "t1") == "C:/tmp\\spectre-report-t1.txt");
+        const std::string saved = guiReportText("1.57", true, true, false, "glass", false, true, { "[i] one" });
+        CHECK(saved.find("Spectre HWID report\n") == 0);
+        CHECK(saved.find("version 1.57") != std::string::npos);
+        CHECK(saved.find("last log (1 of 1)") != std::string::npos);
+    }
     {
         int r = 0, g = 0, b = 0;
         guiHueToRgb(0.0, r, g, b);
@@ -1179,7 +1202,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.56");
+    CHECK(std::string(versionString()) == "1.57");
 
     // 1.23: backup integrity (pure helpers).
     {

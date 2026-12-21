@@ -1,6 +1,17 @@
 # spectre
 
-[![Download spectre 1.56](https://img.shields.io/badge/Download-v1.56-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.57](https://img.shields.io/badge/Download-v1.57-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+
+## What 1.57 changes
+
+- **Save report** in the Advanced view: a new button next to Copy report and Save log writes the same plain-text bug report
+  (version, mode, display flags, chips state, last 8 log lines; no serials) to `spectre-report-<YYYYMMDD-HHMMSS>.txt` in the
+  data folder (`%ProgramData%\Spectre`). The log line `[i] report saved to <path>` confirms it, or
+  `[!] could not save the report to <path>` when the file cannot be written. Pure helpers `guiReportFileName` and
+  `guiReportSavePath` build the name from a timestamp: only letters, digits, dash and underscore survive, spaces, colons and
+  dots fold to a dash, path separators are dropped and an empty stamp falls back to `spectre-report.txt`, so a stamp can never
+  escape the folder. Hidden in Simple mode; at 390 px the buttons sit in rows of two with Close next to Save report.
+- 1824 checks, 0 failures. Renders at docs/renders/spectre-1.57-*.png.
 
 ## What 1.56 changes
 

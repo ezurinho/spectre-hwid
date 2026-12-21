@@ -108,6 +108,12 @@ std::string guiReportText(const std::string& version, bool advanced, bool rgb, b
 std::string guiMaskId(const std::string& value);
 std::string guiMaskedIdsText(const std::string& version, const std::vector<AuditEntry>& entries);
 
+// 1.57: where "Save report" writes its text file. The name is
+// spectre-report-<stamp>.txt with the stamp cleaned to letters, digits, dash
+// and underscore (empty stamp -> spectre-report.txt). Pure, tested.
+std::string guiReportFileName(const std::string& stamp);
+std::string guiReportSavePath(const std::string& dir, const std::string& stamp);
+
 int guiAccentCount();
 std::string guiAccentName(int index);
 std::string guiAccentLabel(int index);

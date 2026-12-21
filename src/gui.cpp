@@ -63,6 +63,7 @@ constexpr int kIdStream = 135; // 1.53: hide the window from screen capture (WDA
 constexpr int kIdReport = 136; // 1.54: copy a plain-text bug report to the clipboard
 constexpr int kIdAccent = 137; // 1.55: fixed accent preset cycle (used when RGB is off)
 constexpr int kIdMaskedIds = 138; // 1.56: copy masked hardware ids (first/last characters only)
+constexpr int kIdSaveReport = 139; // 1.57: save the bug report as spectre-report-<stamp>.txt
 constexpr int kIdSlotCombo = 126;
 constexpr int kIdSlotSave = 127;
 constexpr int kIdSlotRestore = 128;
@@ -207,6 +208,7 @@ struct GuiState {
     HWND btnReport = nullptr;
     HWND btnMasked = nullptr; // 1.56
     HWND btnSaveLog = nullptr;
+    HWND btnSaveReport = nullptr; // 1.57
     HWND btnElevate = nullptr;
     HWND btnExit = nullptr;
     // 1.27: auto-rotate panel.
@@ -317,7 +319,7 @@ void applyFonts(HWND hwnd, GuiState& state)
         state.title, state.profileLabel, state.profile, state.dryRun, state.summary, state.log,
         state.btnSpoof, state.btnPreview, state.btnClean, state.btnRestore,
         state.btnRefresh, state.btnUpdate, state.btnUpdateApply,
-        state.btnCopyLog, state.btnReport, state.btnMasked, state.btnSaveLog, state.btnElevate, state.btnExit,
+        state.btnCopyLog, state.btnReport, state.btnMasked, state.btnSaveLog, state.btnSaveReport, state.btnElevate, state.btnExit,
         state.rotateToggle, state.rotateHours, state.btnRotateNow, state.rotateStatus,
         state.slotCombo, state.btnSlotSave, state.btnSlotRestore, state.btnSlotDelete, state.slotStatus
     };
@@ -1506,6 +1508,7 @@ void updateSummaryAndControls(HWND hwnd, GuiState& state)
     show(state.btnReport, adv);
     show(state.btnMasked, adv);
     show(state.btnSaveLog, adv);
+    show(state.btnSaveReport, adv);
     show(state.btnElevate, adv);
     // 1.27: panels live in Advanced view; Simple stays exactly as 1.24-1.26 had it.
     show(state.rotateToggle, adv);
@@ -1777,6 +1780,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         state->btnReport = make(L"BUTTON", L"Copy report", BS_OWNERDRAW | WS_TABSTOP, kIdReport);
         state->btnMasked = make(L"BUTTON", L"Copy masked IDs", BS_OWNERDRAW | WS_TABSTOP, kIdMaskedIds);
         state->btnSaveLog = make(L"BUTTON", L"Save log", BS_OWNERDRAW | WS_TABSTOP, kIdSaveLog);
+        state->btnSaveReport = make(L"BUTTON", L"Save report", BS_OWNERDRAW | WS_TABSTOP, kIdSaveReport);
         state->btnElevate = make(L"BUTTON", L"Run elevated", BS_OWNERDRAW | WS_TABSTOP, kIdElevate);
         state->btnExit = make(L"BUTTON", L"Close", BS_OWNERDRAW | WS_TABSTOP, kIdExit);
         state->btnMode = make(L"BUTTON", toWide(guiModeLabel(state->advanced)).c_str(),
@@ -2573,6 +2577,32 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             return 0;
         }
+        if (id == kIdSaveReport) {
+            const int length = GetWindowTextLengthW(state->log);
+            std::wstring text(static_cast<size_t>(length) + 1, L'\0');
+            GetWindowTextW(state->log, text.data(), length + 1);
+            text.resize(static_cast<size_t>(length));
+            std::vector<std::string> lines;
+            std::string cur;
+            for (wchar_t ch : text) {
+                if (ch == L'\r') continue;
+                if (ch == L'\n') { if (!cur.empty()) lines.push_back(cur); cur.clear(); continue; }
+                cur += static_cast<char>(ch < 0x80 ? ch : '?');
+            }
+            if (!cur.empty()) lines.push_back(cur);
+            const std::string report = guiReportText(versionString(), state->advanced, state->rgbCycle,
+                state->streamProof, guiThemeLabel(state->glassTheme), state->adminFlag, state->backupExists, lines);
+            const std::string path = guiReportSavePath(dataDir(), timestamp());
+            std::ofstream out(widen(path), std::ios::binary | std::ios::trunc);
+            if (out) {
+                out << report;
+                out.close();
+                appendLog(state->log, "[i] report saved to " + path);
+            } else {
+                appendLog(state->log, "[!] could not save the report to " + path);
+            }
+            return 0;
+        }
         if (id == kIdElevate) {
             if (isAdmin()) {
                 appendLog(state->log, "[i] already elevated");
@@ -2735,7 +2765,7 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
     if (!adv) {
         hide(state.dryRun); hide(state.btnRefresh); hide(state.btnUpdate); hide(state.btnCopyLog); hide(state.btnReport);
         hide(state.btnMasked);
-        hide(state.btnSaveLog); hide(state.btnElevate);
+        hide(state.btnSaveLog); hide(state.btnSaveReport); hide(state.btnElevate);
         hide(state.rotateToggle); hide(state.rotateHours); hide(state.btnRotateNow); hide(state.rotateStatus);
         hide(state.btnVerifyNow); hide(state.verifyStatus); hide(state.btnExportCsv); hide(state.btnDoctor); hide(state.btnStream);
         hide(state.slotCombo); hide(state.btnSlotSave); hide(state.btnSlotRestore); hide(state.btnSlotDelete); hide(state.slotStatus);
@@ -2797,10 +2827,10 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
             }
             place(state.btnElevate, left, y, contentWidth, S(scale, 32));
             y += S(scale, 32) + gap;
-            // 1.56: four log/copy buttons in two rows of two, Close under them.
+            // 1.57: log/copy/save buttons in rows of two, Close next to Save report.
             row({ state.btnCopyLog, state.btnReport }, y, S(scale, 30));
             row({ state.btnMasked, state.btnSaveLog }, y, S(scale, 30));
-            place(state.btnExit, left, y, contentWidth, S(scale, 30));
+            row({ state.btnSaveReport, state.btnExit }, y, S(scale, 30));
             y += S(scale, 30) + gap;
         } else {
             const int w4 = (contentWidth - gap * 3) / 4;
@@ -2811,7 +2841,7 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
             y += S(scale, 34) + gap;
             if (state.updateAvailable) row({ state.btnRefresh, state.btnUpdate, state.btnUpdateApply, state.btnElevate }, y, S(scale, 30));
             else row({ state.btnRefresh, state.btnUpdate, state.btnElevate }, y, S(scale, 30));
-            row({ state.btnCopyLog, state.btnReport, state.btnMasked, state.btnSaveLog, state.btnExit }, y, S(scale, 28));
+            row({ state.btnCopyLog, state.btnReport, state.btnMasked, state.btnSaveLog, state.btnSaveReport, state.btnExit }, y, S(scale, 28));
         }
         y += S(scale, 2);
 
@@ -3015,7 +3045,7 @@ std::vector<int> guiControlIds()
 {
     return {
         kIdProfile, kIdDryRun, kIdSpoof, kIdClean, kIdRestore, kIdRefresh, kIdExit,
-        kIdLog, kIdSummary, kIdAdmin, kIdUpdate, kIdElevate, kIdCopyLog, kIdReport, kIdMaskedIds, kIdSaveLog,
+        kIdLog, kIdSummary, kIdAdmin, kIdUpdate, kIdElevate, kIdCopyLog, kIdReport, kIdMaskedIds, kIdSaveLog, kIdSaveReport,
         kIdPreview, kIdUpdateApply, kIdTitle, kIdProfileLabel, kIdMode, kIdRgb, kIdTheme,
         kIdRotateToggle, kIdRotateHours, kIdRotateNow, kIdRotateStatus,
         kIdVerifyNow, kIdVerifyStatus, kIdExportCsv, kIdDoctor, kIdStream, kIdAccent,
@@ -3128,6 +3158,33 @@ std::string guiReportText(const std::string& version, bool advanced, bool rgb, b
         out += "last log: empty\n";
     }
     return out;
+}
+
+// 1.57: file name and full path for the "Save report" button. The stamp is
+// the local timestamp (YYYYMMDD-HHMMSS); anything outside letters, digits,
+// dash and underscore is dropped or folded to a dash so a stamp can never
+// add a path separator or "..". An empty or fully rejected stamp falls back
+// to the plain name. Pure, tested.
+std::string guiReportFileName(const std::string& stamp)
+{
+    std::string clean;
+    for (char ch : stamp) {
+        if ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '-' || ch == '_') clean += ch;
+        else if (ch == ' ' || ch == ':' || ch == '.') clean += '-';
+    }
+    while (!clean.empty() && (clean.front() == '-' || clean.front() == '_')) clean.erase(clean.begin());
+    while (!clean.empty() && (clean.back() == '-' || clean.back() == '_')) clean.pop_back();
+    if (clean.empty()) return "spectre-report.txt";
+    return "spectre-report-" + clean + ".txt";
+}
+
+std::string guiReportSavePath(const std::string& dir, const std::string& stamp)
+{
+    const std::string name = guiReportFileName(stamp);
+    if (dir.empty()) return name;
+    const char last = dir.back();
+    if (last == '\\' || last == '/') return dir + name;
+    return dir + "\\" + name;
 }
 
 // 1.56: masked hardware ids. Only enough characters stay visible to tell two
