@@ -1,6 +1,19 @@
 # spectre
 
-[![Download spectre 1.54](https://img.shields.io/badge/Download-v1.54-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.55](https://img.shields.io/badge/Download-v1.55-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+
+## What 1.55 changes
+
+- **Accent presets** next to RGB in both views: the `Accent: mint` pill cycles through **mint, cyan, amber and violet**.
+  A fixed preset keeps the accent color steady on the Spoof button, pills, chips, log tones and focus ring (low CPU, no
+  per-tick repaint). Picking a preset turns RGB cycling off so the chosen color shows; `RGB: on` goes back to the
+  animated hue wheel. The choice is saved as the fifth token of `%ProgramData%\Spectre\ui.txt` (`mint` default, old
+  files keep mint). Pure helpers `guiAccentCount`, `guiAccentName`, `guiAccentLabel`, `guiNextAccent`,
+  `guiParseAccent`, `guiAccentColor` (tested). At 390 px the four display pills sit in two rows of two, so nothing is
+  squeezed; the accent works in Simple and Advanced.
+- `--render-gui` waits a few more frames after a resize, so the owner-draw pills finish painting at 390 px, and adds one
+  capture with RGB off and the cyan preset (`spectre-1.55-1440x900-simple-accent.png`).
+- 1774 checks, 0 failures. Renders at docs/renders/spectre-1.55-*.png.
 
 ## What 1.54 changes
 
@@ -558,4 +571,4 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   audit helpers, UUID v4/v5 shape and vectors, MAC OUI helpers, CHID derivation, serial/product-id
   generators and hex encoding. They do not touch the registry or disk.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
-- Test count: `build\spectre-tests.exe` prints `1522 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `1774 checks, 0 failures`.

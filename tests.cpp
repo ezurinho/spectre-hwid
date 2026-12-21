@@ -961,6 +961,49 @@ int main()
         CHECK(only.find("last log (1 of 1):\n  one\n") != std::string::npos);
         CHECK(only.find("smbios") == std::string::npos);
     }
+    // 1.55: fixed accent presets (used when RGB cycling is off).
+    {
+        const std::vector<int> ids = guiControlIds();
+        CHECK(std::find(ids.begin(), ids.end(), 137) != ids.end()); // kIdAccent
+        CHECK(guiAccentCount() == 4);
+        CHECK(guiAccentName(0) == "mint");
+        CHECK(guiAccentName(1) == "cyan");
+        CHECK(guiAccentName(2) == "amber");
+        CHECK(guiAccentName(3) == "violet");
+        CHECK(guiAccentLabel(0) == "Accent: mint");
+        CHECK(guiAccentLabel(3) == "Accent: violet");
+        CHECK(guiAccentName(-1) == "violet"); // wraps both ways
+        CHECK(guiAccentName(4) == "mint");
+        CHECK(guiNextAccent(0) == 1);
+        CHECK(guiNextAccent(3) == 0); // cycles back to mint
+        CHECK(guiNextAccent(-1) == 0);
+        int parsed = -1;
+        CHECK(guiParseAccent("amber", parsed) && parsed == 2);
+        CHECK(guiParseAccent("mint", parsed) && parsed == 0);
+        CHECK(!guiParseAccent("", parsed));
+        CHECK(!guiParseAccent("purple", parsed));
+        int r = 0, g = 0, b = 0;
+        guiAccentColor(0, r, g, b);
+        CHECK(r == 0x3D && g == 0xDC && b == 0x97); // mint brand
+        guiAccentColor(1, r, g, b);
+        CHECK(r == 0x38 && g == 0xBD && b == 0xF8); // cyan
+        guiAccentColor(2, r, g, b);
+        CHECK(r == 0xFB && g == 0xBF && b == 0x24); // amber
+        guiAccentColor(3, r, g, b);
+        CHECK(r == 0xA7 && g == 0x8B && b == 0xFA); // violet
+        int r2 = 0, g2 = 0, b2 = 0;
+        guiAccentColor(9, r2, g2, b2); // 9 % 4 = 1 -> cyan
+        CHECK(r2 == 0x38 && g2 == 0xBD && b2 == 0xF8);
+        // every preset is a distinct color
+        bool distinct = true;
+        for (int i = 0; i < guiAccentCount(); ++i) {
+            int a = 0, c = 0, d = 0, e = 0, f = 0, h = 0;
+            guiAccentColor(i, a, c, d);
+            guiAccentColor((i + 1) % guiAccentCount(), e, f, h);
+            if (a == e && c == f && d == h) distinct = false;
+        }
+        CHECK(distinct);
+    }
     {
         int r = 0, g = 0, b = 0;
         guiHueToRgb(0.0, r, g, b);
@@ -1071,7 +1114,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.54");
+    CHECK(std::string(versionString()) == "1.55");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -1650,12 +1693,13 @@ int main()
         CHECK(guiChipRows({ 100, 100, 100 }, 8, 316) == 1);
         CHECK(guiChipRows({ 100, 100, 100 }, 8, 315) == 2);
         const std::vector<std::string> names = guiRenderNames("1.53");
-        CHECK(names.size() == 5);
+        CHECK(names.size() == 6);
         CHECK(names[0] == "spectre-1.53-1440x900-simple.bmp");
         CHECK(names[1] == "spectre-1.53-1920x1080-advanced.bmp");
         CHECK(names[2] == "spectre-1.53-390x844-simple.bmp");
         CHECK(names[3] == "spectre-1.53-390x844-advanced.bmp");
         CHECK(names[4] == "spectre-1.53-1440x900-simple-rgb2.bmp");
+        CHECK(names[5] == "spectre-1.53-1440x900-simple-accent.bmp");
         for (const std::string& n : names) CHECK(n.find("133") == std::string::npos);
         CHECK(guiRenderNames(versionString())[0].find(std::string("-") + versionString() + "-") != std::string::npos);
     }

@@ -61,6 +61,7 @@ constexpr int kIdExportCsv = 133; // 1.29
 constexpr int kIdDoctor = 134; // 1.38
 constexpr int kIdStream = 135; // 1.53: hide the window from screen capture (WDA_EXCLUDEFROMCAPTURE)
 constexpr int kIdReport = 136; // 1.54: copy a plain-text bug report to the clipboard
+constexpr int kIdAccent = 137; // 1.55: fixed accent preset cycle (used when RGB is off)
 constexpr int kIdSlotCombo = 126;
 constexpr int kIdSlotSave = 127;
 constexpr int kIdSlotRestore = 128;
@@ -122,6 +123,7 @@ bool gRgbCycle = false; // 1.18: accent hue cycles through the wheel when on
 bool gGlassTheme = true; // 1.21: animated glass backdrop + glossy buttons
 bool gRenderFreeSize = false; // 1.52: --render-gui may capture below the minimum window width
 bool gStreamProof = false; // 1.53: window hidden from screen capture
+int gAccentIndex = 0; // 1.55: fixed accent preset (0 mint, 1 cyan, 2 amber, 3 violet)
 // WDA_EXCLUDEFROMCAPTURE (Windows 10 2004+): the window is left out of screen captures and streams.
 constexpr DWORD kWdaExcludeFromCapture = 0x00000011;
 
@@ -155,18 +157,34 @@ bool applyAccentCycle(unsigned long long nowMs)
     return true;
 }
 
-// 1.18: restore the static mint brand accent (RGB off).
-void resetAccentPalette()
+// 1.55: apply a fixed accent preset (RGB off). Derived shades follow the same
+// formulas as the RGB cycle so contrast stays readable.
+void applyAccentPreset(int index)
 {
-    gColor[BrAccent] = RGB(0x3D, 0xDC, 0x97);
-    gColor[BrAccentHover] = RGB(0x6B, 0xF0, 0xB8);
-    gColor[BrAccentDisabled] = RGB(0x22, 0x4A, 0x3B);
-    gColor[BrAccentSubtle] = RGB(0x12, 0x2C, 0x25);
+    int r = 0, g = 0, b = 0;
+    guiAccentColor(index, r, g, b);
+    const COLORREF accent = RGB(r, g, b);
+    const COLORREF hover = RGB((r + 255 * 64) / 224, (g + 255 * 64) / 224, (b + 255 * 64) / 224);
+    const COLORREF disabled = RGB((r + 0x4B) / 2, (g + 0x44) / 2, (b + 0x5E) / 2);
+    const COLORREF subtle = RGB((r * 45 + 0x11 * 211) / 256, (g * 45 + 0x17 * 211) / 256, (b * 45 + 0x20 * 211) / 256);
+    if (gColor[BrAccent] == accent && gColor[BrAccentHover] == hover
+        && gColor[BrAccentDisabled] == disabled && gColor[BrAccentSubtle] == subtle)
+        return;
     const BrushId accentIds[] = { BrAccent, BrAccentHover, BrAccentDisabled, BrAccentSubtle };
+    gColor[BrAccent] = accent;
+    gColor[BrAccentHover] = hover;
+    gColor[BrAccentDisabled] = disabled;
+    gColor[BrAccentSubtle] = subtle;
     for (BrushId id : accentIds) {
         if (gBrush[id]) DeleteObject(gBrush[id]);
         gBrush[id] = CreateSolidBrush(gColor[id]);
     }
+}
+
+// 1.18: restore the fixed accent palette (RGB off) for the selected preset.
+void resetAccentPalette()
+{
+    applyAccentPreset(gAccentIndex);
 }
 
 struct GuiState {
@@ -218,6 +236,8 @@ struct GuiState {
     bool advanced = false;
     bool rgbCycle = false; // 1.18
     HWND btnRgb = nullptr; // 1.18
+    HWND btnAccent = nullptr; // 1.55: fixed accent preset cycle
+    int accentIndex = 0; // 1.55
     bool glassTheme = true; // 1.21
     HWND btnTheme = nullptr; // 1.21
     HWND btnStream = nullptr; // 1.53: stream-proof toggle
@@ -1413,6 +1433,18 @@ bool loadUiStream()
     return guiParseStream(fourth);
 }
 
+// 1.55: fifth token of ui.txt is the fixed accent preset ("mint" default).
+int loadUiAccent()
+{
+    std::ifstream in(widen(uiModePath()));
+    int index = 0;
+    if (!in) return index;
+    std::string text, second, third, fourth, fifth;
+    in >> text >> second >> third >> fourth >> fifth;
+    if (guiParseAccent(fifth, index)) return index;
+    return 0;
+}
+
 void saveUiMode(bool advanced)
 {
     saveUiSettings(advanced, gRgbCycle);
@@ -1422,7 +1454,7 @@ void saveUiSettings(bool advanced, bool rgb)
 {
     ensureDir(dataDir());
     std::ofstream out(widen(uiModePath()), std::ios::binary | std::ios::trunc);
-    if (out) out << (advanced ? "advanced" : "simple") << "\n" << (rgb ? "rgb" : "norgb") << "\n" << (gGlassTheme ? "glass" : "classic") << "\n" << (gStreamProof ? "stream" : "nostream") << "\n";
+    if (out) out << (advanced ? "advanced" : "simple") << "\n" << (rgb ? "rgb" : "norgb") << "\n" << (gGlassTheme ? "glass" : "classic") << "\n" << (gStreamProof ? "stream" : "nostream") << "\n" << guiAccentName(gAccentIndex) << "\n";
 }
 
 void updateSummaryAndControls(HWND hwnd, GuiState& state)
@@ -1747,9 +1779,14 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             BS_OWNERDRAW | WS_TABSTOP, kIdMode);
         state->rgbCycle = loadUiRgb();
         gRgbCycle = state->rgbCycle;
+        state->accentIndex = loadUiAccent();
+        gAccentIndex = state->accentIndex;
         if (state->rgbCycle) applyAccentCycle(GetTickCount64());
+        else applyAccentPreset(gAccentIndex);
         state->btnRgb = make(L"BUTTON", toWide(guiRgbLabel(state->rgbCycle)).c_str(),
             BS_OWNERDRAW | WS_TABSTOP, kIdRgb);
+        state->btnAccent = make(L"BUTTON", toWide(guiAccentLabel(state->accentIndex)).c_str(),
+            BS_OWNERDRAW | WS_TABSTOP, kIdAccent);
         state->glassTheme = loadUiGlass();
         gGlassTheme = state->glassTheme;
         state->btnTheme = make(L"BUTTON", toWide(guiThemeLabel(state->glassTheme)).c_str(),
@@ -2272,9 +2309,25 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             state->rgbCycle = !state->rgbCycle;
             gRgbCycle = state->rgbCycle;
             if (state->rgbCycle) applyAccentCycle(GetTickCount64());
-            else resetAccentPalette();
+            else applyAccentPreset(gAccentIndex);
             saveUiSettings(state->advanced, state->rgbCycle);
             if (state->btnRgb) SetWindowTextW(state->btnRgb, toWide(guiRgbLabel(state->rgbCycle)).c_str());
+            updateSummaryAndControls(hwnd, *state);
+            RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+            return 0;
+        }
+        if (id == kIdAccent) {
+            // 1.55: pick the next fixed accent preset. RGB cycling turns off so
+            // the chosen color actually shows; the choice is saved in ui.txt.
+            state->accentIndex = guiNextAccent(state->accentIndex);
+            gAccentIndex = state->accentIndex;
+            state->rgbCycle = false;
+            gRgbCycle = false;
+            applyAccentPreset(gAccentIndex);
+            saveUiSettings(state->advanced, state->rgbCycle);
+            if (state->btnRgb) SetWindowTextW(state->btnRgb, toWide(guiRgbLabel(false)).c_str());
+            if (state->btnAccent) SetWindowTextW(state->btnAccent, toWide(guiAccentLabel(state->accentIndex)).c_str());
+            appendLog(state->log, "[i] accent: " + guiAccentName(state->accentIndex) + " (RGB off)");
             updateSummaryAndControls(hwnd, *state);
             RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
             return 0;
@@ -2625,19 +2678,25 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         place(state.profileLabel, left, y + S(scale, 2), S(scale, 56), rowH);
         place(state.profile, left + S(scale, 60), y, contentWidth - S(scale, 60), S(scale, 26));
         y += S(scale, 40);
-        const int w3 = (contentWidth - gap * 2) / 3;
-        place(state.btnRgb, left, y, w3, S(scale, 28));
-        place(state.btnTheme, left + w3 + gap, y, w3, S(scale, 28));
-        place(state.btnMode, left + (w3 + gap) * 2, y, contentWidth - (w3 + gap) * 2, S(scale, 28));
+        // 1.55: four display pills in two rows of two (Accent + RGB, Theme + Mode)
+        // so none of them is squeezed at 390 px.
+        const int w2 = (contentWidth - gap) / 2;
+        place(state.btnAccent, left, y, w2, S(scale, 28));
+        place(state.btnRgb, left + w2 + gap, y, contentWidth - w2 - gap, S(scale, 28));
+        y += S(scale, 28) + S(scale, 6);
+        place(state.btnTheme, left, y, w2, S(scale, 28));
+        place(state.btnMode, left + w2 + gap, y, contentWidth - w2 - gap, S(scale, 28));
         y += S(scale, 28) + S(scale, 8);
     } else {
         const int modeW = S(scale, 158);
         const int rgbW = S(scale, 92);
         const int themeW = S(scale, 118);
+        const int accentW = S(scale, 140);
         state.profileLabelRect = RECT{ left, y, left + S(scale, 56), y + rowH };
         place(state.profileLabel, left, y + S(scale, 2), S(scale, 56), rowH);
         place(state.profile, left + S(scale, 60), y,
-            contentWidth - S(scale, 60) - modeW - rgbW - themeW - gap * 3, S(scale, 26));
+            contentWidth - S(scale, 60) - modeW - rgbW - themeW - accentW - gap * 4, S(scale, 26));
+        place(state.btnAccent, left + contentWidth - modeW - gap - rgbW - gap - themeW - gap - accentW, y + S(scale, 1), accentW, S(scale, 28));
         place(state.btnRgb, left + contentWidth - modeW - gap - rgbW - gap - themeW, y + S(scale, 1), rgbW, S(scale, 28));
         place(state.btnTheme, left + contentWidth - modeW - gap - themeW, y + S(scale, 1), themeW, S(scale, 28));
         place(state.btnMode, left + contentWidth - modeW, y + S(scale, 1), modeW, S(scale, 28));
@@ -2872,6 +2931,7 @@ std::vector<std::string> guiRenderNames(const std::string& version)
         base + "390x844-simple.bmp",
         base + "390x844-advanced.bmp",
         base + "1440x900-simple-rgb2.bmp",
+        base + "1440x900-simple-accent.bmp",
     };
 }
 
@@ -2929,7 +2989,7 @@ std::vector<int> guiControlIds()
         kIdLog, kIdSummary, kIdAdmin, kIdUpdate, kIdElevate, kIdCopyLog, kIdReport, kIdSaveLog,
         kIdPreview, kIdUpdateApply, kIdTitle, kIdProfileLabel, kIdMode, kIdRgb, kIdTheme,
         kIdRotateToggle, kIdRotateHours, kIdRotateNow, kIdRotateStatus,
-        kIdVerifyNow, kIdVerifyStatus, kIdExportCsv, kIdDoctor, kIdStream,
+        kIdVerifyNow, kIdVerifyStatus, kIdExportCsv, kIdDoctor, kIdStream, kIdAccent,
         kIdSlotCombo, kIdSlotSave, kIdSlotRestore, kIdSlotDelete, kIdSlotStatus
     };
 }
@@ -3051,6 +3111,51 @@ bool guiParseStream(const std::string& text)
     return text == "stream" || text == "hidden" || text == "on";
 }
 
+// 1.55: fixed accent presets. Mint is the brand accent; the others give a
+// steady alternative when the RGB cycle is off.
+int guiAccentCount()
+{
+    return 4;
+}
+
+std::string guiAccentName(int index)
+{
+    switch (((index % guiAccentCount()) + guiAccentCount()) % guiAccentCount()) {
+    case 1: return "cyan";
+    case 2: return "amber";
+    case 3: return "violet";
+    default: return "mint";
+    }
+}
+
+std::string guiAccentLabel(int index)
+{
+    return "Accent: " + guiAccentName(index);
+}
+
+int guiNextAccent(int index)
+{
+    return (((index + 1) % guiAccentCount()) + guiAccentCount()) % guiAccentCount();
+}
+
+bool guiParseAccent(const std::string& text, int& index)
+{
+    for (int i = 0; i < guiAccentCount(); ++i) {
+        if (text == guiAccentName(i)) { index = i; return true; }
+    }
+    return false;
+}
+
+void guiAccentColor(int index, int& r, int& g, int& b)
+{
+    switch (((index % guiAccentCount()) + guiAccentCount()) % guiAccentCount()) {
+    case 1: r = 0x38; g = 0xBD; b = 0xF8; break; // cyan   #38BDF8
+    case 2: r = 0xFB; g = 0xBF; b = 0x24; break; // amber  #FBBF24
+    case 3: r = 0xA7; g = 0x8B; b = 0xFA; break; // violet #A78BFA
+    default: r = 0x3D; g = 0xDC; b = 0x97; break; // mint   #3DDC97
+    }
+}
+
 // 1.21: animated glass backdrop. Two soft purple/blue lights drift across a dark
 // base; x/y/phase in 0..1. Pure and deterministic.
 void guiBackdropAt(double x, double y, double phase, int& r, int& g, int& b)
@@ -3160,6 +3265,9 @@ int renderGui(const std::string& dir)
         state->allowAnim = false; // still frames: instant accent bar placement
         if (state->btnMode) SetWindowTextW(state->btnMode, toWide(guiModeLabel(false)).c_str());
         if (state->btnRgb) SetWindowTextW(state->btnRgb, toWide(guiRgbLabel(true)).c_str());
+        state->accentIndex = 0;
+        gAccentIndex = 0;
+        if (state->btnAccent) SetWindowTextW(state->btnAccent, toWide(guiAccentLabel(0)).c_str());
         if (state->btnTheme) SetWindowTextW(state->btnTheme, toWide(guiThemeLabel(true)).c_str());
         // 1.53: captures stay visible: stream-proof is off in the render pass.
         state->streamProof = false;
@@ -3185,11 +3293,24 @@ int renderGui(const std::string& dir)
         { 390, 844, 3, true, 0 },
         // same window 6 s later: the accent hue has moved on (RGB cycling is real)
         { 1440, 900, 4, false, 6000 },
+        // 1.55: fixed accent preset (RGB off): the Accent: cyan pill is selected
+        { 1440, 900, 5, false, 0 },
     };
     for (const Shot& shot : shots) {
         if (state) {
             state->advanced = shot.advanced;
-            if (shot.accelMs) applyAccentCycle(shot.accelMs);
+            // 1.55: last shot switches RGB off and applies the cyan preset.
+            if (shot.nameIndex == 5) {
+                state->rgbCycle = false;
+                gRgbCycle = false;
+                state->accentIndex = 1;
+                gAccentIndex = 1;
+                applyAccentPreset(1);
+                if (state->btnRgb) SetWindowTextW(state->btnRgb, toWide(guiRgbLabel(false)).c_str());
+                if (state->btnAccent) SetWindowTextW(state->btnAccent, toWide(guiAccentLabel(1)).c_str());
+            } else if (shot.accelMs) {
+                applyAccentCycle(shot.accelMs);
+            }
             if (state->btnMode) SetWindowTextW(state->btnMode, toWide(guiModeLabel(shot.advanced)).c_str());
             updateSummaryAndControls(hwnd, *state);
         }
@@ -3213,10 +3334,12 @@ int renderGui(const std::string& dir)
         // bitmap (clean, clipped, identical in every capture).
         const bool paintLog = state && state->log && state->logRect.right > state->logRect.left;
         if (paintLog) ShowWindow(state->log, SW_HIDE);
-        for (int settle = 0; settle < 4; ++settle) {
+        // 1.55: give owner-draw pills more time to finish their WM_DRAWITEM paint
+        // after a resize (two pill rows at 390 px need a few extra frames).
+        for (int settle = 0; settle < 10; ++settle) {
             MSG m2{};
             while (PeekMessageW(&m2, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m2); DispatchMessageW(&m2); }
-            Sleep(25);
+            Sleep(30);
         }
         PrintWindow(hwnd, mem, 2 /* PW_RENDERFULLCONTENT */);
         if (paintLog) {

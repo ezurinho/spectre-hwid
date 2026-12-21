@@ -96,4 +96,14 @@ std::string guiReportText(const std::string& version, bool advanced, bool rgb, b
     const std::string& theme, bool elevated, bool backup, const std::vector<std::string>& logLines,
     size_t maxLines = 8);
 
+// 1.55: fixed accent presets used when RGB cycling is off ("mint" default,
+// "cyan", "amber", "violet"). Area light stays steady, low CPU. Pure label,
+// cycle, parse and color helpers, tested.
+int guiAccentCount();
+std::string guiAccentName(int index);
+std::string guiAccentLabel(int index);
+int guiNextAccent(int index);
+bool guiParseAccent(const std::string& text, int& index);
+void guiAccentColor(int index, int& r, int& g, int& b);
+
 } // namespace spectre
