@@ -7,6 +7,7 @@
 #include "selfupdate.hpp"
 #include "util.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <cctype>
@@ -922,6 +923,19 @@ int main()
     CHECK(guiParseRgb("on"));
     CHECK(!guiParseRgb("simple"));
     CHECK(!guiParseRgb(""));
+    // 1.53: stream-proof toggle (hidden from screen capture).
+    CHECK(guiStreamLabel(false) == "Stream: visible");
+    CHECK(guiStreamLabel(true) == "Stream: hidden");
+    CHECK(!guiParseStream(""));
+    CHECK(!guiParseStream("nostream"));
+    CHECK(!guiParseStream("simple"));
+    CHECK(guiParseStream("stream"));
+    CHECK(guiParseStream("hidden"));
+    CHECK(guiParseStream("on"));
+    {
+        const std::vector<int> ids = guiControlIds();
+        CHECK(std::find(ids.begin(), ids.end(), 135) != ids.end()); // kIdStream
+    }
     {
         int r = 0, g = 0, b = 0;
         guiHueToRgb(0.0, r, g, b);
@@ -1032,7 +1046,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.52");
+    CHECK(std::string(versionString()) == "1.53");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -1610,13 +1624,13 @@ int main()
         // no double counting: exact fit stays on the same row
         CHECK(guiChipRows({ 100, 100, 100 }, 8, 316) == 1);
         CHECK(guiChipRows({ 100, 100, 100 }, 8, 315) == 2);
-        const std::vector<std::string> names = guiRenderNames("1.52");
+        const std::vector<std::string> names = guiRenderNames("1.53");
         CHECK(names.size() == 5);
-        CHECK(names[0] == "spectre-1.52-1440x900-simple.bmp");
-        CHECK(names[1] == "spectre-1.52-1920x1080-advanced.bmp");
-        CHECK(names[2] == "spectre-1.52-390x844-simple.bmp");
-        CHECK(names[3] == "spectre-1.52-390x844-advanced.bmp");
-        CHECK(names[4] == "spectre-1.52-1440x900-simple-rgb2.bmp");
+        CHECK(names[0] == "spectre-1.53-1440x900-simple.bmp");
+        CHECK(names[1] == "spectre-1.53-1920x1080-advanced.bmp");
+        CHECK(names[2] == "spectre-1.53-390x844-simple.bmp");
+        CHECK(names[3] == "spectre-1.53-390x844-advanced.bmp");
+        CHECK(names[4] == "spectre-1.53-1440x900-simple-rgb2.bmp");
         for (const std::string& n : names) CHECK(n.find("133") == std::string::npos);
         CHECK(guiRenderNames(versionString())[0].find(std::string("-") + versionString() + "-") != std::string::npos);
     }

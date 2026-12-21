@@ -84,4 +84,9 @@ int guiChipRows(const std::vector<int>& widths, int gap, int maxWidth);
 // 1.52: render file names carry the real version instead of a stale 1.33 tag.
 std::vector<std::string> guiRenderNames(const std::string& version);
 
+// 1.53: stream-proof window hiding (hidden from screen capture; persisted as the
+// fourth token of ui.txt, default visible). Pure label/parse helpers, tested.
+std::string guiStreamLabel(bool on);
+bool guiParseStream(const std::string& text);
+
 } // namespace spectre

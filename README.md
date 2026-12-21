@@ -1,6 +1,16 @@
 # spectre
 
-[![Download spectre 1.52](https://img.shields.io/badge/Download-v1.52-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.53](https://img.shields.io/badge/Download-v1.53-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+
+## What 1.53 changes
+
+- **Stream-proof window hiding** in the Advanced view (Drift check row, next to Run doctor): the `Stream: visible` /
+  `Stream: hidden` toggle calls `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` so the window is left out of
+  screen captures and streams while spoofing. Off by default; the choice is saved as the fourth token of `ui.txt`
+  (`stream` / `nostream`, old three-token files keep the window visible) and each toggle writes a line to the Output log.
+  Pure helpers `guiStreamLabel` / `guiParseStream`; `--render-gui` always captures with the window visible.
+- `Stream: visible` sits beside `Run doctor` at 1920 and full width under it at 390; Simple mode is unchanged.
+- 1733 checks, 0 failures. Renders at docs/renders/spectre-1.53-*.png.
 
 ## What 1.52 changes
 

@@ -59,6 +59,7 @@ constexpr int kIdVerifyNow = 131;
 constexpr int kIdVerifyStatus = 132;
 constexpr int kIdExportCsv = 133; // 1.29
 constexpr int kIdDoctor = 134; // 1.38
+constexpr int kIdStream = 135; // 1.53: hide the window from screen capture (WDA_EXCLUDEFROMCAPTURE)
 constexpr int kIdSlotCombo = 126;
 constexpr int kIdSlotSave = 127;
 constexpr int kIdSlotRestore = 128;
@@ -119,6 +120,9 @@ HBRUSH gBrush[BrCount]{};
 bool gRgbCycle = false; // 1.18: accent hue cycles through the wheel when on
 bool gGlassTheme = true; // 1.21: animated glass backdrop + glossy buttons
 bool gRenderFreeSize = false; // 1.52: --render-gui may capture below the minimum window width
+bool gStreamProof = false; // 1.53: window hidden from screen capture
+// WDA_EXCLUDEFROMCAPTURE (Windows 10 2004+): the window is left out of screen captures and streams.
+constexpr DWORD kWdaExcludeFromCapture = 0x00000011;
 
 // 1.18: recompute the accent palette for the current tick and rebuild only the
 // accent brushes. Returns true when the color changed (so the caller repaints).
@@ -214,6 +218,8 @@ struct GuiState {
     HWND btnRgb = nullptr; // 1.18
     bool glassTheme = true; // 1.21
     HWND btnTheme = nullptr; // 1.21
+    HWND btnStream = nullptr; // 1.53: stream-proof toggle
+    bool streamProof = false; // 1.53
     HWND logEdit = nullptr; // 1.21: painted transparent in glass mode
     std::vector<RECT> pillRects; // 1.22: preset pill hit rects (client coords)
     int hoverPill = -1; // 1.22
@@ -1393,6 +1399,18 @@ bool loadUiGlass()
     return guiParseTheme(third);
 }
 
+// 1.53: fourth token of ui.txt is the stream-proof flag ("stream" hides the
+// window from screen capture; the default "nostream" and old three-token files
+// keep the window visible).
+bool loadUiStream()
+{
+    std::ifstream in(widen(uiModePath()));
+    if (!in) return false;
+    std::string text, second, third, fourth;
+    in >> text >> second >> third >> fourth;
+    return guiParseStream(fourth);
+}
+
 void saveUiMode(bool advanced)
 {
     saveUiSettings(advanced, gRgbCycle);
@@ -1402,7 +1420,7 @@ void saveUiSettings(bool advanced, bool rgb)
 {
     ensureDir(dataDir());
     std::ofstream out(widen(uiModePath()), std::ios::binary | std::ios::trunc);
-    if (out) out << (advanced ? "advanced" : "simple") << "\n" << (rgb ? "rgb" : "norgb") << "\n" << (gGlassTheme ? "glass" : "classic") << "\n";
+    if (out) out << (advanced ? "advanced" : "simple") << "\n" << (rgb ? "rgb" : "norgb") << "\n" << (gGlassTheme ? "glass" : "classic") << "\n" << (gStreamProof ? "stream" : "nostream") << "\n";
 }
 
 void updateSummaryAndControls(HWND hwnd, GuiState& state)
@@ -1732,6 +1750,12 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         gGlassTheme = state->glassTheme;
         state->btnTheme = make(L"BUTTON", toWide(guiThemeLabel(state->glassTheme)).c_str(),
             BS_OWNERDRAW | WS_TABSTOP, kIdTheme);
+        // 1.53: stream-proof toggle (Advanced) - hides the window from screen capture.
+        state->streamProof = loadUiStream();
+        gStreamProof = state->streamProof;
+        state->btnStream = make(L"BUTTON", toWide(guiStreamLabel(state->streamProof)).c_str(),
+            BS_OWNERDRAW | WS_TABSTOP, kIdStream);
+        if (gStreamProof) SetWindowDisplayAffinity(hwnd, kWdaExcludeFromCapture);
         // 1.27: auto-rotate panel + backup slots panel (shown in Advanced view).
         state->rotateToggle = make(L"BUTTON", L"Auto-rotate identity",
             BS_OWNERDRAW | WS_TABSTOP, kIdRotateToggle);
@@ -2227,6 +2251,19 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE);
             return 0;
         }
+        if (id == kIdStream) {
+            state->streamProof = !state->streamProof;
+            gStreamProof = state->streamProof;
+            SetWindowDisplayAffinity(hwnd, gStreamProof ? kWdaExcludeFromCapture : 0);
+            saveUiSettings(state->advanced, state->rgbCycle);
+            if (state->btnStream) SetWindowTextW(state->btnStream, toWide(guiStreamLabel(state->streamProof)).c_str());
+            appendLog(state->log, gStreamProof
+                ? "[i] stream-proof on: this window is hidden from screen capture"
+                : "[i] stream-proof off: this window is visible to screen capture");
+            updateSummaryAndControls(hwnd, *state);
+            RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+            return 0;
+        }
         if (id == kIdRgb) {
             state->rgbCycle = !state->rgbCycle;
             gRgbCycle = state->rgbCycle;
@@ -2575,7 +2612,7 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         hide(state.dryRun); hide(state.btnRefresh); hide(state.btnUpdate); hide(state.btnCopyLog);
         hide(state.btnSaveLog); hide(state.btnElevate);
         hide(state.rotateToggle); hide(state.rotateHours); hide(state.btnRotateNow); hide(state.rotateStatus);
-        hide(state.btnVerifyNow); hide(state.verifyStatus); hide(state.btnExportCsv); hide(state.btnDoctor);
+        hide(state.btnVerifyNow); hide(state.verifyStatus); hide(state.btnExportCsv); hide(state.btnDoctor); hide(state.btnStream);
         hide(state.slotCombo); hide(state.btnSlotSave); hide(state.btnSlotRestore); hide(state.btnSlotDelete); hide(state.slotStatus);
 
         place(state.summary, left, y, contentWidth, S(scale, 64));
@@ -2672,6 +2709,8 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
             y += S(scale, 30);
             place(state.btnDoctor, left, y, S(scale, 150), S(scale, 26));
             y += S(scale, 30);
+            place(state.btnStream, left, y, contentWidth, S(scale, 26));
+            y += S(scale, 30);
             place(state.verifyStatus, left, y, contentWidth, S(scale, 22));
             y += S(scale, 28);
         } else {
@@ -2682,6 +2721,10 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
             place(state.verifyStatus, left + S(scale, 158), y, contentWidth - S(scale, 158) - exportW - gap, S(scale, 26));
             y += S(scale, 32);
             place(state.btnDoctor, left, y, doctorW, S(scale, 26));
+            {
+                const int streamW = contentWidth - doctorW - gap;
+                place(state.btnStream, left + doctorW + gap, y, streamW > S(scale, 300) ? S(scale, 300) : streamW, S(scale, 26));
+            }
             y += S(scale, 30);
         }
 
@@ -2845,7 +2888,7 @@ std::vector<int> guiControlIds()
         kIdLog, kIdSummary, kIdAdmin, kIdUpdate, kIdElevate, kIdCopyLog, kIdSaveLog,
         kIdPreview, kIdUpdateApply, kIdTitle, kIdProfileLabel, kIdMode, kIdRgb, kIdTheme,
         kIdRotateToggle, kIdRotateHours, kIdRotateNow, kIdRotateStatus,
-        kIdVerifyNow, kIdVerifyStatus, kIdExportCsv, kIdDoctor,
+        kIdVerifyNow, kIdVerifyStatus, kIdExportCsv, kIdDoctor, kIdStream,
         kIdSlotCombo, kIdSlotSave, kIdSlotRestore, kIdSlotDelete, kIdSlotStatus
     };
 }
@@ -2926,6 +2969,18 @@ std::string guiThemeLabel(bool glass)
 bool guiParseTheme(const std::string& text)
 {
     return text != "classic"; // default glass; explicit "classic" only opts out
+}
+
+// 1.53: stream-proof window hiding. Hidden from screen capture only when the
+// user turns it on; every other value (and old ui.txt files) keeps it visible.
+std::string guiStreamLabel(bool on)
+{
+    return on ? "Stream: hidden" : "Stream: visible";
+}
+
+bool guiParseStream(const std::string& text)
+{
+    return text == "stream" || text == "hidden" || text == "on";
 }
 
 // 1.21: animated glass backdrop. Two soft purple/blue lights drift across a dark
@@ -3038,6 +3093,11 @@ int renderGui(const std::string& dir)
         if (state->btnMode) SetWindowTextW(state->btnMode, toWide(guiModeLabel(false)).c_str());
         if (state->btnRgb) SetWindowTextW(state->btnRgb, toWide(guiRgbLabel(true)).c_str());
         if (state->btnTheme) SetWindowTextW(state->btnTheme, toWide(guiThemeLabel(true)).c_str());
+        // 1.53: captures stay visible: stream-proof is off in the render pass.
+        state->streamProof = false;
+        gStreamProof = false;
+        SetWindowDisplayAffinity(hwnd, 0);
+        if (state->btnStream) SetWindowTextW(state->btnStream, toWide(guiStreamLabel(false)).c_str());
         applyAccentCycle(0);
         appendLog(state->log, "[i] spectre " + std::string(versionString()) + " ready - Windows 11 24H2");
         appendLog(state->log, "[i] backup verified 4f2a91c0e3b1.. - 34 registry, 1 boot sector");
