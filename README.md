@@ -1,6 +1,19 @@
 # spectre
 
-[![Download spectre 1.55](https://img.shields.io/badge/Download-v1.55-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.56](https://img.shields.io/badge/Download-v1.56-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+
+## What 1.56 changes
+
+- **Copy masked IDs** in the Advanced view: a new button next to Copy report puts the machine ids that a bug report or
+  screenshot would otherwise leak on the clipboard in masked form. Each id keeps only its first and last 4
+  alphanumeric characters (2 for short values, 1 for tiny ones); the rest becomes a bullet (`•`) and separators stay,
+  e.g. `registry MachineGuid: a1b2••••-••••-••••-••••-••••••••7890`. It reads the live audit (`collectAudit`) and keeps
+  only identity values: registry MachineGuid / HwProfileGuid / ProductId / Setup Pid / SQM MachineId / SusClientId /
+  ComputerHardwareId, SMBIOS System UUID and System / Baseboard / Chassis / Memory serials, fixed-volume serials and
+  the hostname. Blobs (DigitalProductId, Dhcpv6DUID) and OEM strings are excluded. The log line `[i] masked ids copied to
+  the clipboard` confirms it. Pure helpers `guiMaskId` and `guiMaskedIdsText` (tested); hidden in Simple mode, and at
+  390 px the four log/copy buttons wrap into two rows of two with Close under them.
+- 1806 checks, 0 failures. Renders at docs/renders/spectre-1.56-*.png.
 
 ## What 1.55 changes
 

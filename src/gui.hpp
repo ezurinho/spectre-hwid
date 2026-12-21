@@ -99,6 +99,15 @@ std::string guiReportText(const std::string& version, bool advanced, bool rgb, b
 // 1.55: fixed accent presets used when RGB cycling is off ("mint" default,
 // "cyan", "amber", "violet"). Area light stays steady, low CPU. Pure label,
 // cycle, parse and color helpers, tested.
+// 1.56: masked hardware ids copied by the "Copy masked IDs" button (Advanced).
+// Keeps the first and last 4 alphanumeric characters visible (2 for short
+// values, 1 for tiny ones) and replaces every other alphanumeric character
+// with a bullet; separators stay. guiMaskedIdsText filters the audit entries
+// down to identity values (registry ids, SMBIOS UUID/serials, volume serials,
+// hostname). Pure, tested.
+std::string guiMaskId(const std::string& value);
+std::string guiMaskedIdsText(const std::string& version, const std::vector<AuditEntry>& entries);
+
 int guiAccentCount();
 std::string guiAccentName(int index);
 std::string guiAccentLabel(int index);

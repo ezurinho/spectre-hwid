@@ -1004,6 +1004,71 @@ int main()
         }
         CHECK(distinct);
     }
+    // 1.56: Copy masked IDs button (masked hardware ids for sharing).
+    {
+        const std::vector<int> ids = guiControlIds();
+        CHECK(std::find(ids.begin(), ids.end(), 138) != ids.end()); // kIdMaskedIds
+        const std::string bullet = "\xE2\x80\xA2";
+        const std::string guidSample = "a1b2c3d4-e5f6-7890-abcd-ef1234567890";
+        const std::string masked = guiMaskId(guidSample);
+        CHECK(masked.rfind("a1b2", 0) == 0);
+        CHECK(masked.size() > 4 && masked.compare(masked.size() - 4, 4, "7890") == 0);
+        CHECK(masked.find("c3d4") == std::string::npos); // middle never leaks
+        CHECK(masked.find("ef12") == std::string::npos);
+        CHECK(masked.find("3456") == std::string::npos);
+        CHECK(masked.find("-") != std::string::npos); // separators stay
+        CHECK(masked == "a1b2" + bullet + bullet + bullet + bullet + "-" + bullet + bullet + bullet + bullet
+            + "-" + bullet + bullet + bullet + bullet + "-" + bullet + bullet + bullet + bullet + "-"
+            + bullet + bullet + bullet + bullet + bullet + bullet + bullet + bullet + "7890");
+        CHECK(guiMaskId("ABC123") == "AB" + bullet + bullet + "23");
+        CHECK(guiMaskId("1234") == "1" + bullet + bullet + bullet);
+        CHECK(guiMaskId("abc") == "a" + bullet + bullet);
+        CHECK(guiMaskId("AB") == bullet + bullet); // tiny ids hide whole
+        CHECK(guiMaskId("") == "");
+        CHECK(guiMaskId("\xE9") == "?"); // non-ASCII folds
+        std::vector<AuditEntry> entries;
+        auto add = [&entries](const std::string& label, const std::string& value) {
+            AuditEntry e;
+            e.label = label;
+            e.value = value;
+            e.present = !value.empty();
+            entries.push_back(e);
+        };
+        add("registry MachineGuid", guidSample);
+        add("registry DigitalProductId", "52 bytes (activation blob)");
+        add("registry Dhcpv6DUID", "14 bytes (000100012345...)");
+        add("registry BIOSReleaseDate", "2025-01-01");
+        add("registry SystemManufacturer", "Dell Inc.");
+        add("smbios System UUID", "4f1c2a3b-5d6e-7f80-9a1b-2c3d4e5f6a7b");
+        add("smbios OEM strings", "ABCDEF");
+        add("smbios cache vs firmware", "same");
+        add("smbios System serial", "");
+        add("Volume C:", "1A2B3C4D");
+        add("Hostname", "DESKTOP-XFACTWJ");
+        add("NIC Intel", "001122334455");
+        const std::string text = guiMaskedIdsText("1.56", entries);
+        CHECK(text.rfind("Spectre HWID masked ids\n", 0) == 0);
+        CHECK(text.find("version 1.56\n") != std::string::npos);
+        CHECK(text.find("registry MachineGuid: a1b2") != std::string::npos);
+        CHECK(text.find("c3d4-e5f6") == std::string::npos); // never the full id
+        CHECK(text.find("registry DigitalProductId") == std::string::npos);
+        CHECK(text.find("Dhcpv6DUID") == std::string::npos);
+        CHECK(text.find("BIOSReleaseDate") == std::string::npos);
+        CHECK(text.find("SystemManufacturer") == std::string::npos);
+        CHECK(text.find("OEM strings") == std::string::npos);
+        CHECK(text.find("NIC Intel") == std::string::npos);
+        CHECK(text.find("smbios System serial") == std::string::npos); // empty skipped
+        CHECK(text.find("smbios System UUID: 4f1c") != std::string::npos);
+        CHECK(text.find("Volume C: 1A") != std::string::npos);
+        CHECK(text.find("Volume C:: ") == std::string::npos);
+        CHECK(text.find("Hostname: DESK") != std::string::npos);
+        CHECK(text.find("DESKTOP") == std::string::npos);
+        CHECK(guiMaskedIdsText("1.56", {}).find("no ids found\n") != std::string::npos);
+        // only the wanted labels: 4 of the 12 entries (MachineGuid, System UUID, Volume C:, Hostname)
+        size_t lines = 0;
+        for (size_t i = 0; i < text.size(); ++i) if (text[i] == '\n') ++lines;
+        CHECK(lines == 2 + 4);
+    }
     {
         int r = 0, g = 0, b = 0;
         guiHueToRgb(0.0, r, g, b);
@@ -1114,7 +1179,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.55");
+    CHECK(std::string(versionString()) == "1.56");
 
     // 1.23: backup integrity (pure helpers).
     {

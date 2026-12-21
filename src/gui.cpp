@@ -62,6 +62,7 @@ constexpr int kIdDoctor = 134; // 1.38
 constexpr int kIdStream = 135; // 1.53: hide the window from screen capture (WDA_EXCLUDEFROMCAPTURE)
 constexpr int kIdReport = 136; // 1.54: copy a plain-text bug report to the clipboard
 constexpr int kIdAccent = 137; // 1.55: fixed accent preset cycle (used when RGB is off)
+constexpr int kIdMaskedIds = 138; // 1.56: copy masked hardware ids (first/last characters only)
 constexpr int kIdSlotCombo = 126;
 constexpr int kIdSlotSave = 127;
 constexpr int kIdSlotRestore = 128;
@@ -204,6 +205,7 @@ struct GuiState {
     HWND btnUpdateApply = nullptr;
     HWND btnCopyLog = nullptr;
     HWND btnReport = nullptr;
+    HWND btnMasked = nullptr; // 1.56
     HWND btnSaveLog = nullptr;
     HWND btnElevate = nullptr;
     HWND btnExit = nullptr;
@@ -315,7 +317,7 @@ void applyFonts(HWND hwnd, GuiState& state)
         state.title, state.profileLabel, state.profile, state.dryRun, state.summary, state.log,
         state.btnSpoof, state.btnPreview, state.btnClean, state.btnRestore,
         state.btnRefresh, state.btnUpdate, state.btnUpdateApply,
-        state.btnCopyLog, state.btnReport, state.btnSaveLog, state.btnElevate, state.btnExit,
+        state.btnCopyLog, state.btnReport, state.btnMasked, state.btnSaveLog, state.btnElevate, state.btnExit,
         state.rotateToggle, state.rotateHours, state.btnRotateNow, state.rotateStatus,
         state.slotCombo, state.btnSlotSave, state.btnSlotRestore, state.btnSlotDelete, state.slotStatus
     };
@@ -1502,6 +1504,7 @@ void updateSummaryAndControls(HWND hwnd, GuiState& state)
     show(state.btnUpdateApply, state.updateAvailable);
     show(state.btnCopyLog, adv);
     show(state.btnReport, adv);
+    show(state.btnMasked, adv);
     show(state.btnSaveLog, adv);
     show(state.btnElevate, adv);
     // 1.27: panels live in Advanced view; Simple stays exactly as 1.24-1.26 had it.
@@ -1772,6 +1775,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         state->btnUpdateApply = make(L"BUTTON", L"Download and update", BS_OWNERDRAW | WS_TABSTOP, kIdUpdateApply);
         state->btnCopyLog = make(L"BUTTON", L"Copy log", BS_OWNERDRAW | WS_TABSTOP, kIdCopyLog);
         state->btnReport = make(L"BUTTON", L"Copy report", BS_OWNERDRAW | WS_TABSTOP, kIdReport);
+        state->btnMasked = make(L"BUTTON", L"Copy masked IDs", BS_OWNERDRAW | WS_TABSTOP, kIdMaskedIds);
         state->btnSaveLog = make(L"BUTTON", L"Save log", BS_OWNERDRAW | WS_TABSTOP, kIdSaveLog);
         state->btnElevate = make(L"BUTTON", L"Run elevated", BS_OWNERDRAW | WS_TABSTOP, kIdElevate);
         state->btnExit = make(L"BUTTON", L"Close", BS_OWNERDRAW | WS_TABSTOP, kIdExit);
@@ -2530,6 +2534,28 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             return 0;
         }
+        if (id == kIdMaskedIds) {
+            const std::string masked = guiMaskedIdsText(versionString(), collectAudit());
+            const std::wstring wmasked = toWide(masked);
+            if (OpenClipboard(hwnd)) {
+                EmptyClipboard();
+                const size_t bytes = (wmasked.size() + 1) * sizeof(wchar_t);
+                HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+                if (mem) {
+                    void* target = GlobalLock(mem);
+                    if (target) {
+                        std::memcpy(target, wmasked.c_str(), bytes);
+                        GlobalUnlock(mem);
+                        SetClipboardData(CF_UNICODETEXT, mem);
+                    } else {
+                        GlobalFree(mem);
+                    }
+                }
+                CloseClipboard();
+                appendLog(state->log, "[i] masked ids copied to the clipboard");
+            }
+            return 0;
+        }
         if (id == kIdSaveLog) {
             const int length = GetWindowTextLengthW(state->log);
             std::wstring text(static_cast<size_t>(length) + 1, L'\0');
@@ -2708,6 +2734,7 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
 
     if (!adv) {
         hide(state.dryRun); hide(state.btnRefresh); hide(state.btnUpdate); hide(state.btnCopyLog); hide(state.btnReport);
+        hide(state.btnMasked);
         hide(state.btnSaveLog); hide(state.btnElevate);
         hide(state.rotateToggle); hide(state.rotateHours); hide(state.btnRotateNow); hide(state.rotateStatus);
         hide(state.btnVerifyNow); hide(state.verifyStatus); hide(state.btnExportCsv); hide(state.btnDoctor); hide(state.btnStream);
@@ -2770,7 +2797,9 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
             }
             place(state.btnElevate, left, y, contentWidth, S(scale, 32));
             y += S(scale, 32) + gap;
-            row({ state.btnCopyLog, state.btnReport, state.btnSaveLog }, y, S(scale, 30));
+            // 1.56: four log/copy buttons in two rows of two, Close under them.
+            row({ state.btnCopyLog, state.btnReport }, y, S(scale, 30));
+            row({ state.btnMasked, state.btnSaveLog }, y, S(scale, 30));
             place(state.btnExit, left, y, contentWidth, S(scale, 30));
             y += S(scale, 30) + gap;
         } else {
@@ -2782,7 +2811,7 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
             y += S(scale, 34) + gap;
             if (state.updateAvailable) row({ state.btnRefresh, state.btnUpdate, state.btnUpdateApply, state.btnElevate }, y, S(scale, 30));
             else row({ state.btnRefresh, state.btnUpdate, state.btnElevate }, y, S(scale, 30));
-            row({ state.btnCopyLog, state.btnReport, state.btnSaveLog, state.btnExit }, y, S(scale, 28));
+            row({ state.btnCopyLog, state.btnReport, state.btnMasked, state.btnSaveLog, state.btnExit }, y, S(scale, 28));
         }
         y += S(scale, 2);
 
@@ -2986,7 +3015,7 @@ std::vector<int> guiControlIds()
 {
     return {
         kIdProfile, kIdDryRun, kIdSpoof, kIdClean, kIdRestore, kIdRefresh, kIdExit,
-        kIdLog, kIdSummary, kIdAdmin, kIdUpdate, kIdElevate, kIdCopyLog, kIdReport, kIdSaveLog,
+        kIdLog, kIdSummary, kIdAdmin, kIdUpdate, kIdElevate, kIdCopyLog, kIdReport, kIdMaskedIds, kIdSaveLog,
         kIdPreview, kIdUpdateApply, kIdTitle, kIdProfileLabel, kIdMode, kIdRgb, kIdTheme,
         kIdRotateToggle, kIdRotateHours, kIdRotateNow, kIdRotateStatus,
         kIdVerifyNow, kIdVerifyStatus, kIdExportCsv, kIdDoctor, kIdStream, kIdAccent,
@@ -3098,6 +3127,69 @@ std::string guiReportText(const std::string& version, bool advanced, bool rgb, b
     } else {
         out += "last log: empty\n";
     }
+    return out;
+}
+
+// 1.56: masked hardware ids. Only enough characters stay visible to tell two
+// machines apart; the rest become a bullet so a screenshot or bug report never
+// carries a full serial. Non-ASCII bytes fold to '?'.
+std::string guiMaskId(const std::string& value)
+{
+    static const char* kMask = "\xE2\x80\xA2"; // U+2022 bullet
+    std::vector<std::pair<char, bool>> chars; // kept character + is alphanumeric
+    size_t n = 0;
+    for (unsigned char ch : value) {
+        const bool alnum = (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+        if (alnum) { chars.push_back({ static_cast<char>(ch), true }); ++n; }
+        else if (ch >= 0x20 && ch < 0x7F) chars.push_back({ static_cast<char>(ch), false });
+        else chars.push_back({ '?', false });
+    }
+    size_t head = 0, tail = 0;
+    if (n >= 9) { head = 4; tail = 4; }
+    else if (n >= 5) { head = 2; tail = 2; }
+    else if (n >= 3) { head = 1; tail = 0; } // tiny ids: 1 or 2 characters hide whole
+    std::string out;
+    out.reserve(chars.size() * 2);
+    size_t ordinal = 0;
+    for (const auto& c : chars) {
+        if (!c.second) { out += c.first; continue; }
+        const bool visible = ordinal < head || (tail > 0 && ordinal >= n - tail);
+        out += visible ? std::string(1, c.first) : std::string(kMask);
+        ++ordinal;
+    }
+    return out;
+}
+
+namespace {
+bool maskedIdWanted(const AuditEntry& entry)
+{
+    if (entry.value.empty()) return false;
+    const std::string& label = entry.label;
+    if (label == "Hostname") return true;
+    if (label.rfind("Volume ", 0) == 0) return true;
+    if (label == "smbios System UUID" || label == "smbios System serial"
+        || label == "smbios Baseboard serial" || label == "smbios Chassis serial"
+        || label == "smbios Memory serial") return true;
+    return label == "registry MachineGuid" || label == "registry HwProfileGuid"
+        || label == "registry ProductId" || label == "registry Setup Pid"
+        || label == "registry SQM MachineId" || label == "registry SusClientId"
+        || label == "registry ComputerHardwareId";
+}
+} // namespace
+
+std::string guiMaskedIdsText(const std::string& version, const std::vector<AuditEntry>& entries)
+{
+    std::string out;
+    out += "Spectre HWID masked ids\n";
+    out += "version " + (version.empty() ? std::string("?") : version) + "\n";
+    int kept = 0;
+    for (const AuditEntry& entry : entries) {
+        if (!maskedIdWanted(entry)) continue;
+        if (kept >= 24) break;
+        out += entry.label + (entry.label.empty() || entry.label.back() == ':' ? " " : ": ") + guiMaskId(entry.value) + "\n";
+        ++kept;
+    }
+    if (kept == 0) out += "no ids found\n";
     return out;
 }
 
