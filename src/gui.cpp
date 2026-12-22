@@ -871,7 +871,7 @@ std::vector<GuiChip> verifyStatusChip()
 std::vector<GuiChip> scoreStatusChip()
 {
     // 1.51: realism score chip off audit-history.txt (<= 100 lines).
-    std::ifstream in(widen(dataDir() + "\audit-history.txt"));
+    std::ifstream in(widen(dataDir() + "\\audit-history.txt"));
     std::vector<AuditHistoryEntry> history;
     if (in) {
         std::string line;
@@ -898,7 +898,7 @@ std::vector<GuiChip> rotateStatusChip()
 std::vector<GuiChip> restoreStatusChip()
 {
     long long last = 0;
-    std::ifstream in(widen(dataDir() + "\restore-last.txt"));
+    std::ifstream in(widen(dataDir() + "\\restore-last.txt"));
     if (in) in >> last;
     const long long now = static_cast<long long>(std::time(nullptr));
     return { GuiChip{ restoreAgeLine(now, last), last > 0 ? GuiToneSuccess : GuiToneMuted } };
@@ -1061,7 +1061,7 @@ void drawChips(HWND hwnd, GuiState& state, HDC dc)
         const bool isScore = hoverText.rfind("score:", 0) == 0;
         if (isScore && !state.scoreSparkLoaded) {
             state.scoreSparkLoaded = true;
-            std::ifstream in(widen(dataDir() + "\audit-history.txt"));
+            std::ifstream in(widen(dataDir() + "\\audit-history.txt"));
             std::vector<AuditHistoryEntry> history;
             if (in) {
                 std::string line;
@@ -1106,20 +1106,20 @@ void drawChips(HWND hwnd, GuiState& state, HDC dc)
                 const int gap = S(state.dpi, 3);
                 const int slot = barW + gap;
                 const int totalW = count * slot - gap;
-                const int left = tipRc.left + ((tipRc.right - tipRc.left) - totalW) / 2;
+                const int barLeft = tipRc.left + ((tipRc.right - tipRc.left) - totalW) / 2;
                 const int base = tipRc.bottom - S(state.dpi, 24);
                 const int track = barH > 0 ? barH : S(state.dpi, 26);
-                int x = left;
+                int barX = barLeft;
                 for (const int v : bars) {
                     const int clamped = v < 0 ? 0 : (v > 100 ? 100 : v);
                     const int h = track * clamped / 100;
                     if (h > 0) {
-                        RECT bar{ x, base - h, x + barW, base };
+                        RECT bar{ barX, base - h, barX + barW, base };
                         HBRUSH brush = CreateSolidBrush(gColor[GuiToneAccent]);
                         FillRect(dc, &bar, brush);
                         DeleteObject(brush);
                     }
-                    x += slot;
+                    barX += slot;
                 }
             }
             if (!stats.empty()) {
@@ -1725,7 +1725,18 @@ void runAction(HWND hwnd, GuiState& state, const std::string& kind)
         for (const std::string& line : report.failed) appendLog(state.log, "  ! " + line);
         if (!opt.dryRun && report.ok()) appendLog(state.log, "[i] original values saved to " + backup.path());
         // 1.24: GUI runs land in the same history as CLI runs (--history shows both).
-        if (!opt.dryRun) appendSpoofHistory(timestamp(), report.ok() ? "spoof" : "spoof-failed", entry->name, "");
+        if (!opt.dryRun) {
+            appendSpoofHistory(timestamp(), report.ok() ? "spoof" : "spoof-failed", entry->name, "");
+            if (report.ok()) {
+                ensureDir(dataDir());
+                std::ofstream snapshot(widen(dataDir() + "\\audit-last.json"), std::ios::binary | std::ios::trunc);
+                if (snapshot) snapshot << auditJson(collectAudit());
+                RotateConfig rc;
+                loadRotateConfigFile(rc);
+                rc.lastEpoch = static_cast<long long>(std::time(nullptr));
+                saveRotateConfigFile(rc);
+            }
+        }
     } else if (kind == "clean") {
         std::vector<std::string> notes;
         const int removed = cleanTraces(notes);
@@ -1743,7 +1754,11 @@ void runAction(HWND hwnd, GuiState& state, const std::string& kind)
             appendLog(state.log, "[restore]");
             for (const std::string& line : report.applied) appendLog(state.log, "  + " + line);
             for (const std::string& line : report.failed) appendLog(state.log, "  ! " + line);
-            if (report.ok()) appendLog(state.log, "[i] original values are back. Reboot to finish.");
+            if (report.ok()) {
+                appendLog(state.log, "[i] original values are back. Reboot to finish.");
+                std::ofstream stamp(widen(dataDir() + "\\restore-last.txt"), std::ios::binary | std::ios::trunc);
+                if (stamp) stamp << std::time(nullptr);
+            }
             appendSpoofHistory(timestamp(), report.ok() ? "restore" : "restore-failed", "backup", "");
         }
     } else if (kind == "rotate") {
@@ -1765,6 +1780,9 @@ void runAction(HWND hwnd, GuiState& state, const std::string& kind)
         } else {
             appendLog(state.log, "[i] original values saved to " + backup.path());
             appendSpoofHistory(timestamp(), "spoof", entry->name, "");
+            ensureDir(dataDir());
+            std::ofstream snapshot(widen(dataDir() + "\\audit-last.json"), std::ios::binary | std::ios::trunc);
+            if (snapshot) snapshot << auditJson(collectAudit());
             RotateConfig rc;
             loadRotateConfigFile(rc);
             rc.lastEpoch = static_cast<long long>(std::time(nullptr));

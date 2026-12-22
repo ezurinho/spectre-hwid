@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -153,7 +154,13 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
         std::wstring dateText;
         if (regReadString(HKEY_LOCAL_MACHINE, kSystemInformation, L"BIOSReleaseDate", dateText)) {
             int origYear = 0, origMonth = 0, origDay = 0;
-            if (std::sscanf(utf8(dateText).c_str(), "%d/%d/%d", &origMonth, &origDay, &origYear) != 3) origYear = 0;
+            {
+                std::istringstream dateIn(utf8(dateText));
+                char slash1 = 0, slash2 = 0;
+                if (!(dateIn >> origMonth >> slash1 >> origDay >> slash2 >> origYear)
+                    || slash1 != '/' || slash2 != '/')
+                    origYear = 0;
+            }
             char buf[16]{};
             uint8_t r[2]{};
             randomBytes(r, 2);
@@ -405,6 +412,18 @@ bool readVolumeInfo(wchar_t letter, VolumeInfo& out, std::string& error)
     return true;
 }
 
+bool readAlignedSector(HANDLE handle, uint64_t offset, std::vector<uint8_t>& sector)
+{
+    alignas(4096) uint8_t buffer[512]{};
+    LARGE_INTEGER position{};
+    position.QuadPart = static_cast<LONGLONG>(offset);
+    if (!SetFilePointerEx(handle, position, nullptr, FILE_BEGIN)) return false;
+    DWORD got = 0;
+    if (!ReadFile(handle, buffer, 512, &got, nullptr) || got != 512) return false;
+    sector.assign(buffer, buffer + 512);
+    return true;
+}
+
 bool writeAlignedSector(HANDLE handle, uint64_t offset, const std::vector<uint8_t>& sector)
 {
     alignas(4096) uint8_t buffer[512]{};
@@ -415,7 +434,11 @@ bool writeAlignedSector(HANDLE handle, uint64_t offset, const std::vector<uint8_
     DWORD written = 0;
     if (!WriteFile(handle, buffer, 512, &written, nullptr) || written != 512) return false;
     FlushFileBuffers(handle);
-    return true;
+    // Read the sector back so a silent short write or a driver that ignored
+    // the request is reported instead of counted as success.
+    std::vector<uint8_t> check;
+    if (!readAlignedSector(handle, offset, check)) return false;
+    return check.size() == 512 && std::memcmp(check.data(), sector.data(), 512) == 0;
 }
 
 // Writes the 512 byte boot sector back. Prefers a locked volume write; when the
@@ -489,6 +512,22 @@ void spoofVolume(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
         }
 
         backup.recordBootSector(std::wstring(1, letter) + L":", info.disk, info.offset, info.sector);
+        // Persist the original sector before the raw write: a crash between
+        // the write and the end-of-run backup save would otherwise lose the
+        // only copy of the original serial.
+        if (!backup.save()) {
+            report.failed.push_back("volume " + label + ": cannot save backup before writing the boot sector");
+            continue;
+        }
+
+        // Re-read right before writing: if another tool changed the sector
+        // since the first read, stop instead of overwriting it blindly.
+        VolumeInfo current;
+        std::string currentError;
+        if (!readVolumeInfo(letter, current, currentError) || current.sector != info.sector) {
+            report.failed.push_back("volume " + label + ": boot sector changed while preparing the write");
+            continue;
+        }
 
         std::vector<uint8_t> patched = info.sector;
         std::memcpy(patched.data() + 0x48, &next, sizeof(next));
@@ -506,7 +545,7 @@ void spoofVolume(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
         }
         char text[96]{};
         std::snprintf(text, sizeof(text), "%08X -> %08X", info.serial, next);
-        report.applied.push_back("volume " + label + " serial " + text);
+        report.applied.push_back("volume " + label + " serial " + text + " (visible after reboot/remount)");
     }
 }
 

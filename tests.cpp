@@ -9,8 +9,11 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cctype>
+#include <filesystem>
+#include <sstream>
 #include <vector>
 
 using namespace spectre;
@@ -382,16 +385,16 @@ static void testAuditHelpers()
         CHECK(spectre::recoveryPlan(false, false, true) == spectre::RecoveryPlan::RestoreOld);
         CHECK(spectre::recoveryPlan(false, false, false) == spectre::RecoveryPlan::Nothing);
         {
-            std::vector<SpoofHistoryEntry> h;
-            h.push_back({"20261220-100000", "spoof", "all", ""});
-            h.push_back({"20261221-100000", "spoof", "all", ""});
-            h.push_back({"20261221-180000", "clean", "traces", ""});
-            h.push_back({"20261223-090000", "spoof", "all", ""});  // gap: streak restarts
-            h.push_back({"bad", "spoof", "", ""});                // unparsable, ignored
-            const HistoryStreak s = historyStreak(h);
-            CHECK(s.active_days == 3);
-            CHECK(s.longest == 2);
-            CHECK(s.last_epoch_day > 20000);  // sane civil-days value
+            std::vector<SpoofHistoryEntry> sh;
+            sh.push_back({"20261220-100000", "spoof", "all", ""});
+            sh.push_back({"20261221-100000", "spoof", "all", ""});
+            sh.push_back({"20261221-180000", "clean", "traces", ""});
+            sh.push_back({"20261223-090000", "spoof", "all", ""});  // gap: streak restarts
+            sh.push_back({"bad", "spoof", "", ""});                // unparsable, ignored
+            const HistoryStreak streak = historyStreak(sh);
+            CHECK(streak.active_days == 3);
+            CHECK(streak.longest == 2);
+            CHECK(streak.last_epoch_day > 20000);  // sane civil-days value
             CHECK(historyStreak({}).current == 0 && historyStreak({}).longest == 0);
         }
         CHECK(!confirmWindowOpen(0ULL, 1000ULL, 4000ULL));            // not armed
@@ -509,9 +512,141 @@ static void testStableIdentityRng()
     CHECK(newRandomSeed() != 0);
 }
 
+// Tests run against a throwaway SPECTRE_DATA_DIR so they never create or
+// delete files in the real %ProgramData%\Spectre folder.
+static std::string gTestDataDir;
+static bool gHadOldDataDir = false;
+static std::wstring gOldDataDir;
+
+static void isolateDataDir()
+{
+    wchar_t oldBuf[MAX_PATH]{};
+    const DWORD oldLen = GetEnvironmentVariableW(L"SPECTRE_DATA_DIR", oldBuf, MAX_PATH);
+    if (oldLen && oldLen < MAX_PATH) {
+        gHadOldDataDir = true;
+        gOldDataDir.assign(oldBuf, oldLen);
+    }
+    wchar_t tempBuf[MAX_PATH]{};
+    const DWORD tempLen = GetTempPathW(MAX_PATH, tempBuf);
+    std::wstring base = tempLen ? std::wstring(tempBuf, tempLen) : L".";
+    if (!base.empty() && base.back() != L'\\' && base.back() != L'/') base += L'\\';
+    const std::wstring dir = base + L"Spectre-tests-" + std::to_wstring(GetCurrentProcessId());
+    // dataDir() reads SPECTRE_DATA_DIR into a MAX_PATH buffer and falls back to
+    // the real %ProgramData%\Spectre when the value does not fit. Never run
+    // tests against the live state folder: abort unless isolation is proven.
+    if (dir.size() >= MAX_PATH) {
+        std::printf("FATAL: isolated test data dir is too long (%zu chars, MAX_PATH=%d); refusing to run tests\n",
+            dir.size(), MAX_PATH);
+        std::exit(1);
+    }
+    std::error_code ec;
+    std::filesystem::remove_all(std::filesystem::path(dir), ec);
+    ec.clear();
+    std::filesystem::create_directories(std::filesystem::path(dir), ec);
+    if (ec || !std::filesystem::is_directory(std::filesystem::path(dir), ec)) {
+        std::printf("FATAL: cannot create isolated test data dir; refusing to run tests\n");
+        std::exit(1);
+    }
+    gTestDataDir = utf8(dir);
+    if (!SetEnvironmentVariableW(L"SPECTRE_DATA_DIR", dir.c_str())) {
+        std::printf("FATAL: cannot set SPECTRE_DATA_DIR; refusing to run tests\n");
+        std::exit(1);
+    }
+    if (dataDir() != gTestDataDir) {
+        std::printf("FATAL: dataDir() did not resolve to the isolated test dir; refusing to run tests\n");
+        std::exit(1);
+    }
+}
+
+static void restoreDataDir()
+{
+    if (gHadOldDataDir) SetEnvironmentVariableW(L"SPECTRE_DATA_DIR", gOldDataDir.c_str());
+    else SetEnvironmentVariableW(L"SPECTRE_DATA_DIR", nullptr);
+    if (!gTestDataDir.empty()) {
+        std::error_code ec;
+        std::filesystem::remove_all(std::filesystem::path(widen(gTestDataDir)), ec);
+    }
+}
+
+static void testDataPaths()
+{
+    // 1.66 fix: readers must use the exact path the writers use.
+    CHECK(spoofHistoryPath() == dataDir() + "\\history.log");
+    appendSpoofHistory("20261222-120000", "spoof", "full", "");
+    {
+        std::ifstream in(widen(spoofHistoryPath()));
+        std::stringstream buf;
+        buf << in.rdbuf();
+        const std::vector<SpoofHistoryEntry> entries = parseSpoofHistory(buf.str());
+        CHECK(entries.size() == 1);
+        CHECK(entries.size() == 1 && entries[0].timestamp == "20261222-120000");
+        CHECK(entries.size() == 1 && entries[0].action == "spoof");
+        CHECK(entries.size() == 1 && entries[0].profile == "full");
+    }
+    // lastVerifyEpoch reads the file --verify writes (dataDir()\verify-last.txt).
+    {
+        std::ofstream out(widen(dataDir() + "\\verify-last.txt"), std::ios::binary | std::ios::trunc);
+        out << 1700000000;
+    }
+    CHECK(lastVerifyEpoch() == 1700000000);
+    // doctor stamp round-trips inside the data dir.
+    saveDoctorStamp(7, 9);
+    int passed = 0, total = 0;
+    long long epoch = 0;
+    CHECK(loadDoctorStamp(passed, total, epoch));
+    CHECK(passed == 7 && total == 9 && epoch > 0);
+    {
+        std::ifstream in(widen(dataDir() + "\\doctor-last.txt"));
+        CHECK(static_cast<bool>(in));
+    }
+    // restore-last.txt lives inside the data dir too (same path CLI and GUI use).
+    {
+        std::ofstream out(widen(dataDir() + "\\restore-last.txt"), std::ios::binary | std::ios::trunc);
+        out << 1700000100;
+    }
+    {
+        std::ifstream in(widen(dataDir() + "\\restore-last.txt"));
+        long long last = 0;
+        in >> last;
+        CHECK(last == 1700000100);
+    }
+    // named backup slots: save + restore round-trip inside the isolated data dir.
+    {
+        ensureDir(dataDir());
+        const std::string backupText = "{\"registry\":[],\"boot_sectors\":[]}";
+        {
+            std::ofstream out(widen(dataDir() + "\\backup.json"), std::ios::binary | std::ios::trunc);
+            out << backupText;
+        }
+        {
+            std::ofstream out(widen(dataDir() + "\\backup.json.sha256"), std::ios::binary | std::ios::trunc);
+            out << sha256Hex(backupText) << "  backup.json\n";
+        }
+        std::string error;
+        CHECK(backupProfileSave("slot1", error));
+        CHECK(backupProfileList().size() == 1);
+        const BackupHealth slotHealth = backupSlotHealth("slot1");
+        CHECK(slotHealth.present && slotHealth.verified);
+        {
+            std::ofstream out(widen(dataDir() + "\\backup.json"), std::ios::binary | std::ios::trunc);
+            out << "tampered";
+        }
+        CHECK(backupProfileRestore("slot1", error));
+        std::ifstream in(widen(dataDir() + "\\backup.json"));
+        std::stringstream buf;
+        buf << in.rdbuf();
+        CHECK(buf.str() == backupText);
+    }
+    // Leave the isolated history empty for the GUI chip tests below.
+    std::error_code ec;
+    std::filesystem::remove(std::filesystem::path(widen(spoofHistoryPath())), ec);
+}
+
 int main()
 {
+    isolateDataDir();
     testStableIdentityRng();
+    testDataPaths();
     // ---- SMBIOS -----------------------------------------------------------------
     std::vector<uint8_t> blob = makeBlob();
     const size_t originalSize = blob.size();
@@ -1257,20 +1392,20 @@ int main()
         UpdateInfo info;
         info.checked = false;
         info.error = "offline";
-        std::string message;
-        CHECK(!verifyUpdate(info, message));
-        CHECK(message.find("offline") != std::string::npos);
+        std::string updateMessage;
+        CHECK(!verifyUpdate(info, updateMessage));
+        CHECK(updateMessage.find("offline") != std::string::npos);
         UpdateInfo empty;
         empty.checked = true;
-        CHECK(!verifyUpdate(empty, message));
-        CHECK(message.find("no spectre.exe asset") != std::string::npos);
+        CHECK(!verifyUpdate(empty, updateMessage));
+        CHECK(updateMessage.find("no spectre.exe asset") != std::string::npos);
         UpdateInfo noSums;
         noSums.checked = true;
         noSums.exeUrl = ""; // same guard as above; set exeUrl to test the sums branch
         noSums.exeUrl = "https://example.invalid/spectre.exe";
         noSums.sumsUrl = "";
-        CHECK(!verifyUpdate(noSums, message));
-        CHECK(message.find("SHA256SUMS") != std::string::npos);
+        CHECK(!verifyUpdate(noSums, updateMessage));
+        CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
     CHECK(std::string(versionString()) == "1.66");
 
@@ -1484,6 +1619,7 @@ int main()
         CHECK(verifyDeviceClass("Volume C:") == "volume");
         CHECK(verifyDeviceClass("NIC Intel(R) Ethernet") == "mac");
         CHECK(verifyDeviceClass("registry MachineGuid") == "registry");
+        CHECK(verifyDeviceClass("ComputerHardwareIds") == "registry");
         CHECK(verifyDeviceClass("Hostname") == "hostname");
         // hardware-backed labels stay out of verification
         CHECK(verifyDeviceClass("hw BIOS") == "other");
@@ -1631,6 +1767,10 @@ int main()
         // JSON escaping: a literal backslash arrives as two characters.
         const std::vector<AuditEntry> one = parseAuditSnapshotText("{\"label\":\"a\\\\b\",\"value\":\"x\"}");
         CHECK(one.size() == 1 && one[0].label == "a\\b");
+        // The explicit "present" flag wins over the "(...)" value heuristic.
+        const std::vector<AuditEntry> marker = parseAuditSnapshotText(
+            "{\"label\":\"NIC x\",\"value\":\"(hardware MAC)\",\"present\":true}");
+        CHECK(marker.size() == 1 && marker[0].present);
     }
 
     // 1.28: verify staleness line.
@@ -1862,6 +2002,7 @@ int main()
         CHECK(guiRenderNames(versionString())[0].find(std::string("-") + versionString() + "-") != std::string::npos);
     }
 
+    restoreDataDir();
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);
     return gFailures == 0 ? 0 : 1;
 }
