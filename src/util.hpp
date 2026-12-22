@@ -166,6 +166,19 @@ struct SpoofHistoryEntry { std::string timestamp; std::string action; std::strin
 std::string spoofHistoryLine(const std::string& timestamp, const std::string& action,
     const std::string& profile, const std::string& seed);
 std::vector<SpoofHistoryEntry> parseSpoofHistory(const std::string& text);
+// 1.66: cadence stats over the parsed history. "day" is the YYYYMMDD-* prefix
+// of each timestamp; a streak is consecutive calendar days with at least one
+// run. lastEpoch is the newest run's epoch day (days since 1970-01-01), 0
+// when the history is empty. Pure.
+struct HistoryStreak {
+    int current = 0;
+    int longest = 0;
+    int active_days = 0;
+    long long last_epoch_day = 0;
+};
+HistoryStreak historyStreak(const std::vector<SpoofHistoryEntry>& entries);
+// 1.66: cadence stats over the parsed history. "day" is the YYYYMMDD-* prefix
+// of each timestamp; a streak is consecutive calendar days with at least one
 
 // 1.41: restore summary chip line for the GUI: "restored 2 h ago" style
 // wording from the restore epoch file (0 = never). Pure.

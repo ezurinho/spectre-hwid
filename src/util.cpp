@@ -840,6 +840,59 @@ std::string spoofHistoryLine(const std::string& timestamp, const std::string& ac
     return line;
 }
 
+// 1.66: cadence stats. Timestamps look like 20261222-140505; the day is the
+// first 8 characters. Epoch day = days(diff(from 1970), via the usual
+// civil-from-days arithmetic on the y/m/d fields).
+static long long epoch_day(int y, int m, int d) {
+    y -= m <= 2;
+    const long long era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = static_cast<unsigned>(y - era * 400);
+    const unsigned doy = (153u * (m + (m > 2 ? -3 : 9)) + 2u) / 5u + d - 1u;
+    const unsigned doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
+    return era * 146097LL + static_cast<long long>(doe) - 719468LL;
+}
+
+HistoryStreak historyStreak(const std::vector<SpoofHistoryEntry>& entries) {
+    HistoryStreak s;
+    std::vector<long long> days;
+    for (const SpoofHistoryEntry& e : entries) {
+        if (e.timestamp.size() < 8) continue;
+        const int y = std::atoi(e.timestamp.substr(0, 4).c_str());
+        const int m = std::atoi(e.timestamp.substr(4, 2).c_str());
+        const int d = std::atoi(e.timestamp.substr(6, 2).c_str());
+        if (y <= 0 || m < 1 || m > 12 || d < 1 || d > 31) continue;
+        days.push_back(epoch_day(y, m, d));
+    }
+    if (days.empty()) return s;
+    std::sort(days.begin(), days.end());
+    days.erase(std::unique(days.begin(), days.end()), days.end());
+    s.active_days = static_cast<int>(days.size());
+    s.last_epoch_day = days.back();
+    int run = 1;
+    for (size_t i = 1; i < days.size(); ++i) {
+        if (days[i] == days[i - 1] + 1) {
+            ++run;
+        } else {
+            s.longest = (run > s.longest) ? run : s.longest;
+            run = 1;
+        }
+    }
+    s.longest = (run > s.longest) ? run : s.longest;
+    // the current streak counts back only if the last day is today or yesterday
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    const long long today = epoch_day(st.wYear, st.wMonth, st.wDay);
+    if (days.back() >= today - 1) {
+        s.current = run;
+    } else {
+        s.current = 0;
+    }
+    return s;
+}
+
+// 1.66: cadence stats. Timestamps look like 20261222-140505; the day is the
+// first 8 characters. Epoch day = days(diff(from 1970), via the usual
+// civil-from-days arithmetic on the y/m/d fields).
 void appendSpoofHistory(const std::string& timestamp, const std::string& action,
     const std::string& profile, const std::string& seed)
 {

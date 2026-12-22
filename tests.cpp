@@ -381,6 +381,19 @@ static void testAuditHelpers()
         CHECK(spectre::recoveryPlan(false, true, true) == spectre::RecoveryPlan::RestoreNew);
         CHECK(spectre::recoveryPlan(false, false, true) == spectre::RecoveryPlan::RestoreOld);
         CHECK(spectre::recoveryPlan(false, false, false) == spectre::RecoveryPlan::Nothing);
+        {
+            std::vector<SpoofHistoryEntry> h;
+            h.push_back({"20261220-100000", "spoof", "all", ""});
+            h.push_back({"20261221-100000", "spoof", "all", ""});
+            h.push_back({"20261221-180000", "clean", "traces", ""});
+            h.push_back({"20261223-090000", "spoof", "all", ""});  // gap: streak restarts
+            h.push_back({"bad", "spoof", "", ""});                // unparsable, ignored
+            const HistoryStreak s = historyStreak(h);
+            CHECK(s.active_days == 3);
+            CHECK(s.longest == 2);
+            CHECK(s.last_epoch_day > 20000);  // sane civil-days value
+            CHECK(historyStreak({}).current == 0 && historyStreak({}).longest == 0);
+        }
         CHECK(!confirmWindowOpen(0ULL, 1000ULL, 4000ULL));            // not armed
         CHECK(!confirmWindowOpen(1000ULL, 1000ULL, 0ULL));            // zero window disables
         CHECK(confirmWindowOpen(1000ULL, 1000ULL, 4000ULL));          // same tick: open
@@ -1259,7 +1272,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.65");
+    CHECK(std::string(versionString()) == "1.66");
 
     // 1.23: backup integrity (pure helpers).
     {

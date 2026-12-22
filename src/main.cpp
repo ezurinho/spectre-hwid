@@ -77,6 +77,8 @@ void usage()
         "  spectre --audit-last [N]      the last N recorded runs, newest first (default 10)\n"
         "  spectre --audit-trend          score drift over the last 10 runs\n"
         "  spectre --spoof-report FILE  write the spoof report as JSON\n"
+        "  spectre --history-streak     current/longest streak and active days over the run history\n"
+        "  spectre --history-streak     current/longest streak and active days over the run history\n"
         "  spectre --audit-save           save the current audit as the baseline --verify compares against\n"
         "  spectre --export FILE          export the identity seed bundle (portable, v1)\n"
         "  spectre --import FILE          import an identity seed bundle written by --export\n"
@@ -862,6 +864,8 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--backup-status") == 0) mode = "backup-status";
         else if (std::strcmp(arg, "--doctor") == 0) mode = "doctor";
         else if (std::strcmp(arg, "--history") == 0) mode = "history";
+        else if (std::strcmp(arg, "--history-streak") == 0) mode = "history-streak"; // 1.66
+        else if (std::strcmp(arg, "--history-streak") == 0) mode = "history-streak"; // 1.66
         else if (std::strcmp(arg, "--status") == 0) mode = "status"; // 1.37
         else if (std::strcmp(arg, "--restore-status") == 0) mode = "restore-status"; // 1.41
         else if (std::strcmp(arg, "--force") == 0) flagForce = true;
@@ -1436,6 +1440,40 @@ int main(int argc, char** argv)
             std::fflush(stdout);
             Sleep(static_cast<DWORD>(waitMs));
         }
+    }
+    if (mode == "history-streak") { // 1.66: cadence over the run history
+        std::ifstream in(widen(spoofHistoryPath()));
+        std::vector<SpoofHistoryEntry> entries;
+        if (in) {
+            std::stringstream buffer;
+            buffer << in.rdbuf();
+            entries = parseSpoofHistory(buffer.str());
+        }
+        const HistoryStreak s = historyStreak(entries);
+        if (s.active_days == 0) {
+            std::printf("[history-streak] no runs recorded yet\n");
+            return 0;
+        }
+        std::printf("[history-streak] current %d day(s) | longest %d | active days %d | last run day %lld\n",
+                    s.current, s.longest, s.active_days, s.last_epoch_day);
+        return 0;
+    }
+    if (mode == "history-streak") { // 1.66: cadence over the run history
+        std::ifstream in(widen(spoofHistoryPath()));
+        std::vector<SpoofHistoryEntry> entries;
+        if (in) {
+            std::stringstream buffer;
+            buffer << in.rdbuf();
+            entries = parseSpoofHistory(buffer.str());
+        }
+        const HistoryStreak s = historyStreak(entries);
+        if (s.active_days == 0) {
+            std::printf("[history-streak] no runs recorded yet\n");
+            return 0;
+        }
+        std::printf("[history-streak] current %d day(s) | longest %d | active days %d | last run day %lld\n",
+                    s.current, s.longest, s.active_days, s.last_epoch_day);
+        return 0;
     }
     if (mode == "history") return doHistory(flagJson, flagSince, flagCsv, flagLimit) ? 0 : 1;
     if (!exportCsvPath.empty()) return doExportCsv(exportCsvPath) ? 0 : 1;
