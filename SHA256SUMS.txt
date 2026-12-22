@@ -1,0 +1,2 @@
+# Release asset checksums are generated at release time; this file mirrors the v1.70 assets.
+e241b9053e7f2402f927613f0c6be5e7c9f3f6bf47b886cc0bb8422176a5cb66 *spectre.exe

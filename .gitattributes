@@ -1,0 +1,8 @@
+# Normalize text files in the repository (LF in blobs) and keep Windows
+# batch files CRLF on checkout so cmd.exe always parses them.
+* text=auto
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.png binary
+*.bmp binary
+*.exe binary

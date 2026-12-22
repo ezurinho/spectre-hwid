@@ -1,0 +1,284 @@
+#pragma once
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
+#include <windows.h>
+
+#include "audit.hpp"
+
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace spectre {
+
+std::wstring widen(const std::string& text);
+std::string utf8(const std::wstring& text);
+
+bool isAdmin();
+bool enablePrivilege(const wchar_t* name);
+bool relaunchElevated(const std::wstring& args);
+std::string winError(DWORD code = GetLastError());
+
+// 1.11: stable identity RNG. When a seed is set, every random* helper below is
+// a pure function of that seed (SplitMix64 + xoshiro256**), so a spoof can
+// reproduce the same identity instead of rotating every hardware anchor on
+// each run (a wholesale rotation across anchors is a stronger anomaly than a
+// single drifting value). clearRandomSeed() restores the OS CSPRNG.
+void setRandomSeed(uint64_t seed);
+void clearRandomSeed();
+bool randomSeedActive();
+uint64_t newRandomSeed();
+
+bool randomBytes(uint8_t* out, size_t count);
+std::string randomHex(size_t count);
+std::string randomAlnum(size_t length);
+std::string randomSerial(size_t length);
+// 1.6: random serial that keeps the original character classes (digit/upper/lower)
+// and punctuation, so OEM serial patterns (Dell/HP/Lenovo shapes) still look native.
+std::string randomSerialLike(const std::string& original);
+std::string randomGuid();                       // {xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx}
+std::string randomGuidPlain();                  // xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx (MachineGuid, SusClientId)
+std::string randomMac(bool colon);              // locally administered, unicast
+// 1.8: MAC helpers for vendor-OUI-preserving spoofing (docs/KERNEL-RESEARCH.md
+// rank 4). A physical NIC keeps its real OUI if it is a universal unicast
+// address; only the last 3 bytes are randomized. Already locally-administered
+// adapters keep the LAA bit and randomize the suffix.
+bool parseMac(const std::string& text, uint8_t out[6]);
+std::string formatMac(const uint8_t mac[6], bool colon);
+bool macIsMulticast(const uint8_t mac[6]);
+bool macIsLocallyAdministered(const uint8_t mac[6]);
+std::string deriveMacFromOriginal(const std::string& original, bool colon);
+// 1.8: adapters a user-mode spoofer should never touch (virtual, VPN, tunnel,
+// Bluetooth, Wi-Fi Direct, Npcap, kernel debug, WAN miniport).
+bool shouldSpoofNic(const std::string& description);
+// 1.71: pure shape checks used by --consistency. They only look at the text,
+// never at the registry or disk. requiredVersion: 0 = any, 4 or 5 = that UUID
+// version nibble, plus the RFC 4122 variant nibble.
+bool isGuidText(const std::string& text, bool braced, bool upper, int requiredVersion);
+bool isProductIdShape(const std::string& text);
+bool isBiosDateShape(const std::string& text, int nowYear);
+bool isHostnameShape(const std::string& text);
+// 1.71: pick the adapter MAC whose GUID matches instanceId (braces and case
+// are ignored). Empty when nothing matches. Pure.
+std::string matchAdapterMac(const std::vector<std::pair<std::string, std::string>>& adapters,
+    const std::string& instanceId);
+// 1.71: live MAC of the adapter with this NetCfgInstanceId (GetAdaptersInfo).
+// Empty when the adapter is missing or the call fails.
+std::string adapterMacForInstance(const std::string& instanceId);
+std::string randomProductId();
+// 1.70: random CHID in the real Windows shape: uppercase UUID v5 in braces.
+std::string randomChid();
+// 1.70: count entries in a REG_MULTI_SZ ComputerHardwareIds value. Empty or
+// unreadable input returns 10; the result is clamped to 1..32.
+int chidCountFromMultiSz(const std::vector<uint8_t>& bytes);
+// 1.70: new PC name: DESKTOP- plus 7 letters/digits (15 chars, NetBIOS-safe).
+std::wstring randomHostname();
+// 1.9: random hex string of `bytes` bytes, uppercase, no separators (EFI var ids, DUID blobs).
+std::string randomHexUpper(size_t bytes);                       // {XXXXXXXX-XXXX-4XXX-YXXX-XXXXXXXXXXXX} uppercase
+// 1.8: deterministic CHID derived from a serial: the same serial always yields
+// the same GUID, so the cached list can be regenerated without drifting from
+// what Windows would compute for the SMBIOS table. UUID v4 shape.
+std::string derivedChid(const std::string& seed);
+// 1.8: RFC 4122 UUID v5 (SHA-1) formatter over a namespace + name, used for
+// ComputerHardwareIds entries. Real CHIDs are v5-shaped; v4-shaped FIPS/serial
+// hashes are an anomaly (docs/KERNEL-RESEARCH.md rank 3). Pure helper.
+std::string chidV5(const std::string& namespaceId, const std::string& name);
+
+std::string hexEncode(const std::vector<uint8_t>& data);
+std::vector<uint8_t> hexDecode(const std::string& text);
+
+// Registry helpers. root is one of HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER, HKEY_CLASSES_ROOT.
+bool regRead(HKEY root, const std::wstring& subkey, const std::wstring& value,
+    DWORD& type, std::vector<uint8_t>& data);
+bool regWrite(HKEY root, const std::wstring& subkey, const std::wstring& value,
+    DWORD type, const std::vector<uint8_t>& data);
+bool regDelete(HKEY root, const std::wstring& subkey, const std::wstring& value);
+bool regReadString(HKEY root, const std::wstring& subkey, const std::wstring& value,
+    std::wstring& out);
+bool regWriteString(HKEY root, const std::wstring& subkey, const std::wstring& value,
+    const std::wstring& text);
+std::vector<std::wstring> regSubkeys(HKEY root, const std::wstring& subkey);
+std::wstring rootName(HKEY root);
+HKEY rootFromName(const std::wstring& name);
+
+std::string exeDir();
+std::string dataDir();
+bool ensureDir(const std::string& path);
+std::string timestamp();
+// 1.45: --watch separator between status passes. Pure.
+std::string watchSeparator(long long epoch);
+// 1.46: status-bar chip wording after a doctor run. Pure.
+std::string doctorChipLine(int passed, int total);
+// 1.48: persisted doctor result (doctor-last.txt in the data dir).
+void saveDoctorStamp(int passed, int total);
+// Returns false when no stamp exists yet.
+bool loadDoctorStamp(int& passed, int& total, long long& epoch);
+bool runHidden(const std::wstring& commandLine);
+// 1.69: run a hidden command and get its exit code. Returns false when the
+// process cannot start or does not finish in time.
+bool runHiddenWait(const std::wstring& commandLine, DWORD& exitCode);
+
+// 1.24: preflight diagnostics. Pure formatting helpers so the checks can be
+// exercised without touching the registry or disk.
+struct DoctorCheck { std::string name; bool ok; std::string detail; };
+std::string doctorFormat(const DoctorCheck& c);        // "[OK]/[FAIL] name - detail"
+std::string doctorVerdict(int passed, int total);       // "ready N/N" or "issues N/M"
+// 1.27: --doctor --json. Human output stays untouched; this builds the
+// machine-readable twin over the same DoctorCheck list.
+// 1.38: the shared battery behind --doctor and the GUI doctor button.
+std::vector<DoctorCheck> collectDoctorChecks();
+std::string doctorJson(const std::vector<DoctorCheck>& checks);
+
+// 1.26: rotate config. The last spoof timestamp and the optional interval live
+// in rotate.txt so --verify and the next run can decide without touching the
+// registry. Pure helpers for the scheduling math and the line format.
+struct RotateConfig { bool enabled = false; int intervalHours = 0; long long lastEpoch = 0; };
+std::string rotateConfigLine(const RotateConfig& c);      // "enabled=1 hours=48 last=1734691200"
+bool rotateConfigParse(const std::string& line, RotateConfig& out);
+// 1.27: rotate.txt file I/O shared by the CLI and the GUI auto-rotate panel.
+// load returns false (with defaults in `out`) when the file does not exist;
+// a corrupt line still parses back to defaults via rotateConfigParse.
+bool loadRotateConfigFile(RotateConfig& out);
+bool saveRotateConfigFile(const RotateConfig& c);
+// Pure: true when a rotation is due. Not enabled -> never; bad interval ->
+// never (fail closed); otherwise now - last >= interval hours. A last of 0
+// (never spoofed under this config) counts as due so the first run happens.
+bool rotateDue(const RotateConfig& c, long long nowEpoch);
+std::string rotateStatusLine(const RotateConfig& c, long long nowEpoch);
+// 1.49: status-bar chip wording for the auto-rotate schedule. Pure.
+std::string rotateChipLine(const RotateConfig& c, long long nowEpoch);
+
+// 1.69: auto-rotate that runs on a schedule. The Windows task runs
+// "spectre.exe --rotate-run --silent" at logon and every hour; --rotate-run
+// only spoofs when rotateDue() says it is time. Pure builders so tests pin the
+// task XML and the command line without touching Task Scheduler.
+std::string rotateTaskName(); // "SpectreAutoRotate"
+std::string rotateTaskCommandLine(const std::string& exePath, const std::string& extraArgs = "");
+std::string rotateTaskXml(const std::string& exePath, const std::string& userId,
+    const std::string& extraArgs = "");
+std::string rotateTaskStatusLine(bool installed); // "installed" | "not installed"
+std::string currentExePath();
+std::string currentUserSam(); // DOMAIN\User
+bool rotateTaskInstalled();
+bool installRotateTask(const std::string& extraArgs, std::string& error);
+bool removeRotateTask(std::string& error);
+
+// 1.26: named backup profiles. Each slot stores a full copy of backup.json in
+// %ProgramData%\Spectreackups\<name>.json with its own sha256 sidecar.
+std::string backupProfileDir();
+bool backupProfilePath(const std::string& name, std::string& out); // rejects bad names
+bool backupProfileSave(const std::string& name, std::string& error);
+std::vector<std::string> backupProfileList();
+bool backupProfileRestore(const std::string& name, std::string& error);
+std::string backupProfileStatusLine(const std::string& name, const std::string& found,
+    const std::string& health);
+
+// 1.26: drift verification helpers (pure, for --verify). Compares the audit
+// snapshot saved at the last spoof against the current one, per device class.
+struct VerifyDrift { std::string device; std::string before; std::string after; };
+// Buckets an audit label into a device class: disk, smbios, volume, mac,
+// registry, hostname or other. Pure.
+std::string verifyDeviceClass(const std::string& label);
+// Pure: drift lines between two audits (same rules as auditDiff but bucketed
+// per device and ignoring hardware labels a user-mode spoof cannot move).
+std::vector<VerifyDrift> verifyDrift(const std::vector<AuditEntry>& before,
+    const std::vector<AuditEntry>& after);
+std::string verifyLine(const VerifyDrift& d);   // "drift disk0/diskN before -> after"
+std::string verifyVerdict(const std::vector<VerifyDrift>& drift);
+
+// 1.26: JSON output helpers. Shared string escaping and a key-value object
+// builder so every --json output uses the same quoting rules.
+std::string jsonEscape(const std::string& text);
+std::string jsonObject(const std::vector<std::pair<std::string, std::string>>& fields);
+
+// 1.24: spoof/restore/clean history log. One line per run, appended to
+// %ProgramData%\Spectre\history.log. Pure helpers for formatting/parsing.
+struct SpoofHistoryEntry { std::string timestamp; std::string action; std::string profile; std::string seed; };
+std::string spoofHistoryLine(const std::string& timestamp, const std::string& action,
+    const std::string& profile, const std::string& seed);
+std::vector<SpoofHistoryEntry> parseSpoofHistory(const std::string& text);
+// 1.66: cadence stats over the parsed history. "day" is the YYYYMMDD-* prefix
+// of each timestamp; a streak is consecutive calendar days with at least one
+// run. lastEpoch is the newest run's epoch day (days since 1970-01-01), 0
+// when the history is empty. Pure.
+struct HistoryStreak {
+    int current = 0;
+    int longest = 0;
+    int active_days = 0;
+    long long last_epoch_day = 0;
+};
+HistoryStreak historyStreak(const std::vector<SpoofHistoryEntry>& entries);
+// 1.66: cadence stats over the parsed history. "day" is the YYYYMMDD-* prefix
+// of each timestamp; a streak is consecutive calendar days with at least one
+
+// 1.41: restore summary chip line for the GUI: "restored 2 h ago" style
+// wording from the restore epoch file (0 = never). Pure.
+std::string restoreAgeLine(long long nowEpoch, long long lastEpoch);
+
+// 1.44: click hint for a status chip (empty = no hint). Pure.
+std::string chipTipFor(const std::string& chipText);
+// 1.60: destructive buttons (restore, clean traces) arm on the first click
+// and run only on a second click inside the window. The armed tick is
+// GetTickCount64() of the first click; 0 means not armed. A backwards clock
+// (now < armed) reads as expired.
+bool confirmWindowOpen(unsigned long long armedTick, unsigned long long nowTick, unsigned long long windowMs);
+// 1.60: the log line naming the arm: "<action> armed - click again within Ns to run it".
+std::string confirmArmLine(const std::string& action, unsigned long long windowMs);
+
+// 1.40: action label for chips and summaries: restore/spoof/verify become
+// single words with a stable capitalisation; unknown actions pass through.
+std::string historyActionLabel(const std::string& action);
+
+// 1.39: one line of human text summarising the history log for the status
+// chips: "3 runs, last: restore 2025-03-02 09:15" or "no runs yet".
+std::string historySummaryLine(const std::vector<SpoofHistoryEntry>& entries);
+
+// 1.29: shared history log path (CLI and GUI read the same file).
+std::string spoofHistoryPath();
+
+// 1.30: epoch of the last completed verify (0 = never). Every --verify and
+// the GUI Verify now stamp %ProgramData%/Spectre/verify-last.txt.
+long long lastVerifyEpoch();
+// 1.27: --history --json. Stable fields per entry: timestamp, action, profile.
+// Same array-in-a-string convention as the 1.26 --json output (jsonObject).
+std::string historyJson(const std::vector<SpoofHistoryEntry>& entries);
+
+// 1.28: history as CSV for spreadsheets. Header row first, RFC 4180 quoting
+// (a quote inside a field doubles), same field order as historyJson.
+std::string historyCsv(const std::vector<SpoofHistoryEntry>& entries);
+
+// 1.32: keep only entries at or after "since" (YYYY-MM-DD or full timestamp).
+// Entries whose timestamp fails lexicographic comparison against the prefix
+// are dropped; timestamps are zero-padded and sortable, so a string compare
+// against the same-width prefix is exact. Pure, tested.
+std::vector<SpoofHistoryEntry> historySince(const std::vector<SpoofHistoryEntry>& entries,
+    const std::string& since);
+
+// 1.28: parses the audit snapshot --audit-json writes (flat scan over
+// "label"/"value" pairs, labels unique). Returns what it could recover; an
+// empty result means the snapshot is missing or malformed.
+std::vector<AuditEntry> parseAuditSnapshotText(const std::string& text);
+
+// 1.30: machine-readable rotate status. Same fields the human line carries.
+// 1.69: taskInstalled adds the Windows task state.
+std::string rotateStatusJson(const RotateConfig& c, long long nowEpoch, bool taskInstalled = false);
+
+// 1.30: tone bucket for the GUI verify chip from the last verify epoch:
+// 0 muted (never verified), 1 success (under 24 h), 2 warning (older).
+int verifyChipTone(long long nowEpoch, long long lastEpoch);
+
+// 1.28: human line for the verify panel: "last verify 2h 5m ago" / "never
+// verified". Pure so tests pin the wording.
+std::string verifyAgeLine(long long now, long long lastEpoch);
+// Appends one capped line to %ProgramData%\Spectre\history.log (real I/O).
+void appendSpoofHistory(const std::string& timestamp, const std::string& action,
+    const std::string& profile, const std::string& seed);
+
+} // namespace spectre
+

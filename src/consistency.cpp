@@ -1,0 +1,306 @@
+#include "consistency.hpp"
+#include "spoofer.hpp"
+#include "util.hpp"
+
+#include <cstring>
+#include <ctime>
+
+namespace spectre {
+
+namespace {
+
+std::string entryValue(const std::vector<AuditEntry>& entries, const char* label)
+{
+    for (const AuditEntry& entry : entries) {
+        if (entry.label == label) return entry.present ? entry.value : std::string();
+    }
+    return {};
+}
+
+std::string lowerText(const std::string& text)
+{
+    std::string out = text;
+    for (char& c : out) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return out;
+}
+
+bool sameTextNoCase(const std::string& a, const std::string& b)
+{
+    return lowerText(a) == lowerText(b);
+}
+
+bool allSameChar(const std::string& text, char wanted)
+{
+    for (char c : text) {
+        if (c == '-') continue;
+        if (c != wanted) return false;
+    }
+    return !text.empty();
+}
+
+} // namespace
+
+ConsistencyReport consistencyCheck(const ConsistencyInput& input)
+{
+    ConsistencyReport report;
+    auto issue = [&](const std::string& code, const std::string& message) {
+        report.findings.push_back(ConsistencyFinding{ code, "issue", message });
+        ++report.issues;
+    };
+    auto note = [&](const std::string& code, const std::string& message) {
+        report.findings.push_back(ConsistencyFinding{ code, "note", message });
+        ++report.notes;
+    };
+
+    const std::string machineGuid = entryValue(input.entries, "registry MachineGuid");
+    if (!machineGuid.empty()) {
+        ++report.checks;
+        if (!isGuidText(machineGuid, false, false, 4))
+            issue("machine-guid-shape", "MachineGuid does not look like a plain lowercase v4 GUID");
+    }
+
+    const std::string hwProfileGuid = entryValue(input.entries, "registry HwProfileGuid");
+    if (!hwProfileGuid.empty()) {
+        ++report.checks;
+        if (!isGuidText(hwProfileGuid, true, false, 4))
+            issue("hw-profile-guid-shape", "HwProfileGuid does not look like a braced lowercase v4 GUID");
+    }
+
+    const std::string sqmMachineId = entryValue(input.entries, "registry SQM MachineId");
+    if (!sqmMachineId.empty()) {
+        ++report.checks;
+        if (!isGuidText(sqmMachineId, true, false, 4))
+            issue("sqm-machine-id-shape", "SQM MachineId does not look like a braced lowercase v4 GUID");
+    }
+
+    const std::string susClientId = entryValue(input.entries, "registry SusClientId");
+    if (!susClientId.empty()) {
+        ++report.checks;
+        if (!isGuidText(susClientId, false, false, 4))
+            issue("sus-client-id-shape", "SusClientId does not look like a plain lowercase v4 GUID");
+    }
+
+    const std::string productId = entryValue(input.entries, "registry ProductId");
+    if (!productId.empty()) {
+        ++report.checks;
+        if (!isProductIdShape(productId))
+            issue("product-id-shape", "ProductId does not look like 00000-00000-00000-AA000");
+    }
+
+    const std::string singleChid = entryValue(input.entries, "registry ComputerHardwareId");
+    if (!singleChid.empty()) {
+        ++report.checks;
+        if (!isGuidText(singleChid, true, true, 0))
+            issue("computer-hardware-id-shape", "ComputerHardwareId is not a braced uppercase GUID");
+    }
+
+    if (!input.chids.empty()) {
+        ++report.checks;
+        bool ok = true;
+        for (const std::string& chid : input.chids) {
+            if (!isGuidText(chid, true, true, 5)) { ok = false; break; }
+        }
+        if (!ok)
+            issue("chid-shape", "ComputerHardwareIds has an entry that is not a braced uppercase v5 GUID");
+    }
+
+    const std::string biosDate = entryValue(input.entries, "registry BIOSReleaseDate");
+    if (!biosDate.empty()) {
+        ++report.checks;
+        if (!isBiosDateShape(biosDate, input.nowYear))
+            issue("bios-date-shape", "BIOSReleaseDate is not a valid MM/DD/YYYY date");
+    }
+
+    const std::string smbiosUuid = entryValue(input.entries, "smbios System UUID");
+    if (!smbiosUuid.empty()) {
+        ++report.checks;
+        const std::string lowerUuid = lowerText(smbiosUuid);
+        const bool blank = allSameChar(lowerUuid, '0') || allSameChar(lowerUuid, 'f');
+        if (blank || !isGuidText(lowerUuid, false, false, 0))
+            issue("smbios-uuid-shape", "SMBIOS System UUID is blank or not a GUID");
+    }
+
+    if (!input.liveHostname.empty()) {
+        ++report.checks;
+        if (!isHostnameShape(input.liveHostname))
+            issue("hostname-shape", "Hostname is not a valid Windows computer name");
+    }
+
+    if (!input.pendingComputerName.empty() && !input.tcpipNvHostname.empty()) {
+        ++report.checks;
+        if (!sameTextNoCase(input.pendingComputerName, input.tcpipNvHostname))
+            issue("hostname-pending-mismatch", "pending hostname mirrors disagree (ComputerName vs NV Hostname)");
+    }
+
+    if (!input.liveHostname.empty() && !input.tcpipHostname.empty()) {
+        ++report.checks;
+        if (!sameTextNoCase(input.liveHostname, input.tcpipHostname))
+            issue("hostname-live-mismatch", "Tcpip Hostname does not match the live hostname");
+    }
+
+    if (!input.liveHostname.empty() && !input.pendingComputerName.empty()
+        && !sameTextNoCase(input.liveHostname, input.pendingComputerName)) {
+        ++report.checks;
+        note("hostname-pending-reboot", "hostname change pending reboot (live " + input.liveHostname
+            + ", pending " + input.pendingComputerName + ")");
+    }
+
+    for (const NicMacInfo& nic : input.nics) {
+        if (nic.overrideMac.empty()) continue;
+        ++report.checks;
+        uint8_t over[6]{};
+        if (!parseMac(nic.overrideMac, over)) {
+            issue("mac-override-shape", "NIC " + nic.desc + ": override is not a 12-digit hex MAC");
+            continue;
+        }
+        if (macIsMulticast(over)) {
+            issue("mac-override-multicast", "NIC " + nic.desc + ": override is a multicast MAC");
+            continue;
+        }
+        bool allZero = true;
+        bool allOnes = true;
+        for (int i = 0; i < 6; ++i) {
+            if (over[i] != 0) allZero = false;
+            if (over[i] != 0xFF) allOnes = false;
+        }
+        if (allZero || allOnes) {
+            issue("mac-override-invalid", "NIC " + nic.desc + ": override is an all-zero or broadcast MAC");
+            continue;
+        }
+        uint8_t perm[6]{};
+        if (!nic.permanentMac.empty() && parseMac(nic.permanentMac, perm)) {
+            bool same = true;
+            for (int i = 0; i < 6; ++i) {
+                if (over[i] != perm[i]) same = false;
+            }
+            if (same) {
+                issue("mac-override-same", "NIC " + nic.desc + ": override equals the permanent MAC");
+            } else if (!macIsLocallyAdministered(perm) && macIsLocallyAdministered(over)) {
+                issue("mac-override-laa", "NIC " + nic.desc
+                    + ": override uses a locally administered address (02:) while the adapter has a vendor OUI");
+            } else if (!macIsLocallyAdministered(perm) && !macIsLocallyAdministered(over)
+                && (over[0] != perm[0] || over[1] != perm[1] || over[2] != perm[2])) {
+                issue("mac-override-oui", "NIC " + nic.desc + ": override changed the vendor OUI");
+            }
+        }
+    }
+
+    const std::string cacheVsFirmware = entryValue(input.entries, "smbios cache vs firmware");
+    if (cacheVsFirmware.rfind("DIFFERS", 0) == 0) {
+        ++report.checks;
+        note("smbios-cache-firmware", "SMBIOS cache differs from the live firmware table (user-mode limit; WMI reads the cache after reboot)");
+    }
+
+    return report;
+}
+
+ConsistencyInput collectConsistencyInput()
+{
+    ConsistencyInput input;
+    input.entries = collectAudit();
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+    localtime_s(&local, &now);
+    input.nowYear = local.tm_year + 1900;
+
+    const wchar_t* kSystemInformation = L"SYSTEM\\CurrentControlSet\\Control\\SystemInformation";
+    const wchar_t* kTcpip = L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters";
+    const wchar_t* kComputerName = L"SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ComputerName";
+    const wchar_t* kNetClass = L"SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e972-e325-11ce-bfc1-08002be10318}";
+
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> bytes;
+        if (regRead(HKEY_LOCAL_MACHINE, kSystemInformation, L"ComputerHardwareIds", type, bytes) && !bytes.empty()) {
+            const size_t cells = bytes.size() / sizeof(wchar_t);
+            std::wstring text(cells, L'\0');
+            std::memcpy(text.data(), bytes.data(), cells * sizeof(wchar_t));
+            size_t pos = 0;
+            while (pos < cells) {
+                size_t stop = pos;
+                while (stop < cells && text[stop] != L'\0') ++stop;
+                if (stop > pos) input.chids.push_back(utf8(text.substr(pos, stop - pos)));
+                if (stop >= cells) break;
+                pos = stop + 1;
+                if (pos < cells && text[pos] == L'\0') break;
+            }
+        }
+    }
+
+    {
+        wchar_t host[MAX_COMPUTERNAME_LENGTH + 1]{};
+        DWORD size = MAX_COMPUTERNAME_LENGTH + 1;
+        if (GetComputerNameExW(ComputerNamePhysicalDnsHostname, host, &size))
+            input.liveHostname = utf8(std::wstring(host, size));
+        std::wstring value;
+        if (regReadString(HKEY_LOCAL_MACHINE, kTcpip, L"Hostname", value)) input.tcpipHostname = utf8(value);
+        value.clear();
+        if (regReadString(HKEY_LOCAL_MACHINE, kTcpip, L"NV Hostname", value)) input.tcpipNvHostname = utf8(value);
+        value.clear();
+        if (regReadString(HKEY_LOCAL_MACHINE, kComputerName, L"ComputerName", value)) input.pendingComputerName = utf8(value);
+    }
+
+    for (const std::wstring& sub : regSubkeys(HKEY_LOCAL_MACHINE, kNetClass)) {
+        if (sub.size() != 4) continue;
+        bool digits = true;
+        for (wchar_t c : sub) {
+            if (c < L'0' || c > L'9') digits = false;
+        }
+        if (!digits) continue;
+        const std::wstring path = std::wstring(kNetClass) + L"\\" + sub;
+        std::wstring desc;
+        if (!regReadString(HKEY_LOCAL_MACHINE, path, L"DriverDesc", desc)) continue;
+        NicMacInfo nic;
+        nic.desc = utf8(desc);
+        std::wstring value;
+        if (regReadString(HKEY_LOCAL_MACHINE, path, L"NetworkAddress", value)) nic.overrideMac = utf8(value);
+        value.clear();
+        if (regReadString(HKEY_LOCAL_MACHINE, path, L"PermanentAddress", value)) nic.permanentMac = utf8(value);
+        value.clear();
+        if (regReadString(HKEY_LOCAL_MACHINE, path, L"NetCfgInstanceId", value))
+            nic.adapterMac = adapterMacForInstance(utf8(value));
+        input.nics.push_back(nic);
+    }
+    return input;
+}
+
+std::string consistencyLine(const ConsistencyFinding& finding)
+{
+    return (finding.level == "issue" ? "  ! " : "  . ") + finding.message;
+}
+
+std::string consistencySummaryLine(const ConsistencyReport& report)
+{
+    if (report.clean() && report.notes == 0)
+        return "clean - " + std::to_string(report.checks) + " checks passed";
+    if (report.clean())
+        return "clean - " + std::to_string(report.checks) + " checks passed, "
+            + std::to_string(report.notes) + " note(s)";
+    return std::to_string(report.issues) + " issue(s), " + std::to_string(report.notes)
+        + " note(s) (" + std::to_string(report.checks) + " checks)";
+}
+
+std::string consistencyJson(const ConsistencyReport& report)
+{
+    std::string items;
+    for (size_t i = 0; i < report.findings.size(); ++i) {
+        if (i) items += ",";
+        items += jsonObject({
+            {"code", report.findings[i].code},
+            {"level", report.findings[i].level},
+            {"message", report.findings[i].message},
+        });
+    }
+    return jsonObject({
+        {"command", "consistency"},
+        {"clean", report.clean() ? "true" : "false"},
+        {"issues", std::to_string(report.issues)},
+        {"notes", std::to_string(report.notes)},
+        {"checks", std::to_string(report.checks)},
+        {"items", "[" + items + "]"},
+    });
+}
+
+} // namespace spectre

@@ -1,0 +1,1900 @@
+#include "spoofer.hpp"
+
+#include <fstream>
+
+#include "smbios.hpp"
+
+#include <winioctl.h>
+
+#include <algorithm>
+
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace spectre {
+
+namespace {
+
+const wchar_t* kCryptography = L"SOFTWARE\\Microsoft\\Cryptography";
+const wchar_t* kHwProfiles = L"SYSTEM\\CurrentControlSet\\Control\\IDConfigDB\\Hardware Profiles\\0001";
+const wchar_t* kCurrentVersion = L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
+const wchar_t* kSqmClient = L"SOFTWARE\\Microsoft\\SQMClient";
+const wchar_t* kWindowsUpdate = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate";
+const wchar_t* kMssmbios = L"SYSTEM\\CurrentControlSet\\Services\\mssmbios\\Data";
+const wchar_t* kNetClass = L"SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e972-e325-11ce-bfc1-08002be10318}";
+const wchar_t* kSystemInformation = L"SYSTEM\\CurrentControlSet\\Control\\SystemInformation";
+const wchar_t* kTcpip6 = L"SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters";
+const wchar_t* kTcpip = L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters";
+
+std::vector<uint8_t> stringBytes(const std::wstring& text)
+{
+    std::vector<uint8_t> bytes((text.size() + 1) * sizeof(wchar_t), 0);
+    std::memcpy(bytes.data(), text.c_str(), text.size() * sizeof(wchar_t));
+    return bytes;
+}
+
+// Records the original value, then writes the new one.
+bool writeRegValue(Backup& backup, HKEY root, const std::wstring& path, const std::wstring& name,
+    DWORD type, const std::vector<uint8_t>& data, bool dryRun)
+{
+    backup.recordRegistry(root, path, name);
+    if (dryRun) return true;
+    return regWrite(root, path, name, type, data);
+}
+
+std::string macWithColons(const std::string& hex)
+{
+    std::string out;
+    for (size_t i = 0; i + 1 < hex.size(); i += 2) {
+        if (!out.empty()) out.push_back(':');
+        out.append(hex, i, 2);
+    }
+    return out;
+}
+
+void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
+{
+    struct Entry {
+        const wchar_t* path;
+        const wchar_t* name;
+        DWORD type;
+        std::vector<uint8_t> data;
+        std::string display;
+        bool onlyIfExists;
+    };
+
+    auto textEntry = [](const wchar_t* path, const wchar_t* name, const std::string& value, bool onlyIfExists) {
+        return Entry{ path, name, REG_SZ, stringBytes(widen(value)), value, onlyIfExists };
+    };
+
+    // 1.3: value contracts match what Windows actually writes on a healthy
+    // install. MachineGuid and SusClientId are plain (unbraced) GUIDs;
+    // HwProfileGuid and SQM MachineId keep braces. DigitalProductId is left
+    // alone by default because rewriting it can break activation; it is only
+    // (still) backed up when present.
+    const std::vector<Entry> entries = {
+        textEntry(kCryptography, L"MachineGuid", randomGuidPlain(), false),
+        textEntry(kHwProfiles, L"HwProfileGuid", randomGuid(), false),
+        textEntry(kCurrentVersion, L"ProductId", randomProductId(), false),
+        textEntry(kSqmClient, L"MachineId", randomGuid(), false),
+        textEntry(kWindowsUpdate, L"SusClientId", randomGuidPlain(), true),
+        textEntry(kWindowsUpdate, L"SusClientIdValidation", randomGuidPlain(), true),
+        textEntry(L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Setup", L"Pid", randomProductId(), true),
+        textEntry(L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows NT\\CurrentVersion", L"ProductId", randomProductId(), true),
+    };
+
+    for (const Entry& e : entries) {
+        DWORD existingType = 0;
+        std::vector<uint8_t> probe;
+        const bool exists = regRead(HKEY_LOCAL_MACHINE, e.path, e.name, existingType, probe);
+        if (e.onlyIfExists && !exists) {
+            report.skipped.push_back(utf8(e.name) + ": not present");
+            continue;
+        }
+        // SusClientIdValidation is binary on real installs; leave its bytes
+        // alone rather than typing a GUID over activation material.
+        if (std::wstring(e.name) == L"SusClientIdValidation" && exists && existingType == REG_BINARY) {
+            report.skipped.push_back("SusClientIdValidation: binary value kept");
+            continue;
+        }
+        if (writeRegValue(backup, HKEY_LOCAL_MACHINE, e.path, e.name, e.type, e.data, opt.dryRun))
+            report.applied.push_back(std::string("registry ") + utf8(e.name) + " -> " + e.display);
+        else
+            report.failed.push_back(std::string("registry ") + utf8(e.name) + ": " + winError());
+    }
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> key;
+        if (regRead(HKEY_LOCAL_MACHINE, kCurrentVersion, L"DigitalProductId", type, key))
+            report.skipped.push_back("DigitalProductId: left untouched (activation)");
+    }
+
+    // 1.9: Dhcpv6DUID (binary, keep byte length and REG type) is the IPv6
+    // privacy identifier; only exists on machines with IPv6 configured.
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> duid;
+        if (regRead(HKEY_LOCAL_MACHINE, kTcpip6, L"Dhcpv6DUID", type, duid) && type == REG_BINARY && duid.size() >= 4) {
+            std::vector<uint8_t> next = duid;
+            if (randomBytes(next.data(), next.size())) {
+                next[0] = duid[0]; // keep DUID type prefix if it looks like one
+                if (next != duid) {
+                    if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kTcpip6, L"Dhcpv6DUID", REG_BINARY, next, opt.dryRun))
+                        report.applied.push_back("registry Dhcpv6DUID -> " + std::to_string(next.size()) + " random bytes");
+                    else
+                        report.failed.push_back("registry Dhcpv6DUID: " + winError());
+                }
+            }
+        } else {
+            report.skipped.push_back("Dhcpv6DUID: not present");
+        }
+    }
+    // 1.9: single ComputerHardwareId (UUID v5 shaped) kept consistent with the
+    // ComputerHardwareIds list when it exists.
+    {
+        std::wstring chid;
+        if (regReadString(HKEY_LOCAL_MACHINE, kSystemInformation, L"ComputerHardwareId", chid)) {
+            const std::string next = randomChid();
+            if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kSystemInformation, L"ComputerHardwareId", REG_SZ,
+                    stringBytes(widen(next)), opt.dryRun))
+                report.applied.push_back("registry ComputerHardwareId -> " + next);
+            else
+                report.failed.push_back("registry ComputerHardwareId: " + winError());
+        }
+    }
+    // 1.9: BIOS release date (type 0 BIOS Information is mirrored here by
+    // Windows; a random date looks more native than a constant).
+    // 1.16: with tuneBounds, keep the new date within +-3 years of the original
+    // so a 2025 machine does not suddenly report a 2020 BIOS.
+    {
+        std::wstring dateText;
+        if (regReadString(HKEY_LOCAL_MACHINE, kSystemInformation, L"BIOSReleaseDate", dateText)) {
+            int origYear = 0, origMonth = 0, origDay = 0;
+            {
+                std::istringstream dateIn(utf8(dateText));
+                char slash1 = 0, slash2 = 0;
+                if (!(dateIn >> origMonth >> slash1 >> origDay >> slash2 >> origYear)
+                    || slash1 != '/' || slash2 != '/')
+                    origYear = 0;
+            }
+            char buf[16]{};
+            uint8_t r[2]{};
+            randomBytes(r, 2);
+            int year = 2020 + (r[0] % 6), month = 1 + (r[0] % 12), day = 1 + (r[1] % 28);
+            if (opt.tuneBounds) applyBoundsTune(origYear, origMonth, origDay, year, month, day);
+            std::snprintf(buf, sizeof(buf), "%02u/%02u/%04u", month, day, year);
+            if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kSystemInformation, L"BIOSReleaseDate", REG_SZ,
+                    stringBytes(widen(buf)), opt.dryRun))
+                report.applied.push_back(std::string("registry BIOSReleaseDate -> ") + buf);
+            else
+                report.failed.push_back("registry BIOSReleaseDate: " + winError());
+        }
+    }
+
+    // 1.9: hostname mirror values (Tcpip Parameters Hostname / NV Hostname). The
+    // real rename goes through SetComputerNameExW; these two are what scripts
+    // and old apps read. Only written when the value already exists and matches
+    // the spoofed hostname set in spoofHostname.
+    if (opt.hostname) {
+        wchar_t host[MAX_COMPUTERNAME_LENGTH + 1]{};
+        DWORD size = MAX_COMPUTERNAME_LENGTH + 1;
+        if (GetComputerNameExW(ComputerNamePhysicalDnsHostname, host, &size)) {
+            const std::wstring h(host, size);
+            for (const wchar_t* name : { L"Hostname", L"NV Hostname" }) {
+                std::wstring existing;
+                if (regReadString(HKEY_LOCAL_MACHINE, kTcpip, name, existing)) {
+                    if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kTcpip, name, REG_SZ,
+                            stringBytes(h), opt.dryRun))
+                        report.applied.push_back(std::string("registry ") + utf8(name) + " -> " + utf8(h));
+                    else
+                        report.failed.push_back(std::string("registry ") + utf8(name) + ": " + winError());
+                }
+            }
+        }
+    }
+
+    // 1.9: registry-cached EFI variables (Windows keeps a copy under
+    // HKLM\SYSTEM\CurrentControlSet\Control\Nls? no: EFI variables live under
+    // HKLM\SYSTEM\CurrentControlSet\Services\... the firmware cache is
+    // HKLM\SYSTEM\CurrentControlSet\Control\Nls\... none. The user-mode copy
+    // is under HKLM\SYSTEM\CurrentControlSet\Control\SystemInformation plus the
+    // SecureBoot UEFI variable cache in HKLM\SYSTEM\CurrentControlSet\Control\Nls.
+    // The reliable, existing value is the product-key / UUID cache:
+    // HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SoftwareProtectionPlatform
+    // isn't an identifier; instead touch the EFI boot variables under
+    // HKLM\SYSTEM\CurrentControlSet\Control\Nls? (nothing stable).
+    // We keep the efi switch for the boot-order id exported by some tools:
+    // HKLM\SYSTEM\CurrentControlSet\Control\SystemBootDevice\* has none either.
+    // So the efi flag only controls the BootOrder cache when present:
+    {
+        const wchar_t* bootOrderPath = L"SYSTEM\\CurrentControlSet\\Control\\SystemBootDevice";
+        DWORD bt = 0;
+        std::vector<uint8_t> bv;
+        if (opt.efi && regRead(HKEY_LOCAL_MACHINE, bootOrderPath, L"BootOrder", bt, bv) && !bv.empty()) {
+            report.skipped.push_back("EFI BootOrder: left untouched (boot-critical)");
+        }
+    }
+}
+
+void spoofSmbios(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
+{
+    DWORD type = 0;
+    std::vector<uint8_t> blob;
+    if (!regRead(HKEY_LOCAL_MACHINE, kMssmbios, L"SMBiosData", type, blob)
+        || type != REG_BINARY || blob.size() < 16) {
+        report.failed.push_back("smbios: SMBiosData is not readable (" + winError() + ")");
+        return;
+    }
+
+    std::vector<uint8_t> patched = blob;
+    SmbiosPatchResult result;
+    std::string message;
+    SmbiosPatchOptions patchOptions;
+    patchOptions.processorId = opt.smbiosProcessorId;
+    if (!patchSmbiosTableEx(patched, result, message, patchOptions)) {
+        report.failed.push_back("smbios: " + message);
+        return;
+    }
+    if (opt.dryRun) {
+        report.applied.push_back("smbios (dry run): " + message);
+        return;
+    }
+    backup.recordRegistry(HKEY_LOCAL_MACHINE, kMssmbios, L"SMBiosData");
+    if (!regWrite(HKEY_LOCAL_MACHINE, kMssmbios, L"SMBiosData", REG_BINARY, patched)) {
+        report.failed.push_back("smbios: write failed (" + winError() + ")");
+        return;
+    }
+    report.applied.push_back("smbios " + message + " (visible after reboot)");
+}
+
+// ComputerHardwareIds is derived from the SMBIOS table. When the SMBIOS spoof
+// runs, regenerate it so the cached list matches the patched table. Only
+// written when the value already exists; it is a REG_MULTI_SZ of GUIDs.
+void spoofChid(Backup& backup, const SpoofOptions& opt, SpoofReport& report, const std::string& seed)
+{
+    DWORD type = 0;
+    std::vector<uint8_t> current;
+    if (!regRead(HKEY_LOCAL_MACHINE, kSystemInformation, L"ComputerHardwareIds", type, current)) {
+        report.skipped.push_back("registry ComputerHardwareIds: not present");
+        return;
+    }
+
+    // 1.70: keep the number of entries Windows already had (usually 10).
+    const int count = chidCountFromMultiSz(current);
+    std::wstring multi;
+    std::string first;
+    for (int i = 0; i < count; ++i) {
+        // 1.8: deterministic per table serial so entries can be reproduced
+        // from the patched SMBIOS identity (same serial -> same CHID family).
+        const std::string chid = seed.empty() ? randomChid()
+            : derivedChid(seed + "#chid" + std::to_string(i));
+        if (i == 0) first = chid;
+        multi += widen(chid);
+        multi.push_back(L'\0');
+    }
+    multi.push_back(L'\0'); // double NUL terminator for REG_MULTI_SZ
+    std::vector<uint8_t> bytes(multi.size() * sizeof(wchar_t), 0);
+    std::memcpy(bytes.data(), multi.data(), multi.size() * sizeof(wchar_t));
+
+    if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kSystemInformation, L"ComputerHardwareIds",
+            REG_MULTI_SZ, bytes, opt.dryRun))
+        report.applied.push_back("registry ComputerHardwareIds -> " + std::to_string(count)
+            + " CHIDs (" + first + ", ...)");
+    else
+        report.failed.push_back("registry ComputerHardwareIds: " + winError());
+}
+
+void spoofMac(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
+{
+    int done = 0;
+    for (const std::wstring& sub : regSubkeys(HKEY_LOCAL_MACHINE, kNetClass)) {
+        if (sub.size() != 4) continue;
+        bool digits = true;
+        for (wchar_t c : sub) if (c < L'0' || c > L'9') digits = false;
+        if (!digits) continue;
+
+        const std::wstring path = std::wstring(kNetClass) + L"\\" + sub;
+        std::wstring desc;
+        if (!regReadString(HKEY_LOCAL_MACHINE, path, L"DriverDesc", desc)) continue;
+
+        // 1.8: only real Ethernet/Wi-Fi hardware; virtual, VPN, Bluetooth,
+        // Wi-Fi Direct and debug adapters are left alone (kernel research rank 4).
+        if (!shouldSpoofNic(utf8(desc))) {
+            report.skipped.push_back("mac " + utf8(desc) + ": virtual/tunnel adapter, left alone");
+            continue;
+        }
+
+        // 1.8: keep the vendor OUI of the real NIC (universal) or its LAA bit;
+        // only the last 3 bytes change. A random 02: OUI is a spoof marker.
+        std::wstring current;
+        std::string mac;
+        if (regReadString(HKEY_LOCAL_MACHINE, path, L"NetworkAddress", current) && !current.empty()) {
+            mac = deriveMacFromOriginal(utf8(current), false);
+        } else {
+            // No override yet: derive from the permanent address if it is readable.
+            // 1.71: some drivers have no PermanentAddress value. Ask Windows for
+            // the live adapter MAC by NetCfgInstanceId so the vendor OUI is kept
+            // instead of falling back to a 02: locally administered address.
+            std::string original;
+            {
+                // PermanentAddress is a REG_SZ "AABBCCDDEEFF"-style string on some drivers.
+                std::wstring permanent;
+                if (regReadString(HKEY_LOCAL_MACHINE, path, L"PermanentAddress", permanent) && !permanent.empty())
+                    original = utf8(permanent);
+                if (original.empty()) {
+                    std::wstring instanceId;
+                    if (regReadString(HKEY_LOCAL_MACHINE, path, L"NetCfgInstanceId", instanceId) && !instanceId.empty())
+                        original = adapterMacForInstance(utf8(instanceId));
+                }
+            }
+            mac = original.empty() ? randomMac(false) : deriveMacFromOriginal(original, false);
+        }
+        if (!writeRegValue(backup, HKEY_LOCAL_MACHINE, path, L"NetworkAddress", REG_SZ,
+                stringBytes(widen(mac)), opt.dryRun)) {
+            report.failed.push_back("mac " + utf8(desc) + ": " + winError());
+            continue;
+        }
+        ++done;
+        report.applied.push_back("mac " + utf8(desc) + " -> " + macWithColons(mac)
+            + " (override; restart the adapter or reboot)");
+    }
+    if (done == 0 && report.failed.empty()) report.skipped.push_back("mac: no NIC class entries found");
+}
+
+// ---- volume serial ----------------------------------------------------------
+
+struct VolumeInfo {
+    wchar_t letter = 0;
+    uint32_t serial = 0;
+    uint32_t disk = 0;
+    uint64_t offset = 0;
+    std::vector<uint8_t> sector; // 512 byte boot sector
+};
+
+bool readVolumeInfo(wchar_t letter, VolumeInfo& out, std::string& error)
+{
+    const std::wstring volume = std::wstring(L"\\\\.\\") + letter + L":";
+    // 1.6: try read/write first (needed by --spoof), then fall back to a
+    // read-only handle so --list can report volume serials without elevation.
+    HANDLE handle = CreateFileW(volume.c_str(), GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        handle = CreateFileW(volume.c_str(), GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, nullptr);
+    }
+    if (handle == INVALID_HANDLE_VALUE) {
+        error = "open " + utf8(std::wstring(1, letter)) + ": " + winError();
+        return false;
+    }
+
+    alignas(4096) uint8_t buffer[512]{};
+
+    // Disk number and partition offset, used by the physical-drive fallback.
+    uint8_t extents[1024]{};
+    DWORD returned = 0;
+    uint32_t disk = 0;
+    uint64_t offset = 0;
+    if (DeviceIoControl(handle, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, nullptr, 0,
+            extents, sizeof(extents), &returned, nullptr) && returned >= sizeof(DISK_EXTENT)) {
+        uint32_t count = 0;
+        std::memcpy(&count, extents, sizeof(count));
+        if (count >= 1) {
+            DISK_EXTENT first{};
+            std::memcpy(&first, extents + sizeof(DWORD), sizeof(first));
+            disk = first.DiskNumber;
+            offset = first.StartingOffset.QuadPart;
+        }
+    }
+
+    LARGE_INTEGER zero{};
+    SetFilePointerEx(handle, zero, nullptr, FILE_BEGIN);
+    DWORD got = 0;
+    const bool readOk = ReadFile(handle, buffer, 512, &got, nullptr) && got == 512;
+    CloseHandle(handle);
+    if (!readOk) {
+        error = "read " + utf8(std::wstring(1, letter)) + ": " + winError();
+        return false;
+    }
+
+    // NTFS boot sector: OEM id at 0x03, serial at 0x48, 0x55AA signature at 0x1FE.
+    if (std::memcmp(buffer + 3, "NTFS    ", 8) != 0) {
+        error = utf8(std::wstring(1, letter)) + ": not NTFS, skipped";
+        return false;
+    }
+    if (buffer[510] != 0x55 || buffer[511] != 0xAA) {
+        error = utf8(std::wstring(1, letter)) + ": boot sector signature is invalid";
+        return false;
+    }
+
+    out.letter = letter;
+    out.serial = 0;
+    std::memcpy(&out.serial, buffer + 0x48, sizeof(out.serial));
+    out.disk = disk;
+    out.offset = offset;
+    out.sector.assign(buffer, buffer + 512);
+    return true;
+}
+
+bool readAlignedSector(HANDLE handle, uint64_t offset, std::vector<uint8_t>& sector)
+{
+    alignas(4096) uint8_t buffer[512]{};
+    LARGE_INTEGER position{};
+    position.QuadPart = static_cast<LONGLONG>(offset);
+    if (!SetFilePointerEx(handle, position, nullptr, FILE_BEGIN)) return false;
+    DWORD got = 0;
+    if (!ReadFile(handle, buffer, 512, &got, nullptr) || got != 512) return false;
+    sector.assign(buffer, buffer + 512);
+    return true;
+}
+
+bool writeAlignedSector(HANDLE handle, uint64_t offset, const std::vector<uint8_t>& sector)
+{
+    alignas(4096) uint8_t buffer[512]{};
+    std::memcpy(buffer, sector.data(), 512);
+    LARGE_INTEGER position{};
+    position.QuadPart = static_cast<LONGLONG>(offset);
+    if (!SetFilePointerEx(handle, position, nullptr, FILE_BEGIN)) return false;
+    DWORD written = 0;
+    if (!WriteFile(handle, buffer, 512, &written, nullptr) || written != 512) return false;
+    FlushFileBuffers(handle);
+    // Read the sector back so a silent short write or a driver that ignored
+    // the request is reported instead of counted as success.
+    std::vector<uint8_t> check;
+    if (!readAlignedSector(handle, offset, check)) return false;
+    return check.size() == 512 && std::memcmp(check.data(), sector.data(), 512) == 0;
+}
+
+// Writes the 512 byte boot sector back. Prefers a locked volume write; when the
+// volume is the running system disk and cannot be locked, writes the same
+// sector through the physical disk at the partition offset.
+bool writeBootSector(wchar_t letter, uint32_t disk, uint64_t offset,
+    const std::vector<uint8_t>& sector, std::string& error)
+{
+    if (sector.size() != 512) {
+        error = "sector is not 512 bytes";
+        return false;
+    }
+
+    const std::wstring volume = std::wstring(L"\\\\.\\") + letter + L":";
+    HANDLE handle = CreateFileW(volume.c_str(), GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, nullptr);
+    if (handle != INVALID_HANDLE_VALUE) {
+        DWORD bytes = 0;
+        const bool locked = DeviceIoControl(handle, FSCTL_LOCK_VOLUME, nullptr, 0, nullptr, 0, &bytes, nullptr) != FALSE;
+        bool ok = false;
+        if (locked) {
+            ok = writeAlignedSector(handle, 0, sector);
+            if (!ok) error = "volume write: " + winError();
+            DeviceIoControl(handle, FSCTL_UNLOCK_VOLUME, nullptr, 0, nullptr, 0, &bytes, nullptr);
+        }
+        CloseHandle(handle);
+        if (ok) return true;
+        if (!locked && error.empty()) error = "volume is in use, trying the physical disk";
+    }
+
+    const std::wstring physical = L"\\\\.\\PhysicalDrive" + std::to_wstring(disk);
+    HANDLE raw = CreateFileW(physical.c_str(), GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, nullptr);
+    if (raw == INVALID_HANDLE_VALUE) {
+        error = "open " + utf8(physical) + ": " + winError();
+        return false;
+    }
+    const bool ok = writeAlignedSector(raw, offset, sector);
+    if (!ok) error = "physical write: " + winError();
+    CloseHandle(raw);
+    return ok;
+}
+
+void spoofVolume(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
+{
+    const DWORD mask = GetLogicalDrives();
+    const wchar_t systemLetter = systemVolumeLetter();
+    for (wchar_t letter = L'C'; letter <= L'Z'; ++letter) {
+        if ((mask & (1u << (letter - L'A'))) == 0) continue;
+        const std::wstring root = std::wstring(1, letter) + L":\\";
+        if (GetDriveTypeW(root.c_str()) != DRIVE_FIXED) continue;
+        const std::string guard = volumeGuardNote(letter, systemLetter, opt.allowSystemVolume);
+        if (!guard.empty()) {
+            report.skipped.push_back(guard);
+            continue;
+        }
+
+        VolumeInfo info;
+        std::string error;
+        if (!readVolumeInfo(letter, info, error)) {
+            report.skipped.push_back("volume " + error);
+            continue;
+        }
+
+        uint32_t next = 0;
+        for (int attempt = 0; attempt < 8 && (next == 0 || next == info.serial); ++attempt) {
+            randomBytes(reinterpret_cast<uint8_t*>(&next), sizeof(next));
+        }
+        if (next == 0 || next == info.serial) next = info.serial ^ 0x5A5A5A5A;
+
+        const std::string label = utf8(std::wstring(1, letter)) + ":";
+        if (opt.dryRun) {
+            char text[96]{};
+            std::snprintf(text, sizeof(text), "%08X -> %08X", info.serial, next);
+            report.applied.push_back("volume " + label + " serial " + text + " (dry run)");
+            continue;
+        }
+
+        backup.recordBootSector(std::wstring(1, letter) + L":", info.disk, info.offset, info.sector);
+        // Persist the original sector before the raw write: a crash between
+        // the write and the end-of-run backup save would otherwise lose the
+        // only copy of the original serial.
+        if (!backup.save()) {
+            report.failed.push_back("volume " + label + ": cannot save backup before writing the boot sector");
+            continue;
+        }
+
+        // Re-read right before writing: if another tool changed the sector
+        // since the first read, stop instead of overwriting it blindly.
+        VolumeInfo current;
+        std::string currentError;
+        if (!readVolumeInfo(letter, current, currentError) || current.sector != info.sector) {
+            report.failed.push_back("volume " + label + ": boot sector changed while preparing the write");
+            continue;
+        }
+
+        std::vector<uint8_t> patched = info.sector;
+        std::memcpy(patched.data() + 0x48, &next, sizeof(next));
+        std::string writeError;
+        if (!writeBootSector(letter, info.disk, info.offset, patched, writeError)) {
+            report.failed.push_back("volume " + label + ": " + writeError);
+            continue;
+        }
+
+        VolumeInfo verify;
+        std::string verifyError;
+        if (!readVolumeInfo(letter, verify, verifyError) || verify.serial != next) {
+            report.failed.push_back("volume " + label + ": write did not stick (" + verifyError + ")");
+            continue;
+        }
+        char text[96]{};
+        std::snprintf(text, sizeof(text), "%08X -> %08X", info.serial, next);
+        report.applied.push_back("volume " + label + " serial " + text + " (visible after reboot/remount)");
+    }
+}
+
+void spoofHostname(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
+{
+    wchar_t current[MAX_COMPUTERNAME_LENGTH + 1]{};
+    DWORD size = MAX_COMPUTERNAME_LENGTH + 1;
+    std::wstring oldName;
+    if (GetComputerNameExW(ComputerNamePhysicalDnsHostname, current, &size)) oldName.assign(current, size);
+
+    const std::wstring next = randomHostname();
+    if (opt.dryRun) {
+        report.applied.push_back("hostname -> " + utf8(next) + " (dry run)");
+        return;
+    }
+    backup.recordHostname(oldName);
+    // 1.70: set DNS and NetBIOS names together so they never disagree.
+    const BOOL dnsOk = SetComputerNameExW(ComputerNamePhysicalDnsHostname, next.c_str());
+    const BOOL netbiosOk = SetComputerNameExW(ComputerNamePhysicalNetBIOS, next.c_str());
+    if (!dnsOk || !netbiosOk) {
+        report.failed.push_back("hostname: " + winError());
+        return;
+    }
+    report.applied.push_back("hostname " + utf8(oldName) + " -> " + utf8(next) + " (visible after reboot)");
+}
+
+// ---- restore ----------------------------------------------------------------
+
+void restoreRegistry(Backup& backup, SpoofReport& report)
+{
+    for (const auto& entry : backup.data["registry"]) {
+        const HKEY root = rootFromName(widen(entry.value("root", "HKLM")));
+        const std::wstring path = widen(entry.value("path", ""));
+        const std::wstring name = widen(entry.value("name", ""));
+        const int type = entry.value("type", 0);
+        const std::string label = entry.value("root", "") + "\\" + entry.value("path", "") + "\\" + entry.value("name", "");
+
+        bool ok = false;
+        if (type == 0) {
+            ok = regDelete(root, path, name);
+        } else {
+            const std::vector<uint8_t> bytes = hexDecode(entry.value("data", ""));
+            ok = regWrite(root, path, name, static_cast<DWORD>(type), bytes);
+        }
+        if (ok) report.applied.push_back("restored " + label);
+        else report.failed.push_back("restore " + label + ": " + winError());
+    }
+}
+
+void restoreBootSectors(Backup& backup, SpoofReport& report)
+{
+    for (const auto& entry : backup.data["boot_sectors"]) {
+        const std::string volume = entry.value("volume", "");
+        if (volume.empty()) continue;
+        const uint32_t disk = entry.value("disk", 0);
+        const uint64_t offset = entry.value("offset", 0);
+        const std::vector<uint8_t> sector = hexDecode(entry.value("sector", ""));
+        std::string error;
+        if (sector.size() != 512 || !writeBootSector(volume[0], disk, offset, sector, error)) {
+            report.failed.push_back("restore volume " + volume + ": " + (error.empty() ? "bad backup" : error));
+            continue;
+        }
+        report.applied.push_back("restored volume " + volume + " boot sector");
+    }
+}
+
+void restoreHostname(Backup& backup, SpoofReport& report)
+{
+    if (!backup.hasHostname()) return;
+    const std::wstring name = widen(backup.data["hostname"].get<std::string>());
+    const BOOL dnsOk = SetComputerNameExW(ComputerNamePhysicalDnsHostname, name.c_str());
+    const BOOL netbiosOk = SetComputerNameExW(ComputerNamePhysicalNetBIOS, name.c_str());
+    if (dnsOk && netbiosOk)
+        report.applied.push_back("restored hostname " + utf8(name) + " (visible after reboot)");
+    else
+        report.failed.push_back("restore hostname: " + winError());
+}
+
+// ---- reporting helpers ------------------------------------------------------
+
+std::string smbiosString(const std::vector<uint8_t>& blob, size_t stringsStart, size_t end, int index)
+{
+    if (index <= 0) return {};
+    size_t pos = stringsStart;
+    int current = 1;
+    while (pos < end && blob[pos] != 0) {
+        size_t stop = pos;
+        while (stop < end && blob[stop] != 0) ++stop;
+        if (current == index) return std::string(reinterpret_cast<const char*>(blob.data() + pos), stop - pos);
+        ++current;
+        pos = stop + 1;
+    }
+    return {};
+}
+
+void printSmbiosSummary()
+{
+    DWORD type = 0;
+    std::vector<uint8_t> blob;
+    if (!regRead(HKEY_LOCAL_MACHINE, kMssmbios, L"SMBiosData", type, blob) || blob.size() < 12) {
+        std::printf("  SMBIOS table        : not readable\n");
+        return;
+    }
+    uint32_t length = 0;
+    std::memcpy(&length, blob.data() + 4, sizeof(length));
+    const size_t end = (8 + static_cast<size_t>(length) < blob.size()) ? 8 + length : blob.size();
+
+    size_t pos = 8;
+    while (pos + 4 <= end) {
+        const uint8_t stype = blob[pos];
+        const uint8_t slen = blob[pos + 1];
+        if (slen < 4 || pos + slen > end) break;
+        size_t stringsStart = pos + slen;
+        size_t scan = stringsStart;
+        while (scan + 1 < end && !(blob[scan] == 0 && blob[scan + 1] == 0)) ++scan;
+        size_t next = (scan + 1 < end) ? scan + 2 : end;
+
+        if (stype == 1 && slen >= 0x19) {
+            std::string serial = smbiosString(blob, stringsStart, next, blob[pos + 0x07]);
+            std::string product = smbiosString(blob, stringsStart, next, blob[pos + 0x05]);
+            char uuid[64]{};
+            const uint8_t* u = blob.data() + pos + 0x08;
+            std::snprintf(uuid, sizeof(uuid),
+                "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X",
+                u[3], u[2], u[1], u[0], u[5], u[4], u[7], u[6], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
+            std::printf("  System product      : %s\n", product.empty() ? "(empty)" : product.c_str());
+            std::printf("  System serial       : %s\n", serial.empty() ? "(empty)" : serial.c_str());
+            std::printf("  System UUID         : %s\n", uuid);
+        } else if (stype == 2 && slen >= 0x0F) {
+            std::string serial = smbiosString(blob, stringsStart, next, blob[pos + 0x07]);
+            std::printf("  Baseboard serial    : %s\n", serial.empty() ? "(empty)" : serial.c_str());
+        } else if (stype == 3 && slen >= 0x0D) {
+            std::string serial = smbiosString(blob, stringsStart, next, blob[pos + 0x07]);
+            std::printf("  Chassis serial      : %s\n", serial.empty() ? "(empty)" : serial.c_str());
+        } else if (stype == 4 && slen >= 0x1A) {
+            uint64_t processorId = 0;
+            std::memcpy(&processorId, blob.data() + pos + 0x08, sizeof(processorId));
+            std::printf("  Processor ID        : %016llX\n", static_cast<unsigned long long>(processorId));
+        }
+        if (stype == 127) break;
+        pos = next;
+    }
+}
+
+void printVolumeSerials()
+{
+    const DWORD mask = GetLogicalDrives();
+    bool any = false;
+    for (wchar_t letter = L'C'; letter <= L'Z'; ++letter) {
+        if ((mask & (1u << (letter - L'A'))) == 0) continue;
+        const std::wstring root = std::wstring(1, letter) + L":\\";
+        if (GetDriveTypeW(root.c_str()) != DRIVE_FIXED) continue;
+        VolumeInfo info;
+        std::string error;
+        if (!readVolumeInfo(letter, info, error)) continue;
+        std::printf("  Volume %c: serial      : %08X\n", static_cast<char>(letter), info.serial);
+        any = true;
+    }
+    if (!any) std::printf("  Volume serials      : none readable\n");
+}
+
+void printMacs()
+{
+    for (const std::wstring& sub : regSubkeys(HKEY_LOCAL_MACHINE, kNetClass)) {
+        if (sub.size() != 4) continue;
+        const std::wstring path = std::wstring(kNetClass) + L"\\" + sub;
+        std::wstring desc;
+        if (!regReadString(HKEY_LOCAL_MACHINE, path, L"DriverDesc", desc)) continue;
+        std::wstring override;
+        const bool hasOverride = regReadString(HKEY_LOCAL_MACHINE, path, L"NetworkAddress", override);
+        std::printf("  NIC %-28s: %s\n", utf8(desc).c_str(),
+            hasOverride ? ("override " + macWithColons(utf8(override))).c_str() : "(hardware MAC)");
+    }
+}
+
+void printValue(const char* label, HKEY root, const wchar_t* path, const wchar_t* name)
+{
+    std::wstring value;
+    if (regReadString(root, path, name, value))
+        std::printf("  %-20s: %s\n", label, utf8(value).c_str());
+    else
+        std::printf("  %-20s: (not set)\n", label);
+}
+
+} // namespace
+
+wchar_t systemVolumeLetter()
+{
+    wchar_t dir[MAX_PATH]{};
+    const UINT n = GetWindowsDirectoryW(dir, MAX_PATH);
+    if (n >= 2 && dir[1] == L':') {
+        wchar_t c = dir[0];
+        if (c >= L'a' && c <= L'z') c = static_cast<wchar_t>(c - L'a' + L'A');
+        if (c >= L'A' && c <= L'Z') return c;
+    }
+    return L'C';
+}
+
+bool isSystemVolumeLetter(wchar_t letter, wchar_t systemLetter)
+{
+    auto up = [](wchar_t c) {
+        if (c >= L'a' && c <= L'z') return static_cast<wchar_t>(c - L'a' + L'A');
+        return c;
+    };
+    return up(letter) == up(systemLetter);
+}
+
+std::string volumeGuardNote(wchar_t letter, wchar_t systemLetter, bool allow)
+{
+    if (allow || !isSystemVolumeLetter(letter, systemLetter)) return "";
+    wchar_t up = letter;
+    if (up >= L'a' && up <= L'z') up = static_cast<wchar_t>(up - L'a' + L'A');
+    return "volume " + std::string(1, static_cast<char>(up))
+        + ": system volume skipped (use --allow-system-volume to write it)";
+}
+
+void applyBoundsTune(int originalYear, int originalMonth, int originalDay,
+    int& year, int& month, int& day)
+{
+    if (originalYear < 2005 || originalYear > 2030) return;
+    if (year < originalYear - 3) year = originalYear - 3;
+    if (year > originalYear + 3) year = originalYear + 3;
+    if (year < 2005) year = 2005;
+    if (year > 2030) year = 2030;
+    if (month < 1) month = 1;
+    if (month > 12) month = 12;
+    if (day < 1) day = 1;
+    if (day > 28) day = 28;
+    (void)originalMonth;
+    (void)originalDay;
+}
+
+SpoofReport runSpoof(const SpoofOptions& options, Backup& backup)
+{
+    SpoofReport report;
+    // 1.11: deterministic identity. Real hardware keeps the same anchors across
+    // sessions; rotating every value on each spoof looks like a wholesale
+    // rotation to a composite HWID scorer. The seed lives on disk; --new-identity
+    // rotates it on purpose, dry-run touches nothing.
+    struct SeedGuard {
+        bool active = false;
+        ~SeedGuard() { if (active) clearRandomSeed(); }
+    } seedGuard;
+    if (!options.dryRun) {
+        bool created = false;
+        const uint64_t seed = loadOrCreateIdentitySeed(options.newIdentity || options.guard, &created);
+        setRandomSeed(seed);
+        seedGuard.active = true;
+        char line[80]{};
+        std::snprintf(line, sizeof(line), "identity profile %016llx (%s)",
+            static_cast<unsigned long long>(seed), created ? "new" : "reused");
+        report.applied.push_back(line);
+    }
+    if (options.registry) spoofRegistryIds(backup, options, report);
+    if (options.smbios) {
+        const size_t failedBefore = report.failed.size();
+        spoofSmbios(backup, options, report);
+        // 1.3: regenerate CHIDs only when the SMBIOS patch itself succeeded, so
+        // the cached list never points at a table that was left alone.
+        if (report.failed.size() == failedBefore) {
+            std::string chidSeed;
+            DWORD seedType = 0;
+            std::vector<uint8_t> table;
+            if (regRead(HKEY_LOCAL_MACHINE, kMssmbios, L"SMBiosData", seedType, table)) {
+                // pull the type 1 serial as the identity seed
+                uint32_t tableLength = 0;
+                std::memcpy(&tableLength, table.data() + 4, sizeof(tableLength));
+                const size_t tableEnd = (8 + static_cast<size_t>(tableLength) < table.size()) ? 8 + tableLength : table.size();
+                size_t p = 8;
+                while (p + 4 <= tableEnd) {
+                    const uint8_t st = table[p], sl = table[p + 1];
+                    if (sl < 4 || p + sl > tableEnd) break;
+                    const size_t strings = p + sl;
+                    size_t scan = strings;
+                    while (scan + 1 < tableEnd && !(table[scan] == 0 && table[scan + 1] == 0)) ++scan;
+                    const size_t next = (scan + 1 < tableEnd) ? scan + 2 : tableEnd;
+                    if (st == 1 && sl >= 0x08) { chidSeed = smbiosString(table, strings, next, table[p + 0x07]); break; }
+                    if (st == 127) break;
+                    p = next;
+                }
+            }
+            spoofChid(backup, options, report, chidSeed);
+        }
+        else report.skipped.push_back("ComputerHardwareIds: skipped because the SMBIOS patch failed");
+    }
+    if (options.mac) spoofMac(backup, options, report);
+    if (options.volume) spoofVolume(backup, options, report);
+    if (options.hostname) spoofHostname(backup, options, report);
+
+    if (!options.dryRun) {
+        if (!backup.save()) report.failed.push_back("could not write backup to " + backup.path());
+    }
+    // 1.3: a dry run must be side-effect free: trace cleaning is skipped and
+    // only reported (research P0).
+    if (options.traces && options.dryRun) {
+        report.applied.push_back("traces: would clean temp, prefetch, DNS/ARP, RDP MRU and shell history (dry run)");
+    } else if (options.traces) {
+        std::vector<std::string> notes;
+        const int removed = cleanTraces(notes);
+        report.applied.push_back("traces: removed " + std::to_string(removed) + " files");
+        for (const std::string& note : notes) report.applied.push_back("traces: " + note);
+    }
+    // 1.9: launcher caches (Ubisoft / Riot / Epic / Discord / Xbox) that cache
+    // machine ids; only with traces or explicitly, and never in dry run.
+    if (options.cleanCaches && options.dryRun) {
+        report.applied.push_back("caches: would clean launcher caches (Ubisoft, Riot, Epic, Discord, Xbox) (dry run)");
+    } else if (options.cleanCaches) {
+        std::vector<std::string> notes;
+        const int removed = cleanLauncherCaches(notes);
+        report.applied.push_back("caches: removed " + std::to_string(removed) + " files");
+        for (const std::string& note : notes) report.applied.push_back("caches: " + note);
+    }
+    return report;
+}
+
+std::string identitySeedPath()
+{
+    return dataDir() + "\\identity.seed";
+}
+
+namespace {
+
+bool readIdentitySeedFile(uint64_t& out)
+{
+    std::ifstream in(identitySeedPath());
+    if (!in) return false;
+    std::string text;
+    in >> text;
+    if (text.empty() || text.size() > 16) return false;
+    uint64_t value = 0;
+    for (char c : text) {
+        int digit = -1;
+        if (c >= '0' && c <= '9') digit = c - '0';
+        else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') digit = c - 'A' + 10;
+        else return false;
+        value = (value << 4) | static_cast<uint64_t>(digit);
+    }
+    if (value == 0) return false;
+    out = value;
+    return true;
+}
+
+bool writeIdentitySeedFile(uint64_t seed)
+{
+    if (!ensureDir(dataDir())) return false;
+    const std::wstring tmp = widen(identitySeedPath() + ".tmp");
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) return false;
+        char buffer[32]{};
+        std::snprintf(buffer, sizeof(buffer), "%016llx", static_cast<unsigned long long>(seed));
+        out << buffer;
+        out.flush();
+        if (!out.good()) {
+            out.close();
+            DeleteFileW(tmp.c_str());
+            return false;
+        }
+    }
+    if (!MoveFileExW(tmp.c_str(), widen(identitySeedPath()).c_str(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
+uint64_t loadOrCreateIdentitySeed(bool rotate, bool* created)
+{
+    uint64_t seed = 0;
+    if (!rotate && readIdentitySeedFile(seed) && seed != 0) {
+        if (created) *created = false;
+        return seed;
+    }
+    seed = newRandomSeed();
+    if (seed == 0) seed = 0xA5A5A5A5A5A5A5A5ull;
+    writeIdentitySeedFile(seed);
+    if (created) *created = true;
+    return seed;
+}
+
+void clearIdentitySeed()
+{
+    DeleteFileW(widen(identitySeedPath()).c_str());
+}
+
+bool exportIdentityBundle(const std::string& path, std::string& error)
+{
+    uint64_t seed = 0;
+    if (!readIdentitySeedFile(seed)) {
+        error = "no identity profile yet - run --spoof once first";
+        return false;
+    }
+    std::ofstream out(widen(path), std::ios::binary | std::ios::trunc);
+    if (!out) {
+        error = "cannot write " + path;
+        return false;
+    }
+    char buffer[96]{};
+    std::snprintf(buffer, sizeof(buffer), "spectre-identity v1\nseed=%016llx\n",
+        static_cast<unsigned long long>(seed));
+    out << buffer;
+    out.flush();
+    if (!out.good()) {
+        error = "write failed for " + path;
+        return false;
+    }
+    return true;
+}
+
+bool importIdentityBundle(const std::string& path, std::string& error)
+{
+    std::ifstream in(widen(path));
+    if (!in) {
+        error = "cannot read " + path;
+        return false;
+    }
+    std::string line;
+    std::string seedText;
+    bool headerOk = false;
+    while (std::getline(in, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+        if (line == "spectre-identity v1") { headerOk = true; continue; }
+        if (line.rfind("seed=", 0) == 0) seedText = line.substr(5);
+    }
+    if (!headerOk) {
+        error = "missing spectre-identity v1 header";
+        return false;
+    }
+    if (seedText.size() != 16) {
+        error = "seed must be 16 hex chars";
+        return false;
+    }
+    uint64_t seed = 0;
+    for (char c : seedText) {
+        int digit = -1;
+        if (c >= '0' && c <= '9') digit = c - '0';
+        else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') digit = c - 'A' + 10;
+        else { error = "seed is not hex"; return false; }
+        seed = (seed << 4) | static_cast<uint64_t>(digit);
+    }
+    if (seed == 0) {
+        error = "seed cannot be zero";
+        return false;
+    }
+    if (!writeIdentitySeedFile(seed)) {
+        error = "cannot store the identity seed";
+        return false;
+    }
+    return true;
+}
+
+SpoofReport runRestore(Backup& backup)
+{
+    SpoofReport report;
+    if (!backup.exists()) {
+        report.failed.push_back("no backup found at " + backup.path());
+        return report;
+    }
+    backup.loadOrCreate();
+    restoreRegistry(backup, report);
+    restoreBootSectors(backup, report);
+    restoreHostname(backup, report);
+    if (report.ok()) {
+        backup.clearRestored();
+        clearIdentitySeed();
+        report.applied.push_back("stable identity profile cleared");
+    }
+    return report;
+}
+
+std::string restoreValuePreview(DWORD type, const std::vector<uint8_t>& bytes)
+{
+    if (type == 0) return "(not set)";
+    if (type == REG_SZ || type == REG_EXPAND_SZ) {
+        std::wstring text;
+        const size_t chars = bytes.size() / sizeof(wchar_t);
+        const wchar_t* raw = reinterpret_cast<const wchar_t*>(bytes.data());
+        for (size_t i = 0; i < chars && raw[i] != L'\0'; ++i) text.push_back(raw[i]);
+        std::string out = utf8(text);
+        if (out.empty()) return "(empty)";
+        if (out.size() > 64) out = out.substr(0, 61) + "...";
+        return out;
+    }
+    if (type == REG_DWORD && bytes.size() >= 4) {
+        uint32_t value = 0;
+        std::memcpy(&value, bytes.data(), sizeof(value));
+        return std::to_string(value);
+    }
+    if (type == REG_MULTI_SZ) {
+        std::string out;
+        const size_t chars = bytes.size() / sizeof(wchar_t);
+        const wchar_t* raw = reinterpret_cast<const wchar_t*>(bytes.data());
+        size_t pos = 0;
+        while (pos < chars && raw[pos] != L'\0') {
+            size_t stop = pos;
+            while (stop < chars && raw[stop] != L'\0') ++stop;
+            if (!out.empty()) out += " | ";
+            out += utf8(std::wstring(raw + pos, stop - pos));
+            pos = stop + 1;
+        }
+        if (out.empty()) return "(empty)";
+        if (out.size() > 64) out = out.substr(0, 61) + "...";
+        return out;
+    }
+    return std::to_string(bytes.size()) + " bytes";
+}
+
+SpoofReport previewRestore(Backup& backup)
+{
+    SpoofReport report;
+    if (!backup.exists()) {
+        report.failed.push_back("no backup found at " + backup.path());
+        return report;
+    }
+    backup.loadOrCreate();
+    for (const auto& entry : backup.data["registry"]) {
+        const HKEY root = rootFromName(widen(entry.value("root", "HKLM")));
+        const std::wstring path = widen(entry.value("path", ""));
+        const std::wstring name = widen(entry.value("name", ""));
+        const DWORD type = static_cast<DWORD>(entry.value("type", 0));
+        const std::vector<uint8_t> original = hexDecode(entry.value("data", ""));
+        const std::string label = entry.value("root", "") + "\\" + entry.value("path", "")
+            + "\\" + entry.value("name", "");
+        DWORD currentType = 0;
+        std::vector<uint8_t> current;
+        const bool exists = regRead(root, path, name, currentType, current);
+        if (type == 0) {
+            if (exists)
+                report.applied.push_back("would delete " + label + " (now "
+                    + restoreValuePreview(currentType, current) + ")");
+            else
+                report.skipped.push_back("already original " + label + " (not set)");
+            continue;
+        }
+        if (exists && currentType == type && current == original) {
+            report.skipped.push_back("already original " + label + ": "
+                + restoreValuePreview(type, original));
+        } else {
+            report.applied.push_back("would restore " + label + ": "
+                + (exists ? restoreValuePreview(currentType, current) : std::string("(not set)"))
+                + " -> " + restoreValuePreview(type, original));
+        }
+    }
+    for (const auto& entry : backup.data["boot_sectors"]) {
+        const std::string volume = entry.value("volume", "");
+        if (volume.empty()) continue;
+        const std::vector<uint8_t> sector = hexDecode(entry.value("sector", ""));
+        if (sector.size() < 0x4C) {
+            report.failed.push_back("restore volume " + volume + ": bad backup");
+            continue;
+        }
+        uint32_t originalSerial = 0;
+        std::memcpy(&originalSerial, sector.data() + 0x48, sizeof(originalSerial));
+        VolumeInfo current;
+        std::string error;
+        if (!readVolumeInfo(static_cast<wchar_t>(volume[0]), current, error)) {
+            report.failed.push_back("restore volume " + volume + ": " + error);
+            continue;
+        }
+        char before[16]{};
+        char after[16]{};
+        std::snprintf(before, sizeof(before), "%08X", current.serial);
+        std::snprintf(after, sizeof(after), "%08X", originalSerial);
+        if (current.serial == originalSerial)
+            report.skipped.push_back("already original volume " + volume + " serial " + before);
+        else
+            report.applied.push_back("would restore volume " + volume + " serial "
+                + std::string(before) + " -> " + after);
+    }
+    if (backup.hasHostname()) {
+        const std::string original = backup.data["hostname"].get<std::string>();
+        wchar_t current[MAX_COMPUTERNAME_LENGTH + 1]{};
+        DWORD size = MAX_COMPUTERNAME_LENGTH + 1;
+        const std::string now = GetComputerNameExW(ComputerNamePhysicalDnsHostname, current, &size)
+            ? utf8(std::wstring(current, size)) : std::string();
+        if (!now.empty() && _wcsicmp(widen(now).c_str(), widen(original).c_str()) == 0)
+            report.skipped.push_back("already original hostname " + now);
+        else
+            report.applied.push_back("would restore hostname "
+                + (now.empty() ? std::string("(unknown)") : now) + " -> " + original);
+    }
+    return report;
+}
+
+void printIdentifiers()
+{
+    printValue("MachineGuid", HKEY_LOCAL_MACHINE, kCryptography, L"MachineGuid");
+    printValue("HwProfileGuid", HKEY_LOCAL_MACHINE, kHwProfiles, L"HwProfileGuid");
+    printValue("ProductId", HKEY_LOCAL_MACHINE, kCurrentVersion, L"ProductId");
+    printValue("Setup Pid", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Setup", L"Pid");
+    printValue("SQM MachineId", HKEY_LOCAL_MACHINE, kSqmClient, L"MachineId");
+    printValue("WU SusClientId", HKEY_LOCAL_MACHINE, kWindowsUpdate, L"SusClientId");
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> key;
+        if (regRead(HKEY_LOCAL_MACHINE, kCurrentVersion, L"DigitalProductId", type, key) && !key.empty())
+            std::printf("  %-20s: present (%zu bytes)\n", "DigitalProductId", key.size());
+        else
+            std::printf("  %-20s: (not set)\n", "DigitalProductId");
+    }
+
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> chids;
+        if (regRead(HKEY_LOCAL_MACHINE, kSystemInformation, L"ComputerHardwareIds", type, chids) && !chids.empty()) {
+            const size_t chars = chids.size() / sizeof(wchar_t);
+            const wchar_t* text = reinterpret_cast<const wchar_t*>(chids.data());
+            int count = 0;
+            std::wstring first;
+            size_t pos = 0;
+            while (pos < chars && text[pos] != L'\0') {
+                size_t stop = pos;
+                while (stop < chars && text[stop] != L'\0') ++stop;
+                if (count == 0) first.assign(text + pos, stop - pos);
+                ++count;
+                pos = stop + 1;
+            }
+            if (count > 0)
+                std::printf("  %-20s: %d entries (%s%s)\n", "ComputerHardwareIds", count,
+                    utf8(first).c_str(), count > 1 ? ", ..." : "");
+            else
+                std::printf("  %-20s: (empty)\n", "ComputerHardwareIds");
+        } else {
+            std::printf("  %-20s: (not set)\n", "ComputerHardwareIds");
+        }
+    }
+
+    wchar_t host[MAX_COMPUTERNAME_LENGTH + 1]{};
+    DWORD size = MAX_COMPUTERNAME_LENGTH + 1;
+    if (GetComputerNameExW(ComputerNamePhysicalDnsHostname, host, &size))
+        std::printf("  %-20s: %s\n", "Hostname", utf8(std::wstring(host, size)).c_str());
+
+    printSmbiosSummary();
+    printVolumeSerials();
+    printMacs();
+}
+
+namespace {
+
+// Deletes a key and every child key below it, best effort. Returns the number
+// of keys removed.
+int deleteKeyTree(HKEY parent, const std::wstring& path)
+{
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(parent, path.c_str(), 0, KEY_ALL_ACCESS, &key) != ERROR_SUCCESS) return 0;
+    int removed = 0;
+    for (;;) {
+        wchar_t name[512]{};
+        DWORD length = 512;
+        if (RegEnumKeyExW(key, 0, name, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+        removed += deleteKeyTree(key, name);
+    }
+    RegCloseKey(key);
+    if (RegDeleteKeyExW(parent, path.c_str(), KEY_WOW64_64KEY, 0) == ERROR_SUCCESS) ++removed;
+    return removed;
+}
+
+// Deletes every value under a key except the MRU list headers.
+int clearMruValues(HKEY root, const std::wstring& path)
+{
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(root, path.c_str(), 0, KEY_ALL_ACCESS, &key) != ERROR_SUCCESS) return 0;
+    std::vector<std::wstring> names;
+    for (DWORD index = 0;; ++index) {
+        wchar_t name[512]{};
+        DWORD length = 512;
+        if (RegEnumValueW(key, index, name, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+        if (_wcsicmp(name, L"MRUList") == 0 || _wcsicmp(name, L"MRUListEx") == 0) continue;
+        names.emplace_back(name);
+    }
+    int deleted = 0;
+    for (const std::wstring& name : names)
+        if (RegDeleteValueW(key, name.c_str()) == ERROR_SUCCESS) ++deleted;
+    RegCloseKey(key);
+    return deleted;
+}
+
+int clearAllValues(HKEY root, const std::wstring& path)
+{
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(root, path.c_str(), 0, KEY_ALL_ACCESS, &key) != ERROR_SUCCESS) return 0;
+    std::vector<std::wstring> names;
+    for (DWORD index = 0;; ++index) {
+        wchar_t name[512]{};
+        DWORD length = 512;
+        if (RegEnumValueW(key, index, name, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+        names.emplace_back(name);
+    }
+    int deleted = 0;
+    for (const std::wstring& name : names)
+        if (RegDeleteValueW(key, name.c_str()) == ERROR_SUCCESS) ++deleted;
+    RegCloseKey(key);
+    return deleted;
+}
+
+} // namespace
+
+namespace {
+
+std::string trimmed(const std::string& text)
+{
+    size_t a = 0, b = text.size();
+    while (a < b && (text[a] == ' ' || text[a] == '\0')) ++a;
+    while (b > a && (text[b - 1] == ' ' || text[b - 1] == '\0')) --b;
+    return text.substr(a, b - a);
+}
+
+void addAuditEntry(std::vector<AuditEntry>& out, const std::string& label, const std::string& value)
+{
+    AuditEntry entry;
+    entry.label = label;
+    entry.value = value;
+    entry.present = !value.empty();
+    out.push_back(entry);
+}
+
+} // namespace
+
+std::vector<AuditEntry> collectAudit()
+{
+    std::vector<AuditEntry> out;
+    auto regString = [&](const std::string& label, HKEY root, const wchar_t* path, const wchar_t* name) {
+        std::wstring value;
+        addAuditEntry(out, label, regReadString(root, path, name, value) ? utf8(value) : "");
+    };
+    regString("registry MachineGuid", HKEY_LOCAL_MACHINE, kCryptography, L"MachineGuid");
+    regString("registry HwProfileGuid", HKEY_LOCAL_MACHINE, kHwProfiles, L"HwProfileGuid");
+    regString("registry ProductId", HKEY_LOCAL_MACHINE, kCurrentVersion, L"ProductId");
+    regString("registry Setup Pid", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Setup", L"Pid");
+    regString("registry SQM MachineId", HKEY_LOCAL_MACHINE, kSqmClient, L"MachineId");
+    regString("registry SusClientId", HKEY_LOCAL_MACHINE, kWindowsUpdate, L"SusClientId");
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> duid;
+        if (regRead(HKEY_LOCAL_MACHINE, kTcpip6, L"Dhcpv6DUID", type, duid) && !duid.empty())
+            addAuditEntry(out, "registry Dhcpv6DUID", std::to_string(duid.size()) + " bytes (" + hexEncode(duid).substr(0, 12) + "...)");
+        else
+            addAuditEntry(out, "registry Dhcpv6DUID", "");
+    }
+    regString("registry ComputerHardwareId", HKEY_LOCAL_MACHINE, kSystemInformation, L"ComputerHardwareId");
+    regString("registry BIOSReleaseDate", HKEY_LOCAL_MACHINE, kSystemInformation, L"BIOSReleaseDate");
+    regString("registry SystemManufacturer", HKEY_LOCAL_MACHINE, kSystemInformation, L"SystemManufacturer");
+    regString("registry SystemProductName", HKEY_LOCAL_MACHINE, kSystemInformation, L"SystemProductName");
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> key;
+        if (regRead(HKEY_LOCAL_MACHINE, kCurrentVersion, L"DigitalProductId", type, key) && !key.empty())
+            addAuditEntry(out, "registry DigitalProductId", std::to_string(key.size()) + " bytes (activation blob)");
+        else
+            addAuditEntry(out, "registry DigitalProductId", "");
+    }
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> chids;
+        std::string summary;
+        if (regRead(HKEY_LOCAL_MACHINE, kSystemInformation, L"ComputerHardwareIds", type, chids) && !chids.empty()) {
+            const size_t chars = chids.size() / sizeof(wchar_t);
+            const wchar_t* text = reinterpret_cast<const wchar_t*>(chids.data());
+            int count = 0;
+            std::wstring first;
+            size_t pos = 0;
+            while (pos < chars && text[pos] != L'\0') {
+                size_t stop = pos;
+                while (stop < chars && text[stop] != L'\0') ++stop;
+                if (count == 0) first.assign(text + pos, stop - pos);
+                ++count;
+                pos = stop + 1;
+            }
+            if (count > 0) {
+                // UUID version nibble of the first entry, i.e. char 15 of "{XXXXXXXX-XXXX-V...}".
+                const std::string f = utf8(first);
+                const char ver = f.size() > 15 ? f[15] : '?';
+                summary = std::to_string(count) + " entries (" + f.substr(0, 9) + "..., v" + std::string(1, ver)
+                    + (ver == '5' ? " shape ok" : ver == '4' ? " v4 anomaly" : " unknown shape") + ")";
+            }
+        }
+        addAuditEntry(out, "ComputerHardwareIds", summary);
+    }
+
+    // SMBIOS cached table in the registry (what Win32_ComputerSystemProduct /
+    // Win32_BaseBoard read after a reboot). Firmware-backed, so [h] would be
+    // wrong: it is changed by spectre -> label starts with "smbios".
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> blob;
+        if (regRead(HKEY_LOCAL_MACHINE, kMssmbios, L"SMBiosData", type, blob) && blob.size() >= 12) {
+            uint32_t length = 0;
+            std::memcpy(&length, blob.data() + 4, sizeof(length));
+            const size_t tableEnd = (8 + static_cast<size_t>(length) < blob.size()) ? 8 + length : blob.size();
+            size_t pos = 8;
+            std::string sysSerial, boardSerial, chassisSerial, uuidText, memSerial, memPart, oemStrings;
+            int memCount = 0;
+            while (pos + 4 <= tableEnd) {
+                const uint8_t stype = blob[pos];
+                const uint8_t slen = blob[pos + 1];
+                if (slen < 4 || pos + slen > tableEnd) break;
+                const size_t stringsStart = pos + slen;
+                size_t scan = stringsStart;
+                while (scan + 1 < tableEnd && !(blob[scan] == 0 && blob[scan + 1] == 0)) ++scan;
+                const size_t next = (scan + 1 < tableEnd) ? scan + 2 : tableEnd;
+                if (stype == 1 && slen >= 0x19) {
+                    sysSerial = smbiosString(blob, stringsStart, next, blob[pos + 0x07]);
+                    const uint8_t* u = blob.data() + pos + 0x08;
+                    char uuid[64]{};
+                    std::snprintf(uuid, sizeof(uuid),
+                        "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X",
+                        u[3], u[2], u[1], u[0], u[5], u[4], u[7], u[6], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
+                    uuidText = uuid;
+                } else if (stype == 2 && slen >= 0x0F) {
+                    boardSerial = smbiosString(blob, stringsStart, next, blob[pos + 0x07]);
+                } else if (stype == 3 && slen >= 0x0D) {
+                    chassisSerial = smbiosString(blob, stringsStart, next, blob[pos + 0x07]);
+                } else if (stype == 17 && slen >= 0x1B) {
+                    // Memory Device: 18 Serial Number (string), 19 Asset Tag, 1A Part Number.
+                    ++memCount;
+                    if (memSerial.empty()) memSerial = smbiosString(blob, stringsStart, next, blob[pos + 0x18]);
+                    if (memPart.empty()) memPart = smbiosString(blob, stringsStart, next, blob[pos + 0x1A]);
+                } else if (stype == 11 && slen >= 0x05) {
+                    // OEM Strings: 04 Count.
+                    oemStrings = std::to_string(blob[pos + 0x04]) + " strings";
+                }
+                if (stype == 127) break;
+                pos = next;
+            }
+            // 1.8: live firmware table (GetSystemFirmwareTable 'RSMB') vs the
+            // cached registry copy. Both are read-only; a mismatch is the best
+            // explanation of why a user-mode spoof still looks unchanged to WMI.
+            {
+                const UINT fwSize = GetSystemFirmwareTable('RSMB', 0, nullptr, 0);
+                if (fwSize >= 12) {
+                    std::vector<uint8_t> fw(fwSize);
+                    const UINT got = GetSystemFirmwareTable('RSMB', 0, fw.data(), fwSize);
+                    if (got >= 12) {
+                        fw.resize(got);
+                        uint32_t fl = 0;
+                        std::memcpy(&fl, fw.data() + 4, sizeof(fl));
+                        const size_t fend = (8 + static_cast<size_t>(fl) < fw.size()) ? 8 + fl : fw.size();
+                        std::string fwUuid, fwSerial;
+                        size_t fp = 8;
+                        while (fp + 4 <= fend) {
+                            const uint8_t st = fw[fp], sl = fw[fp + 1];
+                            if (sl < 4 || fp + sl > fend) break;
+                            const size_t ss = fp + sl;
+                            size_t scan = ss;
+                            while (scan + 1 < fend && !(fw[scan] == 0 && fw[scan + 1] == 0)) ++scan;
+                            const size_t nx = (scan + 1 < fend) ? scan + 2 : fend;
+                            if (st == 1 && sl >= 0x19) {
+                                fwSerial = smbiosString(fw, ss, nx, fw[fp + 0x07]);
+                                const uint8_t* u = fw.data() + fp + 0x08;
+                                char ub[64]{};
+                                std::snprintf(ub, sizeof(ub),
+                                    "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X",
+                                    u[3], u[2], u[1], u[0], u[5], u[4], u[7], u[6], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
+                                fwUuid = ub;
+                                break;
+                            }
+                            if (st == 127) break;
+                            fp = nx;
+                        }
+                        addAuditEntry(out, "hw firmware SMBIOS UUID", fwUuid);
+                        addAuditEntry(out, "hw firmware SMBIOS serial", fwSerial);
+                        if (!fwUuid.empty() && !uuidText.empty() && fwUuid != uuidText)
+                            addAuditEntry(out, "smbios cache vs firmware", "DIFFERS (cache " + uuidText + " vs fw " + fwUuid + ")");
+                        else if (!fwUuid.empty() && fwUuid == uuidText)
+                            addAuditEntry(out, "smbios cache vs firmware", "same");
+                    }
+                }
+            }
+            addAuditEntry(out, "smbios System UUID", uuidText);
+            addAuditEntry(out, "smbios System serial", sysSerial);
+            addAuditEntry(out, "smbios Baseboard serial", boardSerial);
+            addAuditEntry(out, "smbios Chassis serial", chassisSerial);
+            addAuditEntry(out, "smbios Memory serial", memSerial);
+            addAuditEntry(out, "smbios Memory part", memPart);
+            addAuditEntry(out, "smbios OEM strings", oemStrings);
+        } else {
+            addAuditEntry(out, "smbios System UUID", "");
+            addAuditEntry(out, "smbios System serial", "");
+            addAuditEntry(out, "smbios Baseboard serial", "");
+            addAuditEntry(out, "smbios Chassis serial", "");
+            addAuditEntry(out, "smbios Memory serial", "");
+            addAuditEntry(out, "smbios Memory part", "");
+            addAuditEntry(out, "smbios OEM strings", "");
+        }
+    }
+
+    // Volume serials (NTFS boot sector, read-only fallback) + physical disk
+    // storage descriptor (vendor / product / revision). The storage descriptor
+    // comes from the drive firmware and is what kernel spoofers filter.
+    {
+        const DWORD mask = GetLogicalDrives();
+        for (wchar_t letter = L'C'; letter <= L'Z'; ++letter) {
+            if ((mask & (1u << (letter - L'A'))) == 0) continue;
+            const std::wstring root = std::wstring(1, letter) + L":\\";
+            if (GetDriveTypeW(root.c_str()) != DRIVE_FIXED) continue;
+            VolumeInfo info;
+            std::string error;
+            std::string value;
+            if (readVolumeInfo(letter, info, error)) {
+                char buf[24]{};
+                std::snprintf(buf, sizeof(buf), "%08X", info.serial);
+                value = buf;
+            }
+            addAuditEntry(out, std::string("Volume ") + static_cast<char>(letter) + ":", value);
+        }
+    }
+
+    // Hardware/firmware identifiers read straight from the OS. spectre in user
+    // mode never changes these; kernel/EFI spoofers (btbd/hwid, mutante,
+    // negativespoofer, EASY-HWID-SPOOFER) hook or patch these layers instead.
+    {
+        // Physical disk serial + storage descriptor via read-only IOCTLs.
+        for (int disk = 0; disk < 8; ++disk) {
+            const std::wstring path = L"\\\\.\\PhysicalDrive" + std::to_wstring(disk);
+            HANDLE handle = CreateFileW(path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                OPEN_EXISTING, 0, nullptr);
+            if (handle == INVALID_HANDLE_VALUE) continue;
+            std::vector<uint8_t> buffer(1024, 0);
+            DWORD returned = 0;
+            if (DeviceIoControl(handle, IOCTL_STORAGE_QUERY_PROPERTY, nullptr, 0, buffer.data(),
+                    static_cast<DWORD>(buffer.size()), &returned, nullptr)
+                && returned >= sizeof(STORAGE_DEVICE_DESCRIPTOR)) {
+                STORAGE_DEVICE_DESCRIPTOR desc{};
+                std::memcpy(&desc, buffer.data(), sizeof(desc));
+                auto copyField = [&](DWORD offset) {
+                    std::string out;
+                    if (offset == 0 || offset >= returned) return out;
+                    size_t end = offset;
+                    while (end < returned && buffer[end] != 0) ++end;
+                    out.assign(reinterpret_cast<const char*>(buffer.data() + offset), end - offset);
+                    return out;
+                };
+                const std::string label = storageDeviceLabel(copyField(desc.VendorIdOffset),
+                    copyField(desc.ProductIdOffset), copyField(desc.ProductRevisionOffset));
+                if (!label.empty()) addAuditEntry(out, "disk" + std::to_string(disk) + " storage", label);
+                if (desc.SerialNumberOffset && desc.SerialNumberOffset < returned) {
+                    const std::string serial = copyField(desc.SerialNumberOffset);
+                    if (!serial.empty()) addAuditEntry(out, "disk" + std::to_string(disk) + " serial", serial);
+                }
+            }
+            CloseHandle(handle);
+        }
+        // USBSTOR device serials (disk & usb, kernel spoofers hook this key/IOCTL).
+        for (const std::wstring& sub : regSubkeys(HKEY_LOCAL_MACHINE,
+                 L"SYSTEM\\CurrentControlSet\\Enum\\USBSTOR")) {
+            if (sub.rfind(L"Disk&Ven_", 0) != 0) continue;
+            const std::wstring path = std::wstring(L"SYSTEM\\CurrentControlSet\\Enum\\USBSTOR\\") + sub;
+            for (const std::wstring& instance : regSubkeys(HKEY_LOCAL_MACHINE, path)) {
+                std::wstring friendly;
+                if (regReadString(HKEY_LOCAL_MACHINE, path + L"\\" + instance, L"FriendlyName", friendly))
+                    addAuditEntry(out, "hw USB disk", utf8(friendly));
+                else
+                    addAuditEntry(out, "hw USB disk", utf8(sub));
+            }
+        }
+        // SMBIOS BIOS vendor/version (type 0) is firmware-backed; read from cache.
+        DWORD type = 0;
+        std::vector<uint8_t> blob;
+        if (regRead(HKEY_LOCAL_MACHINE, kMssmbios, L"SMBiosData", type, blob) && blob.size() >= 12) {
+            uint32_t length = 0;
+            std::memcpy(&length, blob.data() + 4, sizeof(length));
+            const size_t tableEnd = (8 + static_cast<size_t>(length) < blob.size()) ? 8 + length : blob.size();
+            size_t pos = 8;
+            while (pos + 4 <= tableEnd) {
+                const uint8_t stype = blob[pos];
+                const uint8_t slen = blob[pos + 1];
+                if (slen < 4 || pos + slen > tableEnd) break;
+                const size_t stringsStart = pos + slen;
+                size_t scan = stringsStart;
+                while (scan + 1 < tableEnd && !(blob[scan] == 0 && blob[scan + 1] == 0)) ++scan;
+                const size_t next = (scan + 1 < tableEnd) ? scan + 2 : tableEnd;
+                if (stype == 0 && slen >= 0x12) {
+                    const std::string vendor = smbiosString(blob, stringsStart, next, blob[pos + 0x04]);
+                    const std::string version = smbiosString(blob, stringsStart, next, blob[pos + 0x05]);
+                    std::string bios = vendor;
+                    if (!version.empty()) { if (!bios.empty()) bios += ' '; bios += version; }
+                    addAuditEntry(out, "hw BIOS", bios);
+                    break;
+                }
+                if (stype == 127) break;
+                pos = next;
+            }
+        }
+    }
+
+    // MAC overrides per NIC class key.
+    for (const std::wstring& sub : regSubkeys(HKEY_LOCAL_MACHINE, kNetClass)) {
+        if (sub.size() != 4) continue;
+        const std::wstring path = std::wstring(kNetClass) + L"\\" + sub;
+        std::wstring desc;
+        if (!regReadString(HKEY_LOCAL_MACHINE, path, L"DriverDesc", desc)) continue;
+        std::wstring override;
+        const bool hasOverride = regReadString(HKEY_LOCAL_MACHINE, path, L"NetworkAddress", override);
+        addAuditEntry(out, "NIC " + utf8(desc), hasOverride ? macWithColons(utf8(override)) : "(hardware MAC)");
+    }
+
+    wchar_t host[MAX_COMPUTERNAME_LENGTH + 1]{};
+    DWORD size = MAX_COMPUTERNAME_LENGTH + 1;
+    if (GetComputerNameExW(ComputerNamePhysicalDnsHostname, host, &size))
+        addAuditEntry(out, "Hostname", utf8(std::wstring(host, size)));
+
+    // 1.10: Easy Anti-Cheat (EOS) on-disk and registry trace artifacts
+    // (docs/EAC-RESEARCH.md, sources pinned in jhon2f/fortnite-ac-reversal
+    // docs/58_cleaner_ban_traces.md). Read-only: presence and size only.
+    {
+        const std::wstring eacRoot = L"SOFTWARE\\WOW6432Node\\EasyAntiCheat_EOS";
+        std::vector<std::wstring> subkeys = regSubkeys(HKEY_LOCAL_MACHINE, eacRoot);
+        if (!subkeys.empty()) {
+            std::string summary;
+            for (const std::wstring& sub : subkeys) {
+                if (!summary.empty()) summary += ", ";
+                summary += sub.empty() ? "(values)" : utf8(sub);
+            }
+            addAuditEntry(out, "trace EAC registry", summary);
+        } else {
+            addAuditEntry(out, "trace EAC registry", "");
+        }
+        struct ValueProbe { const char* label; const wchar_t* path; const wchar_t* name; };
+        const ValueProbe probes[] = {
+            { "trace EAC ErrRpt_LastInitTime", L"SOFTWARE\\WOW6432Node\\EasyAntiCheat_EOS", L"ErrRpt_LastInitTime" },
+            { "trace EAC ProductsInstalled", L"SOFTWARE\\WOW6432Node\\EasyAntiCheat_EOS", L"ProductsInstalled" },
+            { "trace EAC QuoteKeyStatus", L"SOFTWARE\\WOW6432Node\\EasyAntiCheat_EOS\\Attestation", L"QuoteKeyStatus" },
+            { "trace EAC TPM quote key", L"SYSTEM\\CurrentControlSet\\Services\\Tpm\\PlatformQuoteKeys", L"EacQuoteKey" },
+        };
+        for (const ValueProbe& probe : probes) {
+            DWORD type = 0;
+            std::vector<uint8_t> data;
+            std::string value;
+            if (regRead(HKEY_LOCAL_MACHINE, probe.path, probe.name, type, data) && !data.empty()) {
+                if (type == REG_DWORD && data.size() == 4) {
+                    uint32_t n = 0;
+                    std::memcpy(&n, data.data(), sizeof(n));
+                    value = std::to_string(n);
+                } else if (type == REG_QWORD && data.size() == 8) {
+                    uint64_t n = 0;
+                    std::memcpy(&n, data.data(), sizeof(n));
+                    char buf[32]{};
+                    std::snprintf(buf, sizeof(buf), "0x%llX", static_cast<unsigned long long>(n));
+                    value = buf;
+                } else if (type == REG_SZ || type == REG_MULTI_SZ) {
+                    std::wstring text;
+                    if (regReadString(HKEY_LOCAL_MACHINE, probe.path, probe.name, text)) value = utf8(text);
+                }
+                if (value.empty()) value = std::to_string(data.size()) + " bytes";
+            }
+            addAuditEntry(out, probe.label, value);
+        }
+        auto envDir = [](const wchar_t* name) {
+            wchar_t buffer[MAX_PATH]{};
+            const DWORD n = GetEnvironmentVariableW(name, buffer, MAX_PATH);
+            return n ? std::wstring(buffer, n) : std::wstring();
+        };
+        struct DirProbe { const char* label; std::wstring path; };
+        const std::wstring local = envDir(L"LOCALAPPDATA");
+        const std::wstring appdata = envDir(L"APPDATA");
+        std::vector<DirProbe> dirs = {
+            { "trace EAC ProgramData", L"C:\\ProgramData\\EasyAntiCheat_EOS" },
+            { "trace EAC logs", L"C:\\ProgramData\\Epic\\EasyAntiCheat\\Logs" },
+            { "trace EAC local cache", local + L"\\EasyAntiCheat_EOS" },
+            { "trace Fortnite logs", local + L"\\FortniteGame\\Saved\\Logs" },
+            { "trace Fortnite crashes", local + L"\\FortniteGame\\Saved\\Crashes" },
+            { "trace Fortnite webcache", local + L"\\FortniteGame\\Saved\\WebCache" },
+            { "trace Epic device id cache", local + L"\\EpicGamesLauncher\\Saved\\DeviceIdCache" },
+        };
+        for (const DirProbe& probe : dirs) {
+            if (probe.path.size() <= 12) continue;
+            const DWORD attrs = GetFileAttributesW(probe.path.c_str());
+            if (attrs == INVALID_FILE_ATTRIBUTES) { addAuditEntry(out, probe.label, ""); continue; }
+            int files = 0;
+            std::error_code ec;
+            if (attrs & FILE_ATTRIBUTE_DIRECTORY) {
+                std::filesystem::recursive_directory_iterator it(std::filesystem::path(probe.path),
+                    std::filesystem::directory_options::skip_permission_denied, ec);
+                const std::filesystem::recursive_directory_iterator end;
+                for (; it != end && !ec && files < 10000; it.increment(ec))
+                    if (it->is_regular_file(ec)) ++files;
+            } else {
+                files = 1;
+            }
+            addAuditEntry(out, probe.label, files > 0 ? std::to_string(files) + " files" : "");
+        }
+    }
+
+    // Hardware/OS facts a fingerprinter reads through WMI, TPM or system calls.
+    // User-mode spectre never changes these; they are listed so the user sees
+    // the part that survives a user-mode spoof.
+    {
+        SYSTEM_INFO si{};
+        GetNativeSystemInfo(&si);
+        addAuditEntry(out, "hw CPU cores", std::to_string(si.dwNumberOfProcessors));
+        wchar_t windowsDir[MAX_PATH]{};
+        if (GetWindowsDirectoryW(windowsDir, MAX_PATH)) addAuditEntry(out, "hw Windows dir", utf8(windowsDir));
+        OSVERSIONINFOW version{};
+        version.dwOSVersionInfoSize = sizeof(version);
+#pragma warning(push)
+#pragma warning(disable : 4996)
+        if (GetVersionExW(&version)) {
+            addAuditEntry(out, "hw Windows build",
+                std::to_string(version.dwMajorVersion) + "." + std::to_string(version.dwMinorVersion));
+        }
+#pragma warning(pop)
+        std::wstring productName;
+        if (regReadString(HKEY_LOCAL_MACHINE, kCurrentVersion, L"ProductName", productName))
+            addAuditEntry(out, "hw OS edition", utf8(productName));
+        std::wstring installId;
+        if (regReadString(HKEY_LOCAL_MACHINE, kCurrentVersion, L"InstallDate", installId)) {
+            // numeric REG_DWORD read as string fails; handled below
+        }
+        DWORD type = 0;
+        std::vector<uint8_t> installDate;
+        if (regRead(HKEY_LOCAL_MACHINE, kCurrentVersion, L"InstallDate", type, installDate) && type == REG_DWORD
+            && installDate.size() == 4) {
+            uint32_t seconds = 0;
+            std::memcpy(&seconds, installDate.data(), sizeof(seconds));
+            addAuditEntry(out, "hw Windows install", std::to_string(seconds));
+        }
+    }
+    return out;
+}
+
+std::vector<uint8_t> randomDuids(size_t size)
+{
+    std::vector<uint8_t> out(size, 0);
+    if (size > 0) randomBytes(out.data(), size);
+    return out;
+}
+
+int cleanLauncherCaches(std::vector<std::string>& notes)
+{
+    auto envPath = [](const wchar_t* name) {
+        wchar_t buffer[MAX_PATH]{};
+        const DWORD n = GetEnvironmentVariableW(name, buffer, MAX_PATH);
+        return n ? utf8(std::wstring(buffer, n)) : std::string();
+    };
+    const std::string local = envPath(L"LOCALAPPDATA");
+    const std::string appdata = envPath(L"APPDATA");
+    std::vector<std::string> dirs;
+    if (!local.empty() && local.size() > 10) {
+        dirs.push_back(local + "\\UbisoftGameLauncher\\cache");
+        dirs.push_back(local + "\\Riot Games\\Riot Client\\Cache");
+        dirs.push_back(local + "\\EpicGamesLauncher\\Saved\\WebCache");
+        dirs.push_back(local + "\\FortniteGame\\Saved\\PersistentDownloadDir\\WebCache");
+        dirs.push_back(local + "\\FortniteGame\\Saved\\Logs");
+        dirs.push_back(local + "\\FortniteGame\\Saved\\Crashes");
+        dirs.push_back(local + "\\Discord\\Cache");
+        dirs.push_back(local + "\\Packages\\Microsoft.XboxApp_8wekyb3d8bbwe\\LocalState\\Cache");
+    }
+    if (!appdata.empty() && appdata.size() > 10) {
+        dirs.push_back(appdata + "\\Discord\\Cache");
+        dirs.push_back(appdata + "\\Discord\\Code Cache");
+    }
+    int removed = 0;
+    for (const std::string& dir : dirs) {
+        std::error_code ec;
+        const std::filesystem::path root = std::filesystem::path(widen(dir));
+        if (!std::filesystem::exists(root, ec)) continue;
+        int inDir = 0;
+        std::filesystem::recursive_directory_iterator it(root,
+            std::filesystem::directory_options::skip_permission_denied, ec);
+        const std::filesystem::recursive_directory_iterator end;
+        for (; it != end && !ec; it.increment(ec)) {
+            std::error_code removeEc;
+            if (it->is_regular_file(removeEc) && std::filesystem::remove(it->path(), removeEc)) ++inDir;
+        }
+        if (inDir > 0) notes.push_back(dir + ": " + std::to_string(inDir) + " files");
+        removed += inDir;
+    }
+    return removed;
+}
+
+int cleanTraces(std::vector<std::string>& notes)
+{
+    std::vector<std::string> dirs;
+    auto envPath = [](const wchar_t* name) {
+        wchar_t buffer[MAX_PATH]{};
+        const DWORD n = GetEnvironmentVariableW(name, buffer, MAX_PATH);
+        return n ? utf8(std::wstring(buffer, n)) : std::string();
+    };
+
+    for (const auto& candidate : { envPath(L"TEMP"), envPath(L"LOCALAPPDATA") + "\\Temp" })
+        if (!candidate.empty()) dirs.push_back(candidate);
+    dirs.push_back("C:\\Windows\\Temp");
+    dirs.push_back("C:\\Windows\\Prefetch");
+    const std::string recent = envPath(L"APPDATA") + "\\Microsoft\\Windows\\Recent";
+    if (!recent.empty() && recent.size() > 30) dirs.push_back(recent);
+    const std::string local = envPath(L"LOCALAPPDATA");
+    if (!local.empty() && local.size() > 10) {
+        dirs.push_back(local + "\\D3DSCache");
+        dirs.push_back(local + "\\CrashDumps");
+        dirs.push_back(local + "\\Microsoft\\Windows\\WER\\ReportArchive");
+        dirs.push_back(local + "\\Microsoft\\Windows\\WER\\ReportQueue");
+        // 1.10: Fortnite / Epic / EAC trace folders (docs/EAC-RESEARCH.md).
+        dirs.push_back(local + "\\FortniteGame\\Saved\\Logs");
+        dirs.push_back(local + "\\FortniteGame\\Saved\\Crashes");
+        dirs.push_back(local + "\\FortniteGame\\Saved\\WebCache");
+        dirs.push_back(local + "\\EpicGamesLauncher\\Saved\\Logs");
+        dirs.push_back(local + "\\EasyAntiCheat_EOS\\Cache");
+    }
+    const std::string programData = envPath(L"ProgramData");
+    if (!programData.empty() && programData.size() > 5) {
+        dirs.push_back(programData + "\\Epic\\EpicGamesLauncher\\Data\\Logs");
+        dirs.push_back(programData + "\\Epic\\EasyAntiCheat\\Logs");
+    }
+
+    int removed = 0;
+    for (const std::string& dir : dirs) {
+        std::error_code ec;
+        const std::filesystem::path root = std::filesystem::path(widen(dir));
+        if (!std::filesystem::exists(root, ec)) continue;
+        int inDir = 0;
+        std::filesystem::recursive_directory_iterator it(root,
+            std::filesystem::directory_options::skip_permission_denied, ec);
+        const std::filesystem::recursive_directory_iterator end;
+        for (; it != end && !ec; it.increment(ec)) {
+            std::error_code removeEc;
+            if (it->is_regular_file(removeEc) && std::filesystem::remove(it->path(), removeEc)) ++inDir;
+        }
+        if (inDir > 0) notes.push_back(dir + ": " + std::to_string(inDir) + " files");
+        removed += inDir;
+    }
+
+    // Explorer thumbnail / icon cache: only the cache files, not the directory.
+    if (!local.empty() && local.size() > 10) {
+        const std::filesystem::path explorerDir = std::filesystem::path(widen(local)) / L"Microsoft" / L"Windows" / L"Explorer";
+        std::error_code ec;
+        if (std::filesystem::exists(explorerDir, ec)) {
+            int inDir = 0;
+            for (const auto& entry : std::filesystem::directory_iterator(explorerDir,
+                    std::filesystem::directory_options::skip_permission_denied, ec)) {
+                const std::wstring name = entry.path().filename().wstring();
+                const bool cache = (name.rfind(L"thumbcache_", 0) == 0 || name.rfind(L"iconcache_", 0) == 0)
+                    && entry.path().extension() == L".db";
+                if (!cache) continue;
+                std::error_code removeEc;
+                if (std::filesystem::remove(entry.path(), removeEc)) ++inDir;
+            }
+            if (inDir > 0) notes.push_back("thumbnail cache: " + std::to_string(inDir) + " files");
+            removed += inDir;
+        }
+    }
+
+    if (runHidden(L"ipconfig /flushdns")) notes.push_back("DNS cache flushed");
+    if (runHidden(L"netsh interface ip delete arpcache")) notes.push_back("ARP cache cleared");
+
+    // Explorer / shell history.
+    struct MruTarget { const char* label; const wchar_t* path; };
+    const MruTarget mruTargets[] = {
+        { "RDP history", L"Software\\Microsoft\\Terminal Server Client\\Default" },
+        { "Run dialog history", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RunMRU" },
+        { "RecentDocs history", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RecentDocs" },
+    };
+    for (const MruTarget& target : mruTargets) {
+        const int entries = clearMruValues(HKEY_CURRENT_USER, target.path);
+        if (entries > 0) notes.push_back(std::string(target.label) + ": " + std::to_string(entries) + " entries");
+    }
+
+    // MountPoints2: one key per drive / share the user opened.
+    {
+        const std::wstring path = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MountPoints2";
+        HKEY key = nullptr;
+        int entries = 0;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, KEY_ALL_ACCESS, &key) == ERROR_SUCCESS) {
+            std::vector<std::wstring> subs;
+            for (DWORD index = 0;; ++index) {
+                wchar_t name[512]{};
+                DWORD length = 512;
+                if (RegEnumKeyExW(key, index, name, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+                subs.emplace_back(name);
+            }
+            for (const std::wstring& sub : subs)
+                if (deleteKeyTree(key, sub) > 0) ++entries;
+            RegCloseKey(key);
+        }
+        if (entries > 0) notes.push_back("MountPoints2: " + std::to_string(entries) + " entries");
+    }
+
+    // UserAssist: ROT13-encoded list of launched programs (each child key holds a
+    // Count subkey with the run data).
+    {
+        const std::wstring path = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\UserAssist";
+        const int entries = deleteKeyTree(HKEY_CURRENT_USER, path) > 0 ? 1 : 0;
+        if (entries > 0) notes.push_back("UserAssist history cleared");
+    }
+
+    // BAM (Background Activity Moderator): last-executed binaries per user SID.
+    {
+        const std::wstring path = L"SYSTEM\\CurrentControlSet\\Services\\bam\\State\\UserSettings";
+        int entries = 0;
+        for (const std::wstring& sid : regSubkeys(HKEY_LOCAL_MACHINE, path))
+            entries += clearAllValues(HKEY_LOCAL_MACHINE, path + L"\\" + sid);
+        if (entries > 0) notes.push_back("BAM history: " + std::to_string(entries) + " entries");
+    }
+
+    // NetworkList: one key per network profile / signature seen by the machine
+    // (SSID, gateway MAC, first/last connected timestamps). Usage history only.
+    {
+        struct NetTarget { const char* label; const wchar_t* path; };
+        const NetTarget netTargets[] = {
+            { "NetworkList profiles", L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\NetworkList\\Profiles" },
+            { "NetworkList signatures (unmanaged)", L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\NetworkList\\Signatures\\Unmanaged" },
+            { "NetworkList signatures (managed)", L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\NetworkList\\Signatures\\Managed" },
+        };
+        for (const NetTarget& target : netTargets) {
+            HKEY key = nullptr;
+            int entries = 0;
+            if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, target.path, 0, KEY_ALL_ACCESS, &key) == ERROR_SUCCESS) {
+                std::vector<std::wstring> subs;
+                for (DWORD index = 0;; ++index) {
+                    wchar_t name[512]{};
+                    DWORD length = 512;
+                    if (RegEnumKeyExW(key, index, name, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+                    subs.emplace_back(name);
+                }
+                for (const std::wstring& sub : subs)
+                    if (deleteKeyTree(key, sub) > 0) ++entries;
+                RegCloseKey(key);
+            }
+            if (entries > 0)
+                notes.push_back(std::string(target.label) + ": " + std::to_string(entries) + " entries");
+        }
+    }
+
+    // Event logs: Application and System only. Security is left alone.
+    for (const wchar_t* log : { L"Application", L"System" }) {
+        HANDLE handle = OpenEventLogW(nullptr, log);
+        if (!handle) continue;
+        if (ClearEventLogW(handle, nullptr))
+            notes.push_back(std::string("event log ") + utf8(log) + " cleared");
+        CloseEventLog(handle);
+    }
+    return removed;
+}
+
+} // namespace spectre
