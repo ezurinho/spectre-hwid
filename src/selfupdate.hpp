@@ -10,6 +10,21 @@ namespace spectre {
 // downloads the new spectre.exe plus SHA256SUMS.txt, verifies the checksum and
 // swaps the exe in place (the running file is renamed to .old first, so a
 // failed swap can be rolled back by the user).
+// 1.64: what to do about an interrupted update, decided purely from what
+// exists on disk. The swap is rename/rename; a crash between the two renames
+// leaves the exe missing with either the staged .new or the previous .old
+// still present.
+enum class RecoveryPlan { Nothing, RestoreNew, RestoreOld };
+inline RecoveryPlan recoveryPlan(bool exeExists, bool newExists, bool oldExists) {
+    if (exeExists) return RecoveryPlan::Nothing;
+    if (newExists) return RecoveryPlan::RestoreNew;
+    if (oldExists) return RecoveryPlan::RestoreOld;
+    return RecoveryPlan::Nothing;
+}
+
+// 1.64: startup recovery for a crashed update swap (see recoveryPlan).
+void recoverInterruptedUpdate();
+
 struct UpdateInfo {
     std::string current;   // "1.3"
     std::string latest;    // "1.4" (empty when the lookup failed)

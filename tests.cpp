@@ -377,6 +377,10 @@ static void testAuditHelpers()
         CHECK(auditHistoryTrend({ { 7, 51, "clean" } }, 10) == 0);  // single
         CHECK(auditHistoryTrend(hst, 2) == 62 - 90);      // newest minus oldest of the window
         CHECK(auditHistoryTrend(hst, 10) == 62 - 40);     // whole history
+        CHECK(spectre::recoveryPlan(true, true, true) == spectre::RecoveryPlan::Nothing);
+        CHECK(spectre::recoveryPlan(false, true, true) == spectre::RecoveryPlan::RestoreNew);
+        CHECK(spectre::recoveryPlan(false, false, true) == spectre::RecoveryPlan::RestoreOld);
+        CHECK(spectre::recoveryPlan(false, false, false) == spectre::RecoveryPlan::Nothing);
         CHECK(!confirmWindowOpen(0ULL, 1000ULL, 4000ULL));            // not armed
         CHECK(!confirmWindowOpen(1000ULL, 1000ULL, 0ULL));            // zero window disables
         CHECK(confirmWindowOpen(1000ULL, 1000ULL, 4000ULL));          // same tick: open
@@ -1255,7 +1259,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.63");
+    CHECK(std::string(versionString()) == "1.64");
 
     // 1.23: backup integrity (pure helpers).
     {

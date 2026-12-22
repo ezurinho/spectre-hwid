@@ -3673,6 +3673,7 @@ int renderGui(const std::string& dir)
 
 int runGui()
 {
+    spectre::recoverInterruptedUpdate(); // 1.64: heal an interrupted update swap
     SetProcessDPIAware();
     enableProcessDarkMode();
     for (int i = 0; i < BrCount; ++i) gBrush[i] = CreateSolidBrush(gColor[i]);

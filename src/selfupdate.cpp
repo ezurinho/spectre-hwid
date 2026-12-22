@@ -7,14 +7,18 @@
 #include <bcrypt.h>
 
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <cstring>
 #include <vector>
 
 namespace spectre {
 
+
+
 const char* versionString()
 {
-    return "1.63";
+    return "1.64";
 }
 
 namespace {
@@ -513,6 +517,25 @@ bool applyUpdate(const UpdateInfo& info, std::string& message)
         return false;
     }
 
+    // 1.64: re-hash the staged file from disk right before the swap; the
+    // bytes in memory were verified, but a bad write already proved it can
+    // lie (written == size is not corruption-free).
+    std::string staged;
+    {
+        std::ifstream in(newPath, std::ios::binary);
+        staged.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    if (staged.size() < 2 || staged[0] != 'M' || staged[1] != 'Z') {
+        DeleteFileW(newPath.c_str());
+        message = "the staged update is not a Windows executable (MZ header missing)";
+        return false;
+    }
+    if (lower(::spectre::sha256Hex(staged)) != expected) {
+        DeleteFileW(newPath.c_str());
+        message = "the staged update no longer matches its checksum; re-run the update";
+        return false;
+    }
+
     DeleteFileW(oldPath.c_str());
     if (!MoveFileExW(exePath.c_str(), oldPath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
         DeleteFileW(newPath.c_str());
@@ -527,6 +550,32 @@ bool applyUpdate(const UpdateInfo& info, std::string& message)
     }
     message = "updated " + info.current + " -> " + info.latest + ", previous exe kept as spectre.exe.old";
     return true;
+}
+
+// 1.64: interrupted-swap recovery, called once at startup. Decides with the
+// pure plan, acts with MoveFileEx; never touches a healthy install.
+void recoverInterruptedUpdate() {
+    wchar_t module[MAX_PATH]{};
+    if (!GetModuleFileNameW(nullptr, module, MAX_PATH)) return;
+    const std::wstring exePath(module);
+    const std::wstring newPath = exePath + L".new";
+    const std::wstring oldPath = exePath + L".old";
+    const auto exists = [](const std::wstring& path) {
+        DWORD attrs = GetFileAttributesW(path.c_str());
+        return attrs != INVALID_FILE_ATTRIBUTES;
+    };
+    switch (recoveryPlan(exists(exePath), exists(newPath), exists(oldPath))) {
+        case RecoveryPlan::RestoreNew:
+            MoveFileExW(newPath.c_str(), exePath.c_str(), MOVEFILE_REPLACE_EXISTING);
+            DeleteFileW(oldPath.c_str());
+            break;
+        case RecoveryPlan::RestoreOld:
+            MoveFileExW(oldPath.c_str(), exePath.c_str(), MOVEFILE_REPLACE_EXISTING);
+            DeleteFileW(newPath.c_str());
+            break;
+        case RecoveryPlan::Nothing:
+            break;
+    }
 }
 
 } // namespace spectre
