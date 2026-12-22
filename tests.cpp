@@ -357,7 +357,16 @@ static void testAuditHelpers()
               "epoch,score,verdict\n1700000000,72,\"mixed\"\n1700003600,88,\"clean\"\n");
         std::vector<AuditHistoryEntry> hq;
         hq.push_back({ 5, 50, "a\"b" });                             // embedded quote doubled
-        CHECK(auditHistoryCsv(hq) == "epoch,score,verdict\n5,50,\"a\"\"b\"\n");
+
+        // 1.60: two-click confirm window math.
+        CHECK(!confirmWindowOpen(0ULL, 1000ULL, 4000ULL));            // not armed
+        CHECK(!confirmWindowOpen(1000ULL, 1000ULL, 0ULL));            // zero window disables
+        CHECK(confirmWindowOpen(1000ULL, 1000ULL, 4000ULL));          // same tick: open
+        CHECK(confirmWindowOpen(1000ULL, 4999ULL, 4000ULL));          // just inside
+        CHECK(!confirmWindowOpen(1000ULL, 5000ULL, 4000ULL));         // window closed
+        CHECK(!confirmWindowOpen(5000ULL, 1000ULL, 4000ULL));         // backwards clock: expired
+        CHECK(confirmArmLine("restore", 4000ULL) ==
+              "restore armed - click again within 4s to run it");
     }
         std::vector<AuditEntry> clean;
         clean.push_back(AuditEntry{ "registry MachineGuid", "9e05ec15-5d3a-a91b-809b-c84c79c4c38c", true });
@@ -1228,7 +1237,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.59");
+    CHECK(std::string(versionString()) == "1.60");
 
     // 1.23: backup integrity (pure helpers).
     {

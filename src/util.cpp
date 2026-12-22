@@ -1238,6 +1238,17 @@ std::string chipTipFor(const std::string& chipText)
     return {};
 }
 
+bool confirmWindowOpen(unsigned long long armedTick, unsigned long long nowTick, unsigned long long windowMs) {
+    if (armedTick == 0 || windowMs == 0) return false;
+    if (nowTick < armedTick) return false;
+    return nowTick - armedTick < windowMs;
+}
+
+std::string confirmArmLine(const std::string& action, unsigned long long windowMs) {
+    return action + " armed - click again within " + std::to_string(windowMs / 1000ULL) +
+           "s to run it";
+}
+
 std::string historyActionLabel(const std::string& action)
 {
     if (action == "restore") return "restore";

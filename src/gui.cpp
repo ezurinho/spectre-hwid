@@ -33,6 +33,8 @@ constexpr int kIdDryRun = 102;
 constexpr int kIdSpoof = 103;
 constexpr int kIdClean = 104;
 constexpr int kIdRestore = 105;
+// 1.60: how long a destructive button stays armed for the second click.
+constexpr unsigned long long kConfirmWindowMs = 4000;
 constexpr int kIdRefresh = 106;
 constexpr int kIdExit = 107;
 constexpr int kIdLog = 108;
@@ -229,6 +231,9 @@ struct GuiState {
     // chip, kept until the app restarts (the history file only grows).
     std::vector<int> scoreSpark;
     bool scoreSparkLoaded = false;
+    // 1.60: GetTickCount64() of the first click on a destructive button; 0 not armed.
+    unsigned long long restoreArmTick = 0;
+    unsigned long long cleanArmTick = 0;
     // 1.27: backup slots panel.
     HWND slotCombo = nullptr;
     HWND btnSlotSave = nullptr;
@@ -1231,9 +1236,32 @@ void drawButton(const DRAWITEMSTRUCT* item, const GuiState& state)
             border = BrHairline;
             text = BrMutedDisabled;
         } else {
-            fill = hover ? BrDangerSubtle : BrWindow;
-            border = hover ? BrDanger : BrHairline;
-            text = BrDanger;
+            // 1.60: an armed destructive button paints filled danger until the
+            // second click or the window closes.
+            const bool armedRestore = roleFor(static_cast<int>(item->CtlID)) == RoleDanger &&
+                                      confirmWindowOpen(state.restoreArmTick, GetTickCount64(), kConfirmWindowMs);
+            const bool armedClean = roleFor(static_cast<int>(item->CtlID)) == RoleDanger &&
+                                    confirmWindowOpen(state.cleanArmTick, GetTickCount64(), kConfirmWindowMs);
+            const bool armed = (state.restoreArmTick != 0 || state.cleanArmTick != 0) &&
+                               (armedRestore || armedClean) &&
+                               (item->CtlID == kIdRestore || item->CtlID == kIdClean);
+            if (armed) {
+                const bool whichRestore = item->CtlID == kIdRestore;
+                const unsigned long long armTick = whichRestore ? state.restoreArmTick : state.cleanArmTick;
+                if (confirmWindowOpen(armTick, GetTickCount64(), kConfirmWindowMs)) {
+                    fill = BrDanger;
+                    border = BrDanger;
+                    text = BrWindow;
+                } else {
+                    fill = hover ? BrDangerSubtle : BrWindow;
+                    border = hover ? BrDanger : BrHairline;
+                    text = BrDanger;
+                }
+            } else {
+                fill = hover ? BrDangerSubtle : BrWindow;
+                border = hover ? BrDanger : BrHairline;
+                text = BrDanger;
+            }
         }
     } else {
         if (disabled) {
@@ -2531,8 +2559,28 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         if (id == kIdPreview) { runAction(hwnd, *state, "dry"); return 0; }
-        if (id == kIdClean) { runAction(hwnd, *state, "clean"); return 0; }
-        if (id == kIdRestore) { runAction(hwnd, *state, "restore"); return 0; }
+        if (id == kIdClean) { // 1.60: two-click confirm on a destructive action
+            const unsigned long long now = GetTickCount64();
+            if (!confirmWindowOpen(state->cleanArmTick, now, kConfirmWindowMs)) {
+                state->cleanArmTick = now;
+                appendLog(state->log, "[i] " + confirmArmLine("clean traces", kConfirmWindowMs));
+                return 0;
+            }
+            state->cleanArmTick = 0;
+            runAction(hwnd, *state, "clean");
+            return 0;
+        }
+        if (id == kIdRestore) { // 1.60: two-click confirm on a destructive action
+            const unsigned long long now = GetTickCount64();
+            if (!confirmWindowOpen(state->restoreArmTick, now, kConfirmWindowMs)) {
+                state->restoreArmTick = now;
+                appendLog(state->log, "[i] " + confirmArmLine("restore", kConfirmWindowMs));
+                return 0;
+            }
+            state->restoreArmTick = 0;
+            runAction(hwnd, *state, "restore");
+            return 0;
+        }
         if (id == kIdRefresh) { fillProfiles(*state); updateSummaryAndControls(hwnd, *state); return 0; }
         if (id == kIdUpdate) {
             if (state->updateBusy) return 0;

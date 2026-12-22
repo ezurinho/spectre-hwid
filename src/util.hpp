@@ -173,6 +173,13 @@ std::string restoreAgeLine(long long nowEpoch, long long lastEpoch);
 
 // 1.44: click hint for a status chip (empty = no hint). Pure.
 std::string chipTipFor(const std::string& chipText);
+// 1.60: destructive buttons (restore, clean traces) arm on the first click
+// and run only on a second click inside the window. The armed tick is
+// GetTickCount64() of the first click; 0 means not armed. A backwards clock
+// (now < armed) reads as expired.
+bool confirmWindowOpen(unsigned long long armedTick, unsigned long long nowTick, unsigned long long windowMs);
+// 1.60: the log line naming the arm: "<action> armed - click again within Ns to run it".
+std::string confirmArmLine(const std::string& action, unsigned long long windowMs);
 
 // 1.40: action label for chips and summaries: restore/spoof/verify become
 // single words with a stable capitalisation; unknown actions pass through.
