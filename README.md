@@ -616,10 +616,12 @@ Read-only: `--list`, `--audit`, `--audit-json`, `--doctor`, `--verify`, `--backu
   `C:\ProgramData\Spectre\backup.json`.
 - Repeated spoofs keep the first backup, so `--restore` always returns to the pre-Spectre state.
 - `--dry-run` prints every value it would write and touches nothing.
-- Volume write path: locks the volume and writes through it; if the volume is the running system
-  volume and cannot be locked, it writes the same 512-byte sector through `\\.\PhysicalDriveN`
-  at the partition offset, then re-reads the sector and checks the serial.
-  A non-NTFS volume or bad `55 AA` signature is skipped.
+- Volume write path: the original boot sector is persisted to `backup.json` before the write, the
+  sector is re-read right before writing (abort if it changed), then the volume is locked and
+  written through it; if the volume is the running system volume and cannot be locked, it writes
+  the same 512-byte sector through `\\.\PhysicalDriveN` at the partition offset. Every write is
+  read back and compared, and the serial is re-read afterwards. The new serial shows up after a
+  reboot/remount. A non-NTFS volume or bad `55 AA` signature is skipped.
 - SMBIOS patching only overwrites bytes inside existing fields. Structure lengths, string lengths
   and string indices never change, so the table still parses.
 
@@ -648,7 +650,8 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
 - Version: **1.63** (audit history tools: sparkline tooltip, CSV export, stats, last N, trend). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 1/2/3/4/11/17), the validator,
   audit helpers, UUID v4/v5 shape and vectors, MAC OUI helpers, CHID derivation, serial/product-id
-  generators and hex encoding. They do not touch the registry or disk.
+  generators and hex encoding. They do not touch the registry or the real `%ProgramData%\Spectre`
+  folder: file-path tests run against a throwaway `SPECTRE_DATA_DIR` under `%TEMP%`.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
 - Release asset checksums are generated at release time; the root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe` and the matching `docs/renders/spectre-1.63-*.png`).
-- Test count: `build\spectre-tests.exe` prints `1853 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `1877 checks, 0 failures`.

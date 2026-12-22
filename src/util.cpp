@@ -510,7 +510,6 @@ std::string deriveMacFromOriginal(const std::string& original, bool colon)
 {
     uint8_t mac[6]{};
     if (!parseMac(original, mac)) return randomMac(colon);
-    const bool multicast = macIsMulticast(mac);
     const bool laa = macIsLocallyAdministered(mac);
     for (int attempt = 0; attempt < 16; ++attempt) {
         uint8_t next[6]{};
@@ -524,7 +523,6 @@ std::string deriveMacFromOriginal(const std::string& original, bool colon)
         }
         // Preserve OUI semantics: universal stays universal, LAA stays LAA,
         // multicast is never produced (physical NICs are unicast).
-        next[0] = static_cast<uint8_t>((next[0] & 0xFE) | (multicast ? 0 : 0));
         if (laa) next[0] = static_cast<uint8_t>(next[0] | 0x02);
         else next[0] = static_cast<uint8_t>(next[0] & ~0x02);
         next[0] = static_cast<uint8_t>(next[0] & 0xFE);
@@ -778,14 +776,14 @@ std::string doctorChipLine(int passed, int total)
 void saveDoctorStamp(int passed, int total)
 {
     ensureDir(dataDir());
-    std::ofstream out(widen(dataDir() + "\doctor-last.txt"), std::ios::binary | std::ios::trunc);
+    std::ofstream out(widen(dataDir() + "\\doctor-last.txt"), std::ios::binary | std::ios::trunc);
     if (!out) return;
     out << passed << ' ' << total << ' ' << std::time(nullptr);
 }
 
 bool loadDoctorStamp(int& passed, int& total, long long& epoch)
 {
-    std::ifstream in(widen(dataDir() + "\doctor-last.txt"));
+    std::ifstream in(widen(dataDir() + "\\doctor-last.txt"));
     if (!in) return false;
     long long p = 0, tt = 0, e = 0;
     if (!(in >> p >> tt >> e)) return false;
@@ -911,7 +909,7 @@ void appendSpoofHistory(const std::string& timestamp, const std::string& action,
 
 long long lastVerifyEpoch()
 {
-    std::ifstream in(widen(dataDir() + "\verify-last.txt"));
+    std::ifstream in(widen(dataDir() + "\\verify-last.txt"));
     if (!in) return 0;
     long long epoch = 0;
     in >> epoch;
@@ -920,7 +918,7 @@ long long lastVerifyEpoch()
 
 std::string spoofHistoryPath()
 {
-    return dataDir() + "\history.log";
+    return dataDir() + "\\history.log";
 }
 
 std::vector<SpoofHistoryEntry> parseSpoofHistory(const std::string& text)
@@ -1204,6 +1202,7 @@ std::string verifyDeviceClass(const std::string& label)
     if (label.rfind("Volume", 0) == 0) return "volume";
     if (label.rfind("NIC", 0) == 0) return "mac";
     if (label.rfind("registry", 0) == 0) return "registry";
+    if (label.rfind("ComputerHardwareIds", 0) == 0) return "registry";
     if (label.rfind("Hostname", 0) == 0) return "hostname";
     return "other";
 }
@@ -1368,7 +1367,14 @@ std::vector<AuditEntry> parseAuditSnapshotText(const std::string& text)
         std::string value;
         const size_t vcur = readString(valuePos + 7, value);
         if (vcur == std::string::npos) break;
-        out.push_back(AuditEntry{label, value, !auditValueMissing(value)});
+        bool present = !auditValueMissing(value);
+        const size_t presentPos = text.find("\"present\"", vcur);
+        if (presentPos != std::string::npos) {
+            const size_t truePos = text.find("true", presentPos);
+            const size_t falsePos = text.find("false", presentPos);
+            present = truePos != std::string::npos && (falsePos == std::string::npos || truePos < falsePos);
+        }
+        out.push_back(AuditEntry{label, value, present});
         pos = vcur;
     }
     return out;
@@ -1548,7 +1554,7 @@ std::vector<DoctorCheck> collectDoctorChecks()
     // against a snapshot that exists and was recently measured.
     {
         const bool snapshot = std::filesystem::exists(std::filesystem::path(
-            widen(dataDir() + "\audit-last.json")));
+            widen(dataDir() + "\\audit-last.json")));
         const long long last = lastVerifyEpoch();
         const long long now = static_cast<long long>(std::time(nullptr));
         const bool stale = last > 0 && (now - last) > 7 * 24 * 3600LL;

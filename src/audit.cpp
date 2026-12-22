@@ -267,8 +267,9 @@ bool auditHistoryParse(const std::string& line, AuditHistoryEntry* out)
 {
     long long epoch = 0;
     int score = 0;
-    char verdict[32]{};
-    if (std::sscanf(line.c_str(), "%lld %d %31s", &epoch, &score, verdict) != 3) return false;
+    std::string verdict;
+    std::istringstream in(line);
+    if (!(in >> epoch >> score >> verdict) || verdict.empty()) return false;
     if (score < 0) score = 0;
     if (score > 100) score = 100;
     AuditHistoryEntry entry;
