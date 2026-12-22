@@ -358,7 +358,17 @@ static void testAuditHelpers()
         std::vector<AuditHistoryEntry> hq;
         hq.push_back({ 5, 50, "a\"b" });                             // embedded quote doubled
 
-        // 1.60: two-click confirm window math.
+
+        // 1.61: history stats.
+        const AuditHistoryStats empty = auditHistoryStats({});
+        CHECK(empty.count == 0 && empty.best == 0 && empty.last == 0 && empty.avg == 0);
+        std::vector<AuditHistoryEntry> hst;
+        hst.push_back({ 1, 40, "mixed" });
+        hst.push_back({ 2, 90, "clean" });
+        hst.push_back({ 3, 62, "mixed" });        // sum 192, avg 64
+        const AuditHistoryStats st = auditHistoryStats(hst);
+        CHECK(st.count == 3 && st.best == 90 && st.last == 62 && st.avg == 64);
+        CHECK(auditHistoryStats({ { 7, 51, "clean" } }).avg == 51);
         CHECK(!confirmWindowOpen(0ULL, 1000ULL, 4000ULL));            // not armed
         CHECK(!confirmWindowOpen(1000ULL, 1000ULL, 0ULL));            // zero window disables
         CHECK(confirmWindowOpen(1000ULL, 1000ULL, 4000ULL));          // same tick: open
@@ -1237,7 +1247,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.60");
+    CHECK(std::string(versionString()) == "1.61");
 
     // 1.23: backup integrity (pure helpers).
     {

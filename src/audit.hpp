@@ -92,6 +92,15 @@ std::string scoreSparkStats(const std::vector<int>& bars);
 // spreadsheets. The header row always reads epoch,score,verdict; entries keep
 // their stored order (oldest first). Empty history still yields the header.
 std::string auditHistoryCsv(const std::vector<AuditHistoryEntry>& history);
+// 1.61: summary numbers over the recorded history. Empty history reports
+// count 0 and every number 0; best/last are the max and the most recent score.
+struct AuditHistoryStats {
+    size_t count = 0;
+    int best = 0;
+    int last = 0;
+    int avg = 0; // half-up rounded
+};
+AuditHistoryStats auditHistoryStats(const std::vector<AuditHistoryEntry>& history);
 
 // True when the value is a spoofable-id placeholder we never want to print
 // as if it were a real identifier (empty or the "(...)" markers).

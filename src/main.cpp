@@ -73,6 +73,7 @@ void usage()
         "  spectre --audit-score          record the current realism score and print the trend\n"
         "  spectre --audit-reset          clear the stored audit score history\n"
         "  spectre --audit-export FILE    write the score history as CSV\n"
+        "  spectre --audit-stats           count, best, avg and last of the score history\n"
         "  spectre --audit-save           save the current audit as the baseline --verify compares against\n"
         "  spectre --export FILE          export the identity seed bundle (portable, v1)\n"
         "  spectre --import FILE          import an identity seed bundle written by --export\n"
@@ -823,6 +824,7 @@ int main(int argc, char** argv)
             auditExportPath = argv[++i];
             mode = "audit-export"; // 1.59
         }
+        else if (std::strcmp(arg, "--audit-stats") == 0) mode = "audit-stats"; // 1.61
         else if (std::strcmp(arg, "--audit-save") == 0) mode = "audit-save";
         else if (std::strcmp(arg, "--spoof") == 0) mode = "spoof";
         else if (std::strcmp(arg, "--restore") == 0) mode = "restore";
@@ -1061,6 +1063,25 @@ int main(int argc, char** argv)
             for (const VerifyDrift& d : drift) std::printf("  %s\n", verifyLine(d).c_str());
         }
         return drift.empty() ? 0 : 3;
+    }
+    if (mode == "audit-stats") { // 1.61: history summary without opening the CSV
+        std::vector<AuditHistoryEntry> history;
+        {
+            std::ifstream in(widen(historyPath()));
+            std::string line;
+            while (std::getline(in, line)) {
+                AuditHistoryEntry parsed;
+                if (auditHistoryParse(line, &parsed)) history.push_back(parsed);
+            }
+        }
+        const AuditHistoryStats st = auditHistoryStats(history);
+        if (st.count == 0) {
+            std::printf("[audit-stats] no scores recorded yet\n");
+            return 0;
+        }
+        std::printf("[audit-stats] %zu scores | best %d | avg %d | last %d\n",
+                    st.count, st.best, st.avg, st.last);
+        return 0;
     }
     if (mode == "audit-export") { // 1.59: dump the score history as CSV
         const std::string outPath = auditExportPath;

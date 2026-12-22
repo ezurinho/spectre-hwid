@@ -347,4 +347,19 @@ std::string auditHistoryCsv(const std::vector<AuditHistoryEntry>& history) {
     return out;
 }
 
+// 1.61: summary numbers over the recorded history.
+AuditHistoryStats auditHistoryStats(const std::vector<AuditHistoryEntry>& history) {
+    AuditHistoryStats s;
+    s.count = history.size();
+    if (history.empty()) return s;
+    int sum = 0;
+    for (const AuditHistoryEntry& e : history) {
+        sum += e.score;
+        if (e.score > s.best) s.best = e.score;
+    }
+    s.last = history.back().score;
+    s.avg = (sum + static_cast<int>(history.size()) / 2) / static_cast<int>(history.size());
+    return s;
+}
+
 } // namespace spectre
