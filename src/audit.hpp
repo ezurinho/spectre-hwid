@@ -101,6 +101,9 @@ struct AuditHistoryStats {
     int avg = 0; // half-up rounded
 };
 AuditHistoryStats auditHistoryStats(const std::vector<AuditHistoryEntry>& history);
+// 1.62: the last `n` runs as human lines (newest first), one per entry:
+// "1700003600  88  clean". An empty history yields an empty vector.
+std::vector<std::string> auditHistoryTailLines(const std::vector<AuditHistoryEntry>& history, size_t n);
 
 // True when the value is a spoofable-id placeholder we never want to print
 // as if it were a real identifier (empty or the "(...)" markers).

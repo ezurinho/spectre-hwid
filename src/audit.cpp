@@ -362,4 +362,19 @@ AuditHistoryStats auditHistoryStats(const std::vector<AuditHistoryEntry>& histor
     return s;
 }
 
+// 1.62: the last `n` runs as human lines (newest first).
+std::vector<std::string> auditHistoryTailLines(const std::vector<AuditHistoryEntry>& history,
+                                               size_t n) {
+    std::vector<std::string> lines;
+    if (n == 0 || history.empty()) return lines;
+    const size_t start = history.size() > n ? history.size() - n : 0;
+    lines.reserve(history.size() - start);
+    for (size_t i = history.size(); i > start; --i) {
+        const AuditHistoryEntry& e = history[i - 1];
+        lines.push_back(std::to_string(e.epoch) + "  " + std::to_string(e.score) +
+                        "  " + e.verdict);
+    }
+    return lines;
+}
+
 } // namespace spectre

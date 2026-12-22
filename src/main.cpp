@@ -74,6 +74,7 @@ void usage()
         "  spectre --audit-reset          clear the stored audit score history\n"
         "  spectre --audit-export FILE    write the score history as CSV\n"
         "  spectre --audit-stats           count, best, avg and last of the score history\n"
+        "  spectre --audit-last [N]      the last N recorded runs, newest first (default 10)\n"
         "  spectre --audit-save           save the current audit as the baseline --verify compares against\n"
         "  spectre --export FILE          export the identity seed bundle (portable, v1)\n"
         "  spectre --import FILE          import an identity seed bundle written by --export\n"
@@ -771,6 +772,7 @@ int main(int argc, char** argv)
     std::setvbuf(stdout, nullptr, _IONBF, 0);
 
     std::string auditExportPath; // 1.59
+    size_t auditLastN = 10; // 1.62
 
     std::string mode;
     SpoofOptions opt;
@@ -825,6 +827,13 @@ int main(int argc, char** argv)
             mode = "audit-export"; // 1.59
         }
         else if (std::strcmp(arg, "--audit-stats") == 0) mode = "audit-stats"; // 1.61
+        else if (std::strcmp(arg, "--audit-last") == 0) {
+            // 1.62: an optional count rides the flag; a following non-number
+            // (or nothing) keeps the default.
+            if (i + 1 < argc && argv[i + 1][0] >= '0' && argv[i + 1][0] <= '9')
+                auditLastN = static_cast<size_t>(std::atoi(argv[++i]));
+            mode = "audit-last"; // 1.62
+        }
         else if (std::strcmp(arg, "--audit-save") == 0) mode = "audit-save";
         else if (std::strcmp(arg, "--spoof") == 0) mode = "spoof";
         else if (std::strcmp(arg, "--restore") == 0) mode = "restore";
@@ -1063,6 +1072,26 @@ int main(int argc, char** argv)
             for (const VerifyDrift& d : drift) std::printf("  %s\n", verifyLine(d).c_str());
         }
         return drift.empty() ? 0 : 3;
+    }
+    if (mode == "audit-last") { // 1.62: the last N runs, newest first
+        const size_t n = auditLastN;
+        std::vector<AuditHistoryEntry> history;
+        {
+            std::ifstream in(widen(historyPath()));
+            std::string line;
+            while (std::getline(in, line)) {
+                AuditHistoryEntry parsed;
+                if (auditHistoryParse(line, &parsed)) history.push_back(parsed);
+            }
+        }
+        const std::vector<std::string> lines = auditHistoryTailLines(history, n);
+        if (lines.empty()) {
+            std::printf("[audit-last] no scores recorded yet\n");
+            return 0;
+        }
+        std::printf("[audit-last] %zu run(s), newest first\n", lines.size());
+        for (const std::string& l : lines) std::printf("%s\n", l.c_str());
+        return 0;
     }
     if (mode == "audit-stats") { // 1.61: history summary without opening the CSV
         std::vector<AuditHistoryEntry> history;
