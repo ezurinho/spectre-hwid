@@ -72,6 +72,7 @@ void usage()
         "  spectre --audit-compare A B    compare realism scores of two --audit-json snapshots\n"
         "  spectre --audit-score          record the current realism score and print the trend\n"
         "  spectre --audit-reset          clear the stored audit score history\n"
+        "  spectre --audit-export FILE    write the score history as CSV\n"
         "  spectre --audit-save           save the current audit as the baseline --verify compares against\n"
         "  spectre --export FILE          export the identity seed bundle (portable, v1)\n"
         "  spectre --import FILE          import an identity seed bundle written by --export\n"
@@ -768,6 +769,8 @@ int main(int argc, char** argv)
     SetConsoleOutputCP(CP_UTF8);
     std::setvbuf(stdout, nullptr, _IONBF, 0);
 
+    std::string auditExportPath; // 1.59
+
     std::string mode;
     SpoofOptions opt;
     bool hasOnly = false;
@@ -815,6 +818,11 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--audit-json") == 0) mode = "audit-json";
         else if (std::strcmp(arg, "--audit-score") == 0) mode = "audit-score";
     else if (std::strcmp(arg, "--audit-reset") == 0) mode = "audit-reset";
+        else if (std::strcmp(arg, "--audit-export") == 0) {
+            if (i + 1 >= argc) { std::printf("[!] --audit-export needs a file path\n"); return 1; }
+            auditExportPath = argv[++i];
+            mode = "audit-export"; // 1.59
+        }
         else if (std::strcmp(arg, "--audit-save") == 0) mode = "audit-save";
         else if (std::strcmp(arg, "--spoof") == 0) mode = "spoof";
         else if (std::strcmp(arg, "--restore") == 0) mode = "restore";
@@ -1053,6 +1061,27 @@ int main(int argc, char** argv)
             for (const VerifyDrift& d : drift) std::printf("  %s\n", verifyLine(d).c_str());
         }
         return drift.empty() ? 0 : 3;
+    }
+    if (mode == "audit-export") { // 1.59: dump the score history as CSV
+        const std::string outPath = auditExportPath;
+        std::vector<AuditHistoryEntry> history;
+        {
+            std::ifstream in(widen(historyPath()));
+            std::string line;
+            while (std::getline(in, line)) {
+                AuditHistoryEntry parsed;
+                if (auditHistoryParse(line, &parsed)) history.push_back(parsed);
+            }
+        }
+        std::ofstream out(widen(outPath), std::ios::binary);
+        if (!out) {
+            std::printf("[!] cannot write %s\n", outPath.c_str());
+            return 1;
+        }
+        const std::string csv = auditHistoryCsv(history);
+        out.write(csv.data(), static_cast<std::streamsize>(csv.size()));
+        std::printf("[audit-export] %zu scores -> %s\n", history.size(), outPath.c_str());
+        return 0;
     }
     if (mode == "audit-reset") {
         { std::error_code ec; std::filesystem::remove(std::filesystem::path(widen(historyPath())), ec); }

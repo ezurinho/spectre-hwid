@@ -331,4 +331,20 @@ std::string scoreSparkStats(const std::vector<int>& bars) {
            " - max " + std::to_string(hi);
 }
 
+// 1.59: the whole history as CSV ("epoch,score,verdict" rows).
+std::string auditHistoryCsv(const std::vector<AuditHistoryEntry>& history) {
+    std::string out = "epoch,score,verdict\n";
+    for (const AuditHistoryEntry& e : history) {
+        // A verdict could carry a comma (it does not today); quote it so a
+        // future change can never poison the columns.
+        out += std::to_string(e.epoch) + "," + std::to_string(e.score) + ",\"";
+        for (const char c : e.verdict) {
+            if (c == '"') out += "\"";
+            out += c;
+        }
+        out += "\"\n";
+    }
+    return out;
+}
+
 } // namespace spectre

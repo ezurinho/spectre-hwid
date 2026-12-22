@@ -88,6 +88,10 @@ std::string scoreChipLine(bool hasHistory, const AuditTrend& trend);
 std::vector<int> scoreSparkBars(const std::vector<AuditHistoryEntry>& history, size_t cap = 8);
 // 1.58: "min 62 - avg 78 - max 95" over the spark bars, empty when none.
 std::string scoreSparkStats(const std::vector<int>& bars);
+// 1.59: the whole history as CSV ("epoch,score,verdict" rows) for scripts and
+// spreadsheets. The header row always reads epoch,score,verdict; entries keep
+// their stored order (oldest first). Empty history still yields the header.
+std::string auditHistoryCsv(const std::vector<AuditHistoryEntry>& history);
 
 // True when the value is a spoofable-id placeholder we never want to print
 // as if it were a real identifier (empty or the "(...)" markers).

@@ -349,6 +349,15 @@ static void testAuditHelpers()
         CHECK(one.size() == 1 && one[0] == 60);
         CHECK(scoreSparkStats(bars) == "min 25 - avg 43 - max 60"); // 340/8 = 42.5, rounds half up to 43
         CHECK(scoreSparkStats(few) == "min 50 - avg 55 - max 60");
+        std::vector<AuditHistoryEntry> hs;
+        CHECK(auditHistoryCsv(hs) == "epoch,score,verdict\n");        // header even when empty
+        hs.push_back({ 1700000000, 72, "mixed" });
+        hs.push_back({ 1700003600, 88, "clean" });
+        CHECK(auditHistoryCsv(hs) ==
+              "epoch,score,verdict\n1700000000,72,\"mixed\"\n1700003600,88,\"clean\"\n");
+        std::vector<AuditHistoryEntry> hq;
+        hq.push_back({ 5, 50, "a\"b" });                             // embedded quote doubled
+        CHECK(auditHistoryCsv(hq) == "epoch,score,verdict\n5,50,\"a\"\"b\"\n");
     }
         std::vector<AuditEntry> clean;
         clean.push_back(AuditEntry{ "registry MachineGuid", "9e05ec15-5d3a-a91b-809b-c84c79c4c38c", true });
@@ -1219,7 +1228,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.58");
+    CHECK(std::string(versionString()) == "1.59");
 
     // 1.23: backup integrity (pure helpers).
     {
