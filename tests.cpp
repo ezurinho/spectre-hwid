@@ -373,6 +373,10 @@ static void testAuditHelpers()
         const std::vector<std::string> tail = auditHistoryTailLines(hst, 2);
         CHECK(tail.size() == 2 && tail[0] == "3  62  mixed" && tail[1] == "2  90  clean");
         CHECK(auditHistoryTailLines(hst, 99).size() == 3);
+        CHECK(auditHistoryTrend({}, 10) == 0);            // empty
+        CHECK(auditHistoryTrend({ { 7, 51, "clean" } }, 10) == 0);  // single
+        CHECK(auditHistoryTrend(hst, 2) == 62 - 90);      // newest minus oldest of the window
+        CHECK(auditHistoryTrend(hst, 10) == 62 - 40);     // whole history
         CHECK(!confirmWindowOpen(0ULL, 1000ULL, 4000ULL));            // not armed
         CHECK(!confirmWindowOpen(1000ULL, 1000ULL, 0ULL));            // zero window disables
         CHECK(confirmWindowOpen(1000ULL, 1000ULL, 4000ULL));          // same tick: open
@@ -1251,7 +1255,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.62");
+    CHECK(std::string(versionString()) == "1.63");
 
     // 1.23: backup integrity (pure helpers).
     {

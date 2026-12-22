@@ -104,6 +104,10 @@ AuditHistoryStats auditHistoryStats(const std::vector<AuditHistoryEntry>& histor
 // 1.62: the last `n` runs as human lines (newest first), one per entry:
 // "1700003600  88  clean". An empty history yields an empty vector.
 std::vector<std::string> auditHistoryTailLines(const std::vector<AuditHistoryEntry>& history, size_t n);
+// 1.63: trend over the last `n` scores (all of them when 0): first minus
+// last of the window, oldest vs newest. Positive means the machine's last
+// runs got cleaner. Returns 0 when the window has fewer than 2 entries.
+int auditHistoryTrend(const std::vector<AuditHistoryEntry>& history, size_t n);
 
 // True when the value is a spoofable-id placeholder we never want to print
 // as if it were a real identifier (empty or the "(...)" markers).

@@ -74,7 +74,9 @@ void usage()
         "  spectre --audit-reset          clear the stored audit score history\n"
         "  spectre --audit-export FILE    write the score history as CSV\n"
         "  spectre --audit-stats           count, best, avg and last of the score history\n"
-        "  spectre --audit-last [N]      the last N recorded runs, newest first (default 10)\n"
+        "  spectre --audit-last [N]      the last N recorded runs, newest first (default 10)
+"
+        "  spectre --audit-trend          score drift over the last 10 runs\n"
         "  spectre --audit-save           save the current audit as the baseline --verify compares against\n"
         "  spectre --export FILE          export the identity seed bundle (portable, v1)\n"
         "  spectre --import FILE          import an identity seed bundle written by --export\n"
@@ -827,6 +829,7 @@ int main(int argc, char** argv)
             mode = "audit-export"; // 1.59
         }
         else if (std::strcmp(arg, "--audit-stats") == 0) mode = "audit-stats"; // 1.61
+        else if (std::strcmp(arg, "--audit-trend") == 0) mode = "audit-trend"; // 1.63
         else if (std::strcmp(arg, "--audit-last") == 0) {
             // 1.62: an optional count rides the flag; a following non-number
             // (or nothing) keeps the default.
@@ -1072,6 +1075,28 @@ int main(int argc, char** argv)
             for (const VerifyDrift& d : drift) std::printf("  %s\n", verifyLine(d).c_str());
         }
         return drift.empty() ? 0 : 3;
+    }
+    if (mode == "audit-trend") { // 1.63: newest minus oldest over the last N scores
+        std::vector<AuditHistoryEntry> history;
+        {
+            std::ifstream in(widen(historyPath()));
+            std::string line;
+            while (std::getline(in, line)) {
+                AuditHistoryEntry parsed;
+                if (auditHistoryParse(line, &parsed)) history.push_back(parsed);
+            }
+        }
+        const int trend = auditHistoryTrend(history, 10);
+        if (history.size() < 2) {
+            std::printf("[audit-trend] need at least two recorded scores
+");
+            return 0;
+        }
+        std::printf("[audit-trend] %s%d over the last 10 (%s)
+",
+                    trend >= 0 ? "+" : "", trend,
+                    trend > 0 ? "improving" : trend < 0 ? "declining" : "flat");
+        return 0;
     }
     if (mode == "audit-last") { // 1.62: the last N runs, newest first
         const size_t n = auditLastN;

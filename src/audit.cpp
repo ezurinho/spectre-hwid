@@ -222,6 +222,14 @@ std::vector<AuditDiffLine> auditDiff(const std::vector<AuditEntry>& before,
     if (drift) *drift = changes;
     return lines;
 }
+// 1.63: trend over the last `n` scores (newest minus oldest in the window).
+int auditHistoryTrend(const std::vector<AuditHistoryEntry>& history, size_t n) {
+    if (history.size() < 2) return 0;
+    const size_t window = (n > 0 && n < history.size()) ? n : history.size();
+    const AuditHistoryEntry& oldest = history[history.size() - window];
+    const AuditHistoryEntry& newest = history.back();
+    return newest.score - oldest.score;
+}
 
 std::string auditDiffFormat(const std::vector<AuditDiffLine>& lines)
 {
