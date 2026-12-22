@@ -29,8 +29,9 @@ for the machine it runs on:
 - The SMBIOS table under `HKLM\SYSTEM\CurrentControlSet\Services\mssmbios\Data`:
   system UUID, serials and asset tags, opt-in processor ID, memory fields and
   OEM strings, patched in place at the same lengths.
-- The NTFS boot sector serial at offset `0x48`, re-read and verified.
-- The hostname when `--hostname` is passed (`SetComputerNameExW`).
+- The NTFS boot sector serial at offset `0x48`, re-read and verified. The running Windows
+  volume is skipped unless `--allow-system-volume` (or the GUI checkbox) is set.
+- The hostname when `--hostname` is passed (`SetComputerNameExW`, DNS and NetBIOS names).
 - With `--traces`: temp folders, Prefetch, DNS/ARP, RDP MRU, shell history,
   launcher web caches, and NetworkList profile/signature keys. These are
   deletions, not restores.

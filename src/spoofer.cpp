@@ -263,9 +263,8 @@ void spoofChid(Backup& backup, const SpoofOptions& opt, SpoofReport& report, con
         return;
     }
 
-    uint8_t pick = 0;
-    randomBytes(&pick, 1);
-    const int count = 2 + static_cast<int>(pick % 3); // 2..4 entries
+    // 1.70: keep the number of entries Windows already had (usually 10).
+    const int count = chidCountFromMultiSz(current);
     std::wstring multi;
     std::string first;
     for (int i = 0; i < count; ++i) {
@@ -485,10 +484,16 @@ bool writeBootSector(wchar_t letter, uint32_t disk, uint64_t offset,
 void spoofVolume(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
 {
     const DWORD mask = GetLogicalDrives();
+    const wchar_t systemLetter = systemVolumeLetter();
     for (wchar_t letter = L'C'; letter <= L'Z'; ++letter) {
         if ((mask & (1u << (letter - L'A'))) == 0) continue;
         const std::wstring root = std::wstring(1, letter) + L":\\";
         if (GetDriveTypeW(root.c_str()) != DRIVE_FIXED) continue;
+        const std::string guard = volumeGuardNote(letter, systemLetter, opt.allowSystemVolume);
+        if (!guard.empty()) {
+            report.skipped.push_back(guard);
+            continue;
+        }
 
         VolumeInfo info;
         std::string error;
@@ -556,13 +561,16 @@ void spoofHostname(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
     std::wstring oldName;
     if (GetComputerNameExW(ComputerNamePhysicalDnsHostname, current, &size)) oldName.assign(current, size);
 
-    const std::wstring next = L"DESKTOP-" + widen(randomAlnum(7));
+    const std::wstring next = randomHostname();
     if (opt.dryRun) {
         report.applied.push_back("hostname -> " + utf8(next) + " (dry run)");
         return;
     }
     backup.recordHostname(oldName);
-    if (!SetComputerNameExW(ComputerNamePhysicalDnsHostname, next.c_str())) {
+    // 1.70: set DNS and NetBIOS names together so they never disagree.
+    const BOOL dnsOk = SetComputerNameExW(ComputerNamePhysicalDnsHostname, next.c_str());
+    const BOOL netbiosOk = SetComputerNameExW(ComputerNamePhysicalNetBIOS, next.c_str());
+    if (!dnsOk || !netbiosOk) {
         report.failed.push_back("hostname: " + winError());
         return;
     }
@@ -613,7 +621,9 @@ void restoreHostname(Backup& backup, SpoofReport& report)
 {
     if (!backup.hasHostname()) return;
     const std::wstring name = widen(backup.data["hostname"].get<std::string>());
-    if (SetComputerNameExW(ComputerNamePhysicalDnsHostname, name.c_str()))
+    const BOOL dnsOk = SetComputerNameExW(ComputerNamePhysicalDnsHostname, name.c_str());
+    const BOOL netbiosOk = SetComputerNameExW(ComputerNamePhysicalNetBIOS, name.c_str());
+    if (dnsOk && netbiosOk)
         report.applied.push_back("restored hostname " + utf8(name) + " (visible after reboot)");
     else
         report.failed.push_back("restore hostname: " + winError());
@@ -726,6 +736,36 @@ void printValue(const char* label, HKEY root, const wchar_t* path, const wchar_t
 }
 
 } // namespace
+
+wchar_t systemVolumeLetter()
+{
+    wchar_t dir[MAX_PATH]{};
+    const UINT n = GetWindowsDirectoryW(dir, MAX_PATH);
+    if (n >= 2 && dir[1] == L':') {
+        wchar_t c = dir[0];
+        if (c >= L'a' && c <= L'z') c = static_cast<wchar_t>(c - L'a' + L'A');
+        if (c >= L'A' && c <= L'Z') return c;
+    }
+    return L'C';
+}
+
+bool isSystemVolumeLetter(wchar_t letter, wchar_t systemLetter)
+{
+    auto up = [](wchar_t c) {
+        if (c >= L'a' && c <= L'z') return static_cast<wchar_t>(c - L'a' + L'A');
+        return c;
+    };
+    return up(letter) == up(systemLetter);
+}
+
+std::string volumeGuardNote(wchar_t letter, wchar_t systemLetter, bool allow)
+{
+    if (allow || !isSystemVolumeLetter(letter, systemLetter)) return "";
+    wchar_t up = letter;
+    if (up >= L'a' && up <= L'z') up = static_cast<wchar_t>(up - L'a' + L'A');
+    return "volume " + std::string(1, static_cast<char>(up))
+        + ": system volume skipped (use --allow-system-volume to write it)";
+}
 
 void applyBoundsTune(int originalYear, int originalMonth, int originalDay,
     int& year, int& month, int& day)

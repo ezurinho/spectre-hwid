@@ -21,7 +21,8 @@ struct SpoofOptions {
     bool cleanCaches = true;  // 1.9: launcher caches (Ubisoft / Riot / Epic / Discord / Xbox)
     bool newIdentity = false; // 1.11: rotate the stable identity seed instead of reusing it
     bool tuneBounds = false;  // 1.16: widen BIOS date/year bounds so the spoofed date looks native
-bool guard = false;       // 1.19: guard mode, rotates the identity seed on every spoof
+    bool guard = false;       // 1.19: guard mode, rotates the identity seed on every spoof
+    bool allowSystemVolume = false; // 1.70: opt-in raw write to the running Windows volume
 };
 
 struct SpoofReport {
@@ -51,6 +52,13 @@ void clearIdentitySeed();
 // to a file; import validates the 16-hex seed and replaces the local one.
 bool exportIdentityBundle(const std::string& path, std::string& error);
 bool importIdentityBundle(const std::string& path, std::string& error);
+
+// 1.70: the drive letter Windows runs from (uppercase, 'C' fallback).
+wchar_t systemVolumeLetter();
+// 1.70: true when letter is the running Windows volume (case-insensitive).
+bool isSystemVolumeLetter(wchar_t letter, wchar_t systemLetter);
+// 1.70: empty when the write is allowed; otherwise the skip note.
+std::string volumeGuardNote(wchar_t letter, wchar_t systemLetter, bool allow);
 
 // Prints the values a fingerprinter reads first. Read-only.
 void printIdentifiers();

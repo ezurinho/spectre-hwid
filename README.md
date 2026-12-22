@@ -1,8 +1,21 @@
 # spectre
 
-[![Download spectre 1.69](https://img.shields.io/badge/Download-v1.69-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.70](https://img.shields.io/badge/Download-v1.70-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.70 changes
+
+- **System volume is opt-in.** `--spoof` skips the running Windows volume by default and prints
+  `volume C:: system volume skipped (use --allow-system-volume to write it)`. Pass
+  `--allow-system-volume` (or tick **Allow system volume write** in the GUI Advanced view) to
+  write the boot sector of the system disk. Other fixed volumes still get a new serial.
+- **CHID list keeps its size.** `ComputerHardwareIds` now keeps the number of entries Windows
+  already had (usually 10, clamped to 1..32) instead of writing 2-4. Every CHID is UUID v5 shaped.
+- **Hostname sets DNS and NetBIOS together.** `--hostname` and `--restore` call
+  `SetComputerNameExW` for both names, so they never disagree after a reboot.
+- **Tests.** New pure tests cover the volume guard, the CHID count parser, the hostname shape and
+  the GUI checkbox. 2096 checks, 0 failures.
 
 ## What 1.69 changes
 
@@ -680,7 +693,7 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 | Network history | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkList\Profiles`, `Signatures\Unmanaged`, `Signatures\Managed` | subkeys removed (SSID / gateway MAC / timestamps); the machine reconnects as a new network profile. Not restored by `--restore` |
 | Event logs | Application, System | `ClearEventLog` best effort (Security is skipped; it needs extra rights) |
 
-Options: `--profile full,quick,stealth,security,guard`, `--only registry,smbios,mac,volume,hostname`, `--dry-run`, `--traces`, `--new-identity`, `--tune-bounds`, `--guard`, `--cpu-id`, `--no-caches`, `--silent`.
+Options: `--profile full,quick,stealth,security,guard`, `--only registry,smbios,mac,volume,hostname`, `--dry-run`, `--allow-system-volume`, `--traces`, `--new-identity`, `--tune-bounds`, `--guard`, `--cpu-id`, `--no-caches`, `--silent`.
 Auto-rotate: `--rotate-enable --rotate-hours N`, `--rotate-disable`, `--rotate-status`, `--rotate-run`, `--rotate-task-install`, `--rotate-task-remove`, `--rotate-task-status`.
 Restore preview: `--restore --dry-run` (reads only, writes nothing).
 Read-only: `--list`, `--audit`, `--audit-json`, `--audit-html FILE`, `--doctor`, `--verify`, `--backup-status`, `--rotate-status`.
@@ -692,12 +705,14 @@ Read-only: `--list`, `--audit`, `--audit-json`, `--audit-html FILE`, `--doctor`,
   `C:\ProgramData\Spectre\backup.json`.
 - Repeated spoofs keep the first backup, so `--restore` always returns to the pre-Spectre state.
 - `--dry-run` prints every value it would write and touches nothing.
-- Volume write path: the original boot sector is persisted to `backup.json` before the write, the
-  sector is re-read right before writing (abort if it changed), then the volume is locked and
-  written through it; if the volume is the running system volume and cannot be locked, it writes
-  the same 512-byte sector through `\\.\PhysicalDriveN` at the partition offset. Every write is
-  read back and compared, and the serial is re-read afterwards. The new serial shows up after a
-  reboot/remount. A non-NTFS volume or bad `55 AA` signature is skipped.
+- Volume write path: the running Windows volume is skipped by default. With
+  `--allow-system-volume` (or the GUI checkbox), the original boot sector is persisted to
+  `backup.json` before the write, the sector is re-read right before writing (abort if it changed),
+  then the volume is locked and written through it; if the volume cannot be locked, it writes the
+  same 512-byte sector through `\\.\PhysicalDriveN` at the partition offset. Every write is read
+  back and compared, and the serial is re-read afterwards. The new serial shows up after a
+  reboot/remount. `--restore` always writes the saved original sector back. A non-NTFS volume or
+  bad `55 AA` signature is skipped.
 - SMBIOS patching only overwrites bytes inside existing fields. Structure lengths, string lengths
   and string indices never change, so the table still parses.
 
@@ -723,12 +738,13 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.69** (auto-rotate Windows task, restore preview, HTML audit report). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.70** (system volume opt-in, CHID count kept, hostname DNS + NetBIOS). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 1/2/3/4/11/17), the validator,
-  audit helpers, the HTML report, the auto-rotate task XML, the restore preview, UUID v4/v5 shape
-  and vectors, MAC OUI helpers, CHID derivation, serial/product-id generators and hex encoding.
+  audit helpers, the HTML report, the auto-rotate task XML, the restore preview, the system
+  volume guard, the CHID count parser, the hostname shape, UUID v4/v5 shape and vectors, MAC OUI
+  helpers, CHID derivation, serial/product-id generators and hex encoding.
   They do not touch the registry or the real `%ProgramData%\Spectre` folder: file-path tests run
   against a throwaway `SPECTRE_DATA_DIR` under `%TEMP%`.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
-- Release assets are built by `.github/workflows/release.yml` on every `v*` tag: `spectre.exe`, `SHA256SUMS.txt` and the signed `SHA256SUMS.txt.sig`. The root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe` and the matching `docs/renders/spectre-1.69-*.png`).
-- Test count: `build\spectre-tests.exe` prints `2075 checks, 0 failures`.
+- Release assets are built by `.github/workflows/release.yml` on every `v*` tag: `spectre.exe`, `SHA256SUMS.txt` and the signed `SHA256SUMS.txt.sig`. The root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe`).
+- Test count: `build\spectre-tests.exe` prints `2096 checks, 0 failures`.
