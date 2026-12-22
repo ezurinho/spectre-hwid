@@ -1,8 +1,2 @@
-# Release asset checksums are generated at release time; this file mirrors the v1.69 assets.
-70bc294f5c8f191193a5a308e338279346e783f6b00ea78f75c665a5ff5c8c72 *spectre.exe
-026865f7f7e2705492a758f0f92dcfc86474573bbb8134101d116c2e8e493e69 *spectre-1.69-1440x900-simple-accent.png
-85e13084eaedf4acad255c2c27ebe1d8a28a969b86a6a02f16741c9c8f06ee83 *spectre-1.69-1440x900-simple-rgb2.png
-8bb3d7e37f68cbc293892855fe3bbb8c9e16716fdec044f7c0c2a44b6db23465 *spectre-1.69-1440x900-simple.png
-a70dbb4e5615f3f32d065997735ab759036417d43c7520825b1d7847a2308cd5 *spectre-1.69-1920x1080-advanced.png
-01f0c58778d8aeef8a2eb519a1aba04ba447df83a69aa30e64747aceb3750f2a *spectre-1.69-390x844-advanced.png
-e2f4b201d1f530b4d5ddf5306eba0d79ebce9fa04d87e155c6403155d02656aa *spectre-1.69-390x844-simple.png
+# Release asset checksums are generated at release time; this file mirrors the v1.70 assets.
+e241b9053e7f2402f927613f0c6be5e7c9f3f6bf47b886cc0bb8422176a5cb66 *spectre.exe
