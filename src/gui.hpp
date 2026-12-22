@@ -146,4 +146,31 @@ int guiLayoutMode(int contentWidth);
 // installed, "Update to X.Y" when a newer release is ready, empty otherwise.
 std::wstring guiUpdateButtonLabel(bool applied, bool available, const std::string& version);
 
+// 1.72: UI polish helpers. Pure so tests.cpp can pin them without a window.
+// Blend two colors: t = 0 returns a, t = 1 returns b, values outside clamp.
+COLORREF guiBlendColor(COLORREF a, COLORREF b, double t);
+// Small line icon drawn before a button label (0 = no icon).
+enum GuiIcon {
+    GuiIconNone = 0,
+    GuiIconShuffle,
+    GuiIconEye,
+    GuiIconUndo,
+    GuiIconSpark,
+    GuiIconRefresh,
+    GuiIconDownload,
+    GuiIconRotate,
+    GuiIconShield,
+    GuiIconPulse,
+    GuiIconCheck,
+    GuiIconClock,
+    GuiIconCopy,
+    GuiIconSave,
+    GuiIconTrash,
+    GuiIconUpload,
+    GuiIconPalette,
+    GuiIconMoon,
+    GuiIconLayout
+};
+int guiControlIcon(int controlId);
+
 } // namespace spectre

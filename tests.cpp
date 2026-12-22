@@ -1452,7 +1452,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.71");
+    CHECK(std::string(versionString()) == "1.72");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -2671,6 +2671,31 @@ int main()
 
         const std::vector<int> ids = guiControlIds();
         CHECK(std::find(ids.begin(), ids.end(), 142) != ids.end()); // kIdConsistency
+    }
+
+    // 1.72: UI polish helpers - color blend and button icon map.
+    {
+        const COLORREF a = RGB(10, 20, 30);
+        const COLORREF b = RGB(110, 220, 230);
+        CHECK(guiBlendColor(a, b, 0.0) == a);
+        CHECK(guiBlendColor(a, b, 1.0) == b);
+        CHECK(guiBlendColor(a, b, 0.5) == RGB(60, 120, 130));
+        CHECK(guiBlendColor(a, b, -1.0) == a);
+        CHECK(guiBlendColor(a, b, 2.0) == b);
+        CHECK(guiBlendColor(a, a, 0.7) == a);
+
+        CHECK(guiControlIcon(103) == GuiIconShuffle); // spoof
+        CHECK(guiControlIcon(104) == GuiIconSpark);   // clean
+        CHECK(guiControlIcon(105) == GuiIconUndo);    // restore
+        CHECK(guiControlIcon(106) == GuiIconRefresh); // refresh
+        CHECK(guiControlIcon(111) == GuiIconDownload); // update
+        CHECK(guiControlIcon(142) == GuiIconCheck);   // consistency
+        CHECK(guiControlIcon(107) == GuiIconNone);    // exit has no icon
+        CHECK(guiControlIcon(9999) == GuiIconNone);
+        for (int id : guiControlIds()) {
+            const int icon = guiControlIcon(id);
+            CHECK(icon >= GuiIconNone && icon <= GuiIconLayout);
+        }
     }
 
     restoreDataDir();
