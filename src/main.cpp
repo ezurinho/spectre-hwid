@@ -94,6 +94,7 @@ void usage()
         "      --hostname                 also rename the computer\n"
         "      --traces                   also clean local traces after spoofing\n"
         "      --dry-run                  report what would change, write nothing\n"
+        "      --allow-system-volume      also write the running Windows volume (off by default)\n"
         "      --cpu-id                   also randomize the SMBIOS type 4 processor ID (off by default:\n"
         "                                   a random CPUID disagrees with the live CPU)\n"
         "      --no-caches                skip the launcher cache clean (Ubisoft, Riot, Epic, Discord, Xbox)\n"
@@ -855,6 +856,7 @@ int main(int argc, char** argv)
     bool flagHostname = false;
     bool flagTraces = false;
     bool flagDryRun = false;
+    bool flagAllowSystemVolume = false; // 1.70
     bool flagCpuId = false;
     bool flagNoCaches = false;
     bool flagNewIdentity = false;
@@ -1001,6 +1003,7 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--hostname") == 0) flagHostname = true;
         else if (std::strcmp(arg, "--traces") == 0) flagTraces = true;
         else if (std::strcmp(arg, "--dry-run") == 0) flagDryRun = true;
+        else if (std::strcmp(arg, "--allow-system-volume") == 0) flagAllowSystemVolume = true; // 1.70
         else if (std::strcmp(arg, "--cpu-id") == 0) flagCpuId = true;
         else if (std::strcmp(arg, "--no-caches") == 0) flagNoCaches = true;
         else if (std::strcmp(arg, "--new-identity") == 0) flagNewIdentity = true;
@@ -1078,6 +1081,7 @@ int main(int argc, char** argv)
 
     if (flagTuneBounds) opt.tuneBounds = true;
     if (flagGuard) { opt.guard = true; opt.tuneBounds = true; }
+    if (flagAllowSystemVolume) opt.allowSystemVolume = true; // 1.70
 
     // 1.69: the same switches ride into the Windows auto-rotate task.
     std::string taskArgs;
@@ -1089,6 +1093,7 @@ int main(int argc, char** argv)
     if (!opt.cleanCaches) taskArgs += " --no-caches";
     if (opt.tuneBounds) taskArgs += " --tune-bounds";
     if (opt.guard) taskArgs += " --guard";
+    if (opt.allowSystemVolume) taskArgs += " --allow-system-volume"; // 1.70
 
     if (mode == "version") {
         std::printf("spectre %s\n", versionString());

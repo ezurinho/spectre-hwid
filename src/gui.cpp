@@ -67,6 +67,7 @@ constexpr int kIdAccent = 137; // 1.55: fixed accent preset cycle (used when RGB
 constexpr int kIdMaskedIds = 138; // 1.56: copy masked hardware ids (first/last characters only)
 constexpr int kIdSaveReport = 139; // 1.57: save the bug report as spectre-report-<stamp>.txt
 constexpr int kIdRotateTask = 140; // 1.69: install / remove the Windows auto-rotate task
+constexpr int kIdAllowSystem = 141; // 1.70: allow raw write to the running Windows volume
 constexpr int kIdSlotCombo = 126;
 constexpr int kIdSlotSave = 127;
 constexpr int kIdSlotRestore = 128;
@@ -211,6 +212,7 @@ struct GuiState {
     HWND profileLabel = nullptr;
     HWND profile = nullptr;
     HWND dryRun = nullptr;
+    HWND allowSystem = nullptr; // 1.70
     HWND summary = nullptr;
     HWND log = nullptr;
     HWND btnSpoof = nullptr;
@@ -429,7 +431,7 @@ void createFonts(GuiState& state)
 void applyFonts(HWND hwnd, GuiState& state)
 {
     HWND controls[] = {
-        state.title, state.profileLabel, state.profile, state.dryRun, state.summary, state.log,
+        state.title, state.profileLabel, state.profile, state.dryRun, state.allowSystem, state.summary, state.log,
         state.btnSpoof, state.btnPreview, state.btnClean, state.btnRestore,
         state.btnRefresh, state.btnUpdate, state.btnUpdateApply,
         state.btnCopyLog, state.btnReport, state.btnMasked, state.btnSaveLog, state.btnSaveReport, state.btnElevate, state.btnExit,
@@ -2007,6 +2009,7 @@ void updateSummaryAndControls(HWND hwnd, GuiState& state)
     state.summaryDry = dry;
     state.summaryOptions = entry ? entry->options : SpoofOptions{};
     state.summaryOptions.dryRun = dry;
+    state.summaryOptions.allowSystemVolume = isCheckboxOn(state.allowSystem);
     state.summaryBackup = backupExists;
     state.summaryBackupPath = backupPath;
     refreshRecentRuns(state);
@@ -2040,6 +2043,7 @@ void updateSummaryAndControls(HWND hwnd, GuiState& state)
     };
     const bool adv = state.advanced;
     show(state.dryRun, adv);
+    show(state.allowSystem, adv);
     show(state.btnRefresh, adv);
     show(state.btnUpdate, adv);
     // 1.17: the update button is only visible while a newer release is known to exist.
@@ -2179,6 +2183,7 @@ void runAction(HWND hwnd, GuiState& state, const std::string& kind)
         // Dry run checkbox (research P0: previously it was ignored).
         const bool dryChecked = isCheckboxOn(state.dryRun);
         opt.dryRun = (kind == "dry") || dryChecked;
+        opt.allowSystemVolume = isCheckboxOn(state.allowSystem);
         Backup backup;
         backup.loadOrCreate();
         const SpoofReport report = runSpoof(opt, backup);
@@ -2231,6 +2236,7 @@ void runAction(HWND hwnd, GuiState& state, const std::string& kind)
         SpoofOptions opt = entry->options;
         opt.dryRun = false;
         opt.newIdentity = true;
+        opt.allowSystemVolume = isCheckboxOn(state.allowSystem);
         Backup backup;
         backup.loadOrCreate();
         const SpoofReport report = runSpoof(opt, backup);
@@ -2335,6 +2341,8 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         state->dryRun = make(L"BUTTON", L"Dry run (preview only, write nothing)",
             BS_OWNERDRAW | WS_TABSTOP, kIdDryRun);
+        state->allowSystem = make(L"BUTTON", L"Allow system volume write (raw disk)",
+            BS_OWNERDRAW | WS_TABSTOP, kIdAllowSystem);
         state->summary = make(L"STATIC", L"", SS_OWNERDRAW, kIdSummary);
         state->btnSpoof = make(L"BUTTON", L"Spoof now", BS_OWNERDRAW | WS_TABSTOP, kIdSpoof);
         state->btnPreview = make(L"BUTTON", L"Preview (dry run)", BS_OWNERDRAW | WS_TABSTOP, kIdPreview);
@@ -2814,7 +2822,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         const DRAWITEMSTRUCT* item = reinterpret_cast<const DRAWITEMSTRUCT*>(lp);
         if (!state || !item) break;
         if (item->CtlType == ODT_BUTTON) {
-            if (item->CtlID == kIdDryRun || item->CtlID == kIdRotateToggle) drawCheckbox(item, *state);
+            if (item->CtlID == kIdDryRun || item->CtlID == kIdRotateToggle || item->CtlID == kIdAllowSystem) drawCheckbox(item, *state);
             else drawButton(item, *state);
             return TRUE;
         }
@@ -3058,6 +3066,11 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             // 1.7: the checkbox is owner drawn (BS_OWNERDRAW): no auto check state, so
             // carry its on/off in the window property instead of BM_GETCHECK.
             setCheckboxOn(state->dryRun, !isCheckboxOn(state->dryRun));
+            updateSummaryAndControls(hwnd, *state);
+            return 0;
+        }
+        if (id == kIdAllowSystem) {
+            setCheckboxOn(state->allowSystem, !isCheckboxOn(state->allowSystem));
             updateSummaryAndControls(hwnd, *state);
             return 0;
         }
@@ -3604,6 +3617,8 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         if (adv) {
             placeBody(state.dryRun, innerX, cy, innerW, S(scale, 26));
             cy += S(scale, 26) + gap;
+            placeBody(state.allowSystem, innerX, cy, innerW, S(scale, 26));
+            cy += S(scale, 26) + gap;
         }
         const int primaryH = S(scale, 42);
         const int secondaryH = S(scale, 34);
@@ -3937,6 +3952,7 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
     // Hide controls that do not belong to the current view.
     if (!adv) {
         hide(state.dryRun);
+        hide(state.allowSystem);
         hide(state.btnRefresh);
         hide(state.btnUpdate);
         hide(state.btnElevate);
@@ -4076,7 +4092,7 @@ std::vector<int> guiControlIds()
         kIdPreview, kIdUpdateApply, kIdTitle, kIdProfileLabel, kIdMode, kIdRgb, kIdTheme,
         kIdRotateToggle, kIdRotateHours, kIdRotateNow, kIdRotateStatus, kIdRotateTask,
         kIdVerifyNow, kIdVerifyStatus, kIdExportCsv, kIdDoctor, kIdStream, kIdAccent,
-        kIdSlotCombo, kIdSlotSave, kIdSlotRestore, kIdSlotDelete, kIdSlotStatus
+        kIdSlotCombo, kIdSlotSave, kIdSlotRestore, kIdSlotDelete, kIdSlotStatus, kIdAllowSystem
     };
 }
 

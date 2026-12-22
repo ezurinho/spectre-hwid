@@ -58,8 +58,13 @@ std::string deriveMacFromOriginal(const std::string& original, bool colon);
 // Bluetooth, Wi-Fi Direct, Npcap, kernel debug, WAN miniport).
 bool shouldSpoofNic(const std::string& description);
 std::string randomProductId();
-// 1.9: random uppercase hex id (EFI variable ids, MsdmUuid-style)
+// 1.70: random CHID in the real Windows shape: uppercase UUID v5 in braces.
 std::string randomChid();
+// 1.70: count entries in a REG_MULTI_SZ ComputerHardwareIds value. Empty or
+// unreadable input returns 10; the result is clamped to 1..32.
+int chidCountFromMultiSz(const std::vector<uint8_t>& bytes);
+// 1.70: new PC name: DESKTOP- plus 7 letters/digits (15 chars, NetBIOS-safe).
+std::wstring randomHostname();
 // 1.9: random hex string of `bytes` bytes, uppercase, no separators (EFI var ids, DUID blobs).
 std::string randomHexUpper(size_t bytes);                       // {XXXXXXXX-XXXX-4XXX-YXXX-XXXXXXXXXXXX} uppercase
 // 1.8: deterministic CHID derived from a serial: the same serial always yields

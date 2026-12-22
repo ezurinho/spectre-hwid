@@ -1001,7 +1001,7 @@ int main()
     CHECK(chid.size() == 38);
     CHECK(chid.front() == '{' && chid.back() == '}');
     CHECK(chid[9] == '-' && chid[14] == '-' && chid[19] == '-' && chid[24] == '-');
-    CHECK(chid[15] == '4'); // version 4
+    CHECK(chid[15] == '5'); // 1.70: version 5 shape (real CHIDs are v5)
     CHECK(chid[20] == '8' || chid[20] == '9' || chid[20] == 'A' || chid[20] == 'B'); // RFC 4122 variant
     bool chidShapeOk = true;
     for (size_t i = 1; i + 1 < chid.size(); ++i) {
@@ -1451,7 +1451,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.69");
+    CHECK(std::string(versionString()) == "1.70");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -2504,6 +2504,53 @@ int main()
         CHECK(std::find(ids.begin(), ids.end(), 140) != ids.end()); // kIdRotateTask
         CHECK(guiRunTone("rotate") == GuiToneAccent);
         CHECK(guiRunTone("rotate-failed") == GuiToneDanger);
+    }
+
+    // 1.70: system volume guard, CHID count, hostname shape, GUI checkbox id.
+    {
+        const wchar_t sys = systemVolumeLetter();
+        CHECK(sys >= L'C' && sys <= L'Z');
+        CHECK(isSystemVolumeLetter(L'c', L'C'));
+        CHECK(isSystemVolumeLetter(L'C', L'c'));
+        CHECK(!isSystemVolumeLetter(L'D', L'C'));
+        CHECK(volumeGuardNote(L'C', L'C', false).find("system volume skipped") != std::string::npos);
+        CHECK(volumeGuardNote(L'C', L'C', false).find("--allow-system-volume") != std::string::npos);
+        CHECK(volumeGuardNote(L'c', L'C', false).find("volume C:") != std::string::npos);
+        CHECK(volumeGuardNote(L'C', L'C', true).empty());
+        CHECK(volumeGuardNote(L'D', L'C', false).empty());
+        CHECK(!SpoofOptions{}.allowSystemVolume);
+
+        auto multiSz = [](const std::wstring& text) {
+            std::vector<uint8_t> bytes(text.size() * sizeof(wchar_t));
+            if (!bytes.empty()) std::memcpy(bytes.data(), text.data(), bytes.size());
+            return bytes;
+        };
+        CHECK(chidCountFromMultiSz({}) == 10);
+        CHECK(chidCountFromMultiSz(multiSz(std::wstring(L"one\0\0", 6))) == 1);
+        CHECK(chidCountFromMultiSz(multiSz(std::wstring(L"a\0b\0c\0\0", 8))) == 3);
+        std::wstring ten;
+        for (int i = 0; i < 10; ++i) { ten += L"{GUID}"; ten.push_back(L'\0'); }
+        ten.push_back(L'\0');
+        CHECK(chidCountFromMultiSz(multiSz(ten)) == 10);
+        std::wstring many;
+        for (int i = 0; i < 40; ++i) { many += L"{GUID}"; many.push_back(L'\0'); }
+        many.push_back(L'\0');
+        CHECK(chidCountFromMultiSz(multiSz(many)) == 32);
+        CHECK(chidCountFromMultiSz(multiSz(std::wstring(L"\0\0", 3))) == 10);
+
+        const std::wstring host = randomHostname();
+        CHECK(host.size() == 15);
+        CHECK(host.rfind(L"DESKTOP-", 0) == 0);
+        bool hostOk = true;
+        for (size_t i = 8; i < host.size(); ++i) {
+            const wchar_t c = host[i];
+            if (!((c >= L'A' && c <= L'Z') || (c >= L'0' && c <= L'9'))) hostOk = false;
+        }
+        CHECK(hostOk);
+        CHECK(randomHostname() != host);
+
+        const std::vector<int> ids = guiControlIds();
+        CHECK(std::find(ids.begin(), ids.end(), 141) != ids.end()); // kIdAllowSystem
     }
 
     restoreDataDir();
