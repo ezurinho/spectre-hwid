@@ -23,6 +23,7 @@ struct SpoofOptions {
     bool tuneBounds = false;  // 1.16: widen BIOS date/year bounds so the spoofed date looks native
     bool guard = false;       // 1.19: guard mode, rotates the identity seed on every spoof
     bool allowSystemVolume = false; // 1.70: opt-in raw write to the running Windows volume
+    bool temporary = false; // 1.74: install a one-shot logon task that restores the backup
 };
 
 struct SpoofReport {

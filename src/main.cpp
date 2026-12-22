@@ -97,6 +97,7 @@ void usage()
         "      --traces                   also clean local traces after spoofing\n"
         "      --dry-run                  report what would change, write nothing\n"
         "      --allow-system-volume      also write the running Windows volume (off by default)\n"
+        "      --temporary                restore the original IDs at the next logon (one-shot task)\n"
         "      --cpu-id                   also randomize the SMBIOS type 4 processor ID (off by default:\n"
         "                                   a random CPUID disagrees with the live CPU)\n"
         "      --no-caches                skip the launcher cache clean (Ubisoft, Riot, Epic, Discord, Xbox)\n"
@@ -582,6 +583,7 @@ bool doStatusAll(bool jsonOut)
         }
     }
 
+    const bool tempRestore = tempRestoreTaskInstalled(); // 1.74
     if (jsonOut) {
         std::printf("%s\n", jsonObject({
             {"command", "status"},
@@ -589,6 +591,7 @@ bool doStatusAll(bool jsonOut)
             {"verify_last", std::to_string(lastVerify)},
             {"rotate", rotateLine},
             {"backup", backupLine},
+            {"temporary", tempRestore ? "installed" : "not installed"},
             {"history_rows", std::to_string(historyRows)},
         }).c_str());
         return true;
@@ -596,6 +599,7 @@ bool doStatusAll(bool jsonOut)
     std::printf("[status] verify: %s\n", verifyLine.c_str());
     std::printf("[status] rotate: %s\n", rotateLine.c_str());
     std::printf("[status] backup: %s\n", backupLine.c_str());
+    std::printf("[status] temporary restore: %s\n", tempRestore ? "installed (runs at next logon)" : "not installed");
     std::printf("[status] history: %zu run(s)\n", historyRows);
     return true;
 }
@@ -859,6 +863,7 @@ int main(int argc, char** argv)
     bool flagTraces = false;
     bool flagDryRun = false;
     bool flagAllowSystemVolume = false; // 1.70
+    bool flagTemporary = false; // 1.74
     bool flagCpuId = false;
     bool flagNoCaches = false;
     bool flagNewIdentity = false;
@@ -1007,6 +1012,7 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--traces") == 0) flagTraces = true;
         else if (std::strcmp(arg, "--dry-run") == 0) flagDryRun = true;
         else if (std::strcmp(arg, "--allow-system-volume") == 0) flagAllowSystemVolume = true; // 1.70
+        else if (std::strcmp(arg, "--temporary") == 0) flagTemporary = true; // 1.74
         else if (std::strcmp(arg, "--cpu-id") == 0) flagCpuId = true;
         else if (std::strcmp(arg, "--no-caches") == 0) flagNoCaches = true;
         else if (std::strcmp(arg, "--new-identity") == 0) flagNewIdentity = true;
@@ -1085,6 +1091,7 @@ int main(int argc, char** argv)
     if (flagTuneBounds) opt.tuneBounds = true;
     if (flagGuard) { opt.guard = true; opt.tuneBounds = true; }
     if (flagAllowSystemVolume) opt.allowSystemVolume = true; // 1.70
+    if (flagTemporary) opt.temporary = true; // 1.74
 
     // 1.69: the same switches ride into the Windows auto-rotate task.
     std::string taskArgs;

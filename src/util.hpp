@@ -63,6 +63,10 @@ bool shouldSpoofNic(const std::string& description);
 bool isGuidText(const std::string& text, bool braced, bool upper, int requiredVersion);
 bool isProductIdShape(const std::string& text);
 bool isBiosDateShape(const std::string& text, int nowYear);
+// 1.74: "YYYY-MM-DD" date shape (2005..nowYear, real month/day). Pure, tested.
+bool isIsoDateShape(const std::string& text, int nowYear);
+// 1.74: "MM/DD/YYYY" -> "YYYY-MM-DD". Empty when the input is not a date. Pure.
+std::string biosDateToIso(const std::string& text);
 bool isHostnameShape(const std::string& text);
 // 1.71: pick the adapter MAC whose GUID matches instanceId (braces and case
 // are ignored). Empty when nothing matches. Pure.
@@ -79,6 +83,17 @@ std::string randomChid();
 int chidCountFromMultiSz(const std::vector<uint8_t>& bytes);
 // 1.70: new PC name: DESKTOP- plus 7 letters/digits (15 chars, NetBIOS-safe).
 std::wstring randomHostname();
+// 1.74: new Windows InstallDate epoch (REG_DWORD). Stays in the past and after
+// the original install when possible. tuneBounds keeps it within +-180 days of
+// the original. Pure, tested.
+uint32_t randomInstallDate(uint32_t original, uint32_t now, uint32_t rnd, bool tuneBounds);
+// 1.74: epoch seconds -> "YYYY-MM-DD" (UTC). 0 -> "". Pure, tested.
+std::string formatEpochDate(uint32_t epoch);
+// 1.74: "10.0.26200.9711" from the registry version values. Pure, tested.
+std::string windowsBuildLabel(int major, int minor, int build, int ubr);
+// 1.74: "Windows 11 Pro" when the build is 22000+ and the registry still says
+// "Windows 10 ...". Pure, tested.
+std::string windowsEditionLabel(const std::string& productName, int build);
 // 1.9: random hex string of `bytes` bytes, uppercase, no separators (EFI var ids, DUID blobs).
 std::string randomHexUpper(size_t bytes);                       // {XXXXXXXX-XXXX-4XXX-YXXX-XXXXXXXXXXXX} uppercase
 // 1.8: deterministic CHID derived from a serial: the same serial always yields
@@ -168,6 +183,15 @@ std::string currentUserSam(); // DOMAIN\User
 bool rotateTaskInstalled();
 bool installRotateTask(const std::string& extraArgs, std::string& error);
 bool removeRotateTask(std::string& error);
+
+// 1.74: temporary spoof. A one-shot logon task runs "spectre.exe --restore
+// --silent" at the next logon; --restore removes the task when it finishes.
+std::string tempRestoreTaskName(); // "SpectreTempRestore"
+std::string tempRestoreTaskCommandLine(const std::string& exePath);
+std::string tempRestoreTaskXml(const std::string& exePath, const std::string& userId);
+bool tempRestoreTaskInstalled();
+bool installTempRestoreTask(std::string& error);
+bool removeTempRestoreTask(std::string& error);
 
 // 1.26: named backup profiles. Each slot stores a full copy of backup.json in
 // %ProgramData%\Spectreackups\<name>.json with its own sha256 sidecar.

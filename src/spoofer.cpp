@@ -9,7 +9,9 @@
 #include <algorithm>
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <sstream>
 #include <string>
@@ -172,6 +174,32 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
                 report.applied.push_back(std::string("registry BIOSReleaseDate -> ") + buf);
             else
                 report.failed.push_back("registry BIOSReleaseDate: " + winError());
+        }
+    }
+
+    // 1.74: Windows InstallDate (REG_DWORD epoch). Some fingerprinters use it
+    // as a weak machine id. Keep it in the past and after the original install.
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> raw;
+        if (regRead(HKEY_LOCAL_MACHINE, kCurrentVersion, L"InstallDate", type, raw)
+            && type == REG_DWORD && raw.size() == 4) {
+            uint32_t original = 0;
+            std::memcpy(&original, raw.data(), sizeof(original));
+            const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+            uint8_t r[4]{};
+            randomBytes(r, 4);
+            uint32_t rnd = 0;
+            std::memcpy(&rnd, r, sizeof(rnd));
+            const uint32_t next = randomInstallDate(original, now, rnd, opt.tuneBounds);
+            std::vector<uint8_t> bytes(4, 0);
+            std::memcpy(bytes.data(), &next, sizeof(next));
+            if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kCurrentVersion, L"InstallDate", REG_DWORD, bytes, opt.dryRun))
+                report.applied.push_back("registry InstallDate -> " + formatEpochDate(next));
+            else
+                report.failed.push_back("registry InstallDate: " + winError());
+        } else {
+            report.skipped.push_back("InstallDate: not present");
         }
     }
 
@@ -722,6 +750,9 @@ void printVolumeSerials()
 
 void printMacs()
 {
+    struct Row { std::string desc; std::string value; };
+    std::vector<Row> rows;
+    size_t width = 0;
     for (const std::wstring& sub : regSubkeys(HKEY_LOCAL_MACHINE, kNetClass)) {
         if (sub.size() != 4) continue;
         const std::wstring path = std::wstring(kNetClass) + L"\\" + sub;
@@ -729,8 +760,15 @@ void printMacs()
         if (!regReadString(HKEY_LOCAL_MACHINE, path, L"DriverDesc", desc)) continue;
         std::wstring override;
         const bool hasOverride = regReadString(HKEY_LOCAL_MACHINE, path, L"NetworkAddress", override);
-        std::printf("  NIC %-28s: %s\n", utf8(desc).c_str(),
-            hasOverride ? ("override " + macWithColons(utf8(override))).c_str() : "(hardware MAC)");
+        Row row{ utf8(desc), hasOverride ? "override " + macWithColons(utf8(override)) : "(hardware MAC)" };
+        width = std::max(width, row.desc.size());
+        rows.push_back(row);
+    }
+    // 1.74: pad NIC names to the longest one so long adapter names line up.
+    for (const Row& row : rows) {
+        std::printf("  NIC %s", row.desc.c_str());
+        if (row.desc.size() < width) std::printf("%*s", static_cast<int>(width - row.desc.size()), "");
+        std::printf(": %s\n", row.value.c_str());
     }
 }
 
@@ -850,6 +888,19 @@ SpoofReport runSpoof(const SpoofOptions& options, Backup& backup)
 
     if (!options.dryRun) {
         if (!backup.save()) report.failed.push_back("could not write backup to " + backup.path());
+    }
+    // 1.74: temporary spoof. A one-shot logon task restores the backup at the
+    // next logon; --restore removes the task when it runs.
+    if (options.temporary) {
+        if (options.dryRun) {
+            report.applied.push_back("temporary: would restore at the next logon (dry run)");
+        } else if (report.ok()) {
+            std::string error;
+            if (installTempRestoreTask(error))
+                report.applied.push_back("temporary: restore runs at the next logon (" + tempRestoreTaskName() + ")");
+            else
+                report.failed.push_back("temporary: " + error);
+        }
     }
     // 1.3: a dry run must be side-effect free: trace cleaning is skipped and
     // only reported (research P0).
@@ -1030,6 +1081,14 @@ SpoofReport runRestore(Backup& backup)
         backup.clearRestored();
         clearIdentitySeed();
         report.applied.push_back("stable identity profile cleared");
+        // 1.74: a temporary spoof leaves a one-shot restore task; drop it now.
+        if (tempRestoreTaskInstalled()) {
+            std::string error;
+            if (removeTempRestoreTask(error))
+                report.applied.push_back("removed temporary restore task (" + tempRestoreTaskName() + ")");
+            else
+                report.skipped.push_back("temporary restore task: " + error);
+        }
     }
     return report;
 }
@@ -1156,6 +1215,18 @@ void printIdentifiers()
     printValue("Setup Pid", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Setup", L"Pid");
     printValue("SQM MachineId", HKEY_LOCAL_MACHINE, kSqmClient, L"MachineId");
     printValue("WU SusClientId", HKEY_LOCAL_MACHINE, kWindowsUpdate, L"SusClientId");
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> raw;
+        if (regRead(HKEY_LOCAL_MACHINE, kCurrentVersion, L"InstallDate", type, raw)
+            && type == REG_DWORD && raw.size() == 4) {
+            uint32_t epoch = 0;
+            std::memcpy(&epoch, raw.data(), sizeof(epoch));
+            std::printf("  %-20s: %s\n", "InstallDate", formatEpochDate(epoch).c_str());
+        } else {
+            std::printf("  %-20s: (not set)\n", "InstallDate");
+        }
+    }
     {
         DWORD type = 0;
         std::vector<uint8_t> key;
@@ -1307,6 +1378,18 @@ std::vector<AuditEntry> collectAudit()
     regString("registry BIOSReleaseDate", HKEY_LOCAL_MACHINE, kSystemInformation, L"BIOSReleaseDate");
     regString("registry SystemManufacturer", HKEY_LOCAL_MACHINE, kSystemInformation, L"SystemManufacturer");
     regString("registry SystemProductName", HKEY_LOCAL_MACHINE, kSystemInformation, L"SystemProductName");
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> raw;
+        if (regRead(HKEY_LOCAL_MACHINE, kCurrentVersion, L"InstallDate", type, raw)
+            && type == REG_DWORD && raw.size() == 4) {
+            uint32_t epoch = 0;
+            std::memcpy(&epoch, raw.data(), sizeof(epoch));
+            addAuditEntry(out, "registry InstallDate", formatEpochDate(epoch));
+        } else {
+            addAuditEntry(out, "registry InstallDate", "");
+        }
+    }
     {
         DWORD type = 0;
         std::vector<uint8_t> key;
@@ -1656,29 +1739,49 @@ std::vector<AuditEntry> collectAudit()
         addAuditEntry(out, "hw CPU cores", std::to_string(si.dwNumberOfProcessors));
         wchar_t windowsDir[MAX_PATH]{};
         if (GetWindowsDirectoryW(windowsDir, MAX_PATH)) addAuditEntry(out, "hw Windows dir", utf8(windowsDir));
-        OSVERSIONINFOW version{};
-        version.dwOSVersionInfoSize = sizeof(version);
+        // 1.74: read the real version from the registry. GetVersionExW reports
+        // 6.2 on Windows 10/11 without a manifest, which made the audit wrong.
+        int major = 0, minor = 0, build = 0, ubr = 0;
+        auto regDword = [&](const wchar_t* name, int& value) {
+            DWORD type = 0;
+            std::vector<uint8_t> raw;
+            if (regRead(HKEY_LOCAL_MACHINE, kCurrentVersion, name, type, raw)
+                && type == REG_DWORD && raw.size() == 4) {
+                uint32_t n = 0;
+                std::memcpy(&n, raw.data(), sizeof(n));
+                value = static_cast<int>(n);
+                return true;
+            }
+            return false;
+        };
+        if (!regDword(L"CurrentMajorVersionNumber", major)) {
+            OSVERSIONINFOW version{};
+            version.dwOSVersionInfoSize = sizeof(version);
 #pragma warning(push)
 #pragma warning(disable : 4996)
-        if (GetVersionExW(&version)) {
-            addAuditEntry(out, "hw Windows build",
-                std::to_string(version.dwMajorVersion) + "." + std::to_string(version.dwMinorVersion));
-        }
+            if (GetVersionExW(&version)) {
+                major = static_cast<int>(version.dwMajorVersion);
+                minor = static_cast<int>(version.dwMinorVersion);
+                build = static_cast<int>(version.dwBuildNumber);
+            }
 #pragma warning(pop)
-        std::wstring productName;
-        if (regReadString(HKEY_LOCAL_MACHINE, kCurrentVersion, L"ProductName", productName))
-            addAuditEntry(out, "hw OS edition", utf8(productName));
-        std::wstring installId;
-        if (regReadString(HKEY_LOCAL_MACHINE, kCurrentVersion, L"InstallDate", installId)) {
-            // numeric REG_DWORD read as string fails; handled below
+        } else {
+            regDword(L"CurrentMinorVersionNumber", minor);
+            std::wstring buildText;
+            if (regReadString(HKEY_LOCAL_MACHINE, kCurrentVersion, L"CurrentBuildNumber", buildText))
+                build = std::atoi(utf8(buildText).c_str());
+            regDword(L"UBR", ubr);
         }
-        DWORD type = 0;
-        std::vector<uint8_t> installDate;
-        if (regRead(HKEY_LOCAL_MACHINE, kCurrentVersion, L"InstallDate", type, installDate) && type == REG_DWORD
-            && installDate.size() == 4) {
-            uint32_t seconds = 0;
-            std::memcpy(&seconds, installDate.data(), sizeof(seconds));
-            addAuditEntry(out, "hw Windows install", std::to_string(seconds));
+        const std::string buildLabel = windowsBuildLabel(major, minor, build, ubr);
+        if (!buildLabel.empty()) addAuditEntry(out, "hw Windows build", buildLabel);
+        std::wstring productName;
+        if (regReadString(HKEY_LOCAL_MACHINE, kCurrentVersion, L"ProductName", productName)) {
+            std::string edition = windowsEditionLabel(utf8(productName), build);
+            std::wstring displayVersion;
+            if (regReadString(HKEY_LOCAL_MACHINE, kCurrentVersion, L"DisplayVersion", displayVersion)
+                && !displayVersion.empty())
+                edition += " " + utf8(displayVersion);
+            addAuditEntry(out, "hw OS edition", edition);
         }
     }
     return out;

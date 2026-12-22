@@ -28,7 +28,9 @@ struct ConsistencyInput {
     std::string tcpipHostname;
     std::string tcpipNvHostname;
     std::string pendingComputerName;
+    std::string activeComputerName; // 1.74: ActiveComputerName value (boot-time name)
     int nowYear = 2026;
+    uint32_t nowEpoch = 0; // 1.74: current epoch seconds (0 = skip future checks)
 };
 
 struct ConsistencyFinding {

@@ -477,6 +477,14 @@ static void testAuditHelpers()
     CHECK(formatted.find("[h] disk0 serial") != std::string::npos);
     CHECK(formatted.find("(not set)") != std::string::npos);
     CHECK(formatted.find(line) != std::string::npos);
+    // 1.74: long labels are never cut off and every value starts at the same column.
+    const std::string wide = auditFormat({
+        AuditEntry{ "NIC Microsoft Kernel Debug Network Adapter", "0A:83", true },
+        AuditEntry{ "Hostname", "PC", true },
+    });
+    CHECK(wide.find("NIC Microsoft Kernel Debug Network Adapter: 0A:83") != std::string::npos);
+    CHECK(wide.find("Hostname") != std::string::npos);
+    CHECK(wide.find("Hostname" + std::string(34, ' ') + ": PC") != std::string::npos);
 
     CHECK(isPlaceholderSerial("Default string"));
     CHECK(isPlaceholderSerial("  Default string "));
@@ -1452,7 +1460,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.73");
+    CHECK(std::string(versionString()) == "1.74");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -2602,6 +2610,7 @@ int main()
             add("registry BIOSReleaseDate", "04/12/2023");
             add("smbios System UUID", "4C4C4544-0034-5A10-8047-B8C04F4E3232");
             add("smbios cache vs firmware", "same");
+            add("registry InstallDate", "2026-10-20");
             return entries;
         };
         ConsistencyInput cleanInput;
@@ -2611,7 +2620,9 @@ int main()
         cleanInput.tcpipHostname = "DESKTOP-KAGKOOO";
         cleanInput.tcpipNvHostname = "DESKTOP-KAGKOOO";
         cleanInput.pendingComputerName = "DESKTOP-KAGKOOO";
+        cleanInput.activeComputerName = "DESKTOP-KAGKOOO";
         cleanInput.nowYear = 2026;
+        cleanInput.nowEpoch = 1797976502u; // 2026-12-22
         cleanInput.nics.push_back(NicMacInfo{ "Intel Ethernet", "001122334477", "001122334455", "001122334477" });
         const ConsistencyReport cleanReport = consistencyCheck(cleanInput);
         CHECK(cleanReport.clean());
@@ -2631,6 +2642,7 @@ int main()
         bad.entries[4].value = "22061-55908-45880-AA06";
         bad.entries[6].value = "13/40/2023";
         bad.entries[7].value = "00000000-0000-0000-0000-000000000000";
+        bad.entries[9].value = "2026-12-31"; // after nowEpoch (2026-12-22)
         bad.chids.push_back("{0849AE4F-3E64-4C45-B083-B6524AA2BABB}");
         bad.liveHostname = "BAD HOST!";
         bad.pendingComputerName = "DESKTOP-NEWNAME";
@@ -2645,6 +2657,7 @@ int main()
         CHECK(hasCode(badReport, "machine-guid-shape"));
         CHECK(hasCode(badReport, "product-id-shape"));
         CHECK(hasCode(badReport, "bios-date-shape"));
+        CHECK(hasCode(badReport, "install-date-future"));
         CHECK(hasCode(badReport, "smbios-uuid-shape"));
         CHECK(hasCode(badReport, "chid-shape"));
         CHECK(hasCode(badReport, "hostname-shape"));
@@ -2668,6 +2681,19 @@ int main()
         CHECK(hasCode(pendingReport, "smbios-cache-firmware"));
         CHECK(consistencyLine(pendingReport.findings[0]).rfind("  . ", 0) == 0);
         CHECK(consistencySummaryLine(pendingReport).find("note") != std::string::npos);
+
+        // 1.74: InstallDate and ActiveComputerName checks.
+        ConsistencyInput oldInstall = cleanInput;
+        oldInstall.entries[9].value = "2020-01-01";
+        CHECK(hasCode(consistencyCheck(oldInstall), "install-date-before-bios"));
+        ConsistencyInput badInstall = cleanInput;
+        badInstall.entries[9].value = "not-a-date";
+        CHECK(hasCode(consistencyCheck(badInstall), "install-date-shape"));
+        ConsistencyInput activePending = cleanInput;
+        activePending.activeComputerName = "DESKTOP-OLD";
+        const ConsistencyReport activeReport = consistencyCheck(activePending);
+        CHECK(activeReport.clean());
+        CHECK(hasCode(activeReport, "hostname-active-pending"));
 
         const std::vector<int> ids = guiControlIds();
         CHECK(std::find(ids.begin(), ids.end(), 142) != ids.end()); // kIdConsistency
@@ -2705,6 +2731,64 @@ int main()
         CHECK(guiModeLabel(true) == "Mode: Advanced");
         const std::vector<int> ids = guiControlIds();
         CHECK(std::find(ids.begin(), ids.end(), 119) != ids.end());
+    }
+
+    // 1.74: InstallDate, Windows version labels, ISO dates, temporary restore task.
+    {
+        const uint32_t now = 1797976502u; // 2026-12-22
+        const uint32_t day = 86400u;
+        const uint32_t old = now - day * 365 * 5;
+        const uint32_t a = randomInstallDate(old, now, 12345, false);
+        CHECK(a >= now - day * 365 * 3);
+        CHECK(a <= now - day);
+        CHECK(a != old);
+        CHECK(a == randomInstallDate(old, now, 12345, false)); // deterministic for the same rnd
+        const uint32_t recent = now - day * 10;
+        const uint32_t c = randomInstallDate(recent, now, 7, false);
+        CHECK(c >= recent && c <= now - day);
+        const uint32_t tuned = randomInstallDate(old, now, 99, true);
+        CHECK(tuned >= old - day * 180 && tuned <= old + day * 180);
+        const uint32_t zero = randomInstallDate(0, now, 5, false);
+        CHECK(zero >= now - day * 365 && zero <= now - day);
+        CHECK(randomInstallDate(0, 0, 5, false) == 0);
+
+        CHECK(formatEpochDate(0).empty());
+        CHECK(formatEpochDate(now) == "2026-12-22");
+        CHECK(formatEpochDate(1700000000u) == "2023-11-14");
+
+        CHECK(windowsBuildLabel(10, 0, 26200, 9711) == "10.0.26200.9711");
+        CHECK(windowsBuildLabel(10, 0, 26200, 0) == "10.0.26200");
+        CHECK(windowsBuildLabel(0, 0, 0, 0).empty());
+        CHECK(windowsEditionLabel("Windows 10 Pro", 26200) == "Windows 11 Pro");
+        CHECK(windowsEditionLabel("Windows 10 Home", 19045) == "Windows 10 Home");
+        CHECK(windowsEditionLabel("Windows 11 Pro", 26200) == "Windows 11 Pro");
+        CHECK(windowsEditionLabel("", 26200).empty());
+
+        CHECK(isIsoDateShape("2026-10-20", 2026));
+        CHECK(!isIsoDateShape("2026-13-01", 2026));
+        CHECK(!isIsoDateShape("2026-00-10", 2026));
+        CHECK(!isIsoDateShape("2026-10-32", 2026));
+        CHECK(!isIsoDateShape("2027-01-01", 2026));
+        CHECK(!isIsoDateShape("2004-01-01", 2026));
+        CHECK(!isIsoDateShape("2026/10/20", 2026));
+        CHECK(biosDateToIso("04/12/2023") == "2023-04-12");
+        CHECK(biosDateToIso("bad").empty());
+
+        CHECK(tempRestoreTaskName() == "SpectreTempRestore");
+        CHECK(tempRestoreTaskCommandLine("C:\\Apps\\spectre.exe")
+            == "\"C:\\Apps\\spectre.exe\" --restore --silent");
+        const std::string xml = tempRestoreTaskXml("C:\\Program Files\\Spectre & Co\\spectre.exe", "PC\\user<1>");
+        CHECK(xml.rfind("<?xml version=\"1.0\" encoding=\"UTF-16\"?>", 0) == 0);
+        CHECK(xml.find("<LogonTrigger>") != std::string::npos);
+        CHECK(xml.find("<Repetition>") == std::string::npos);
+        CHECK(xml.find("<RunLevel>HighestAvailable</RunLevel>") != std::string::npos);
+        CHECK(xml.find("<Hidden>true</Hidden>") != std::string::npos);
+        CHECK(xml.find("C:\\Program Files\\Spectre &amp; Co\\spectre.exe") != std::string::npos);
+        CHECK(xml.find("<Arguments>--restore --silent</Arguments>") != std::string::npos);
+        CHECK(xml.find("PC\\user&lt;1&gt;") != std::string::npos);
+
+        const std::vector<int> ids = guiControlIds();
+        CHECK(std::find(ids.begin(), ids.end(), 143) != ids.end()); // kIdTemporary
     }
 
     restoreDataDir();
