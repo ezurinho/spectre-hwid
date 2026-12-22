@@ -74,8 +74,7 @@ void usage()
         "  spectre --audit-reset          clear the stored audit score history\n"
         "  spectre --audit-export FILE    write the score history as CSV\n"
         "  spectre --audit-stats           count, best, avg and last of the score history\n"
-        "  spectre --audit-last [N]      the last N recorded runs, newest first (default 10)
-"
+        "  spectre --audit-last [N]      the last N recorded runs, newest first (default 10)\n"
         "  spectre --audit-trend          score drift over the last 10 runs\n"
         "  spectre --audit-save           save the current audit as the baseline --verify compares against\n"
         "  spectre --export FILE          export the identity seed bundle (portable, v1)\n"
@@ -1088,12 +1087,10 @@ int main(int argc, char** argv)
         }
         const int trend = auditHistoryTrend(history, 10);
         if (history.size() < 2) {
-            std::printf("[audit-trend] need at least two recorded scores
-");
+            std::printf("[audit-trend] need at least two recorded scores\n");
             return 0;
         }
-        std::printf("[audit-trend] %s%d over the last 10 (%s)
-",
+        std::printf("[audit-trend] %s%d over the last 10 (%s)\n",
                     trend >= 0 ? "+" : "", trend,
                     trend > 0 ? "improving" : trend < 0 ? "declining" : "flat");
         return 0;
