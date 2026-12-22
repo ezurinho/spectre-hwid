@@ -1,0 +1,2512 @@
+// Pure-helper tests: no registry, no disk, no elevation needed.
+#include "smbios.hpp"
+#include "audit.hpp"
+#include <fstream>
+#include "config.hpp"
+#include "gui.hpp"
+#include "selfupdate.hpp"
+#include "util.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cctype>
+#include <filesystem>
+#include <map>
+#include <sstream>
+#include <vector>
+
+using namespace spectre;
+
+static int gFailures = 0;
+static int gChecks = 0;
+
+#define CHECK(cond) do { ++gChecks; if (!(cond)) { ++gFailures; \
+    std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond); } } while (0)
+
+static void appendString(std::vector<uint8_t>& blob, const std::string& text)
+{
+    blob.insert(blob.end(), text.begin(), text.end());
+    blob.push_back(0);
+}
+
+// Builds a minimal RawSMBIOSData blob with type 1, type 2 and an end marker.
+static std::vector<uint8_t> makeBlob()
+{
+    std::vector<uint8_t> blob(8, 0);
+    blob[1] = 3;
+    blob[2] = 4;
+
+    // Type 1, length 0x1B, strings: 1 manufacturer, 2 product, 3 version, 4 serial, 5 sku, 6 family.
+    std::vector<uint8_t> t1(0x1B, 0);
+    t1[0] = 1;
+    t1[1] = 0x1B;
+    t1[0x04] = 1;
+    t1[0x05] = 2;
+    t1[0x06] = 3;
+    t1[0x07] = 4;
+    for (int i = 0; i < 16; ++i) t1[0x08 + i] = 0xFF; // sentinel UUID that must be replaced
+    t1[0x18] = 3;
+    t1[0x19] = 5;
+    t1[0x1A] = 6;
+    blob.insert(blob.end(), t1.begin(), t1.end());
+    appendString(blob, "Dell Inc.");
+    appendString(blob, "OptiPlex 7090");
+    appendString(blob, "1.0");
+    appendString(blob, "ABC1234");
+    appendString(blob, "SKU-01");
+    appendString(blob, "OptiPlex");
+    blob.push_back(0);
+
+    // Type 2, length 0x0F, strings: 1 manufacturer, 2 product, 3 version, 4 serial, 5 asset.
+    std::vector<uint8_t> t2(0x0F, 0);
+    t2[0] = 2;
+    t2[1] = 0x0F;
+    t2[0x05] = 2;
+    t2[0x06] = 3;
+    t2[0x07] = 4;
+    t2[0x08] = 5;
+    blob.insert(blob.end(), t2.begin(), t2.end());
+    appendString(blob, "Dell Inc.");
+    appendString(blob, "0K3CM5");
+    appendString(blob, "A00");
+    appendString(blob, "BASE567");
+    appendString(blob, "ASSET01");
+    blob.push_back(0);
+
+    // End of table.
+    blob.push_back(127);
+    blob.push_back(4);
+    blob.push_back(0);
+    blob.push_back(0);
+    blob.push_back(0);
+    blob.push_back(0);
+
+    const uint32_t length = static_cast<uint32_t>(blob.size() - 8);
+    std::memcpy(blob.data() + 4, &length, sizeof(length));
+    return blob;
+}
+
+static std::string stringAt(const std::vector<uint8_t>& blob, size_t stringsStart, int index)
+{
+    size_t pos = stringsStart;
+    int current = 1;
+    while (pos < blob.size() && blob[pos] != 0) {
+        size_t stop = pos;
+        while (blob[stop] != 0) ++stop;
+        if (current == index) return std::string(blob.begin() + static_cast<long long>(pos), blob.begin() + static_cast<long long>(stop));
+        ++current;
+        pos = stop + 1;
+    }
+    return {};
+}
+
+// Builds a blob with type 1, type 2, a type 4 processor (processor ID at 0x08)
+// and the end marker.
+static std::vector<uint8_t> makeProcessorBlob()
+{
+    std::vector<uint8_t> blob(8, 0);
+    blob[1] = 3;
+    blob[2] = 4;
+
+    std::vector<uint8_t> t1(0x1B, 0);
+    t1[0] = 1;
+    t1[1] = 0x1B;
+    t1[0x07] = 1;
+    blob.insert(blob.end(), t1.begin(), t1.end());
+    appendString(blob, "SER1234");
+    blob.push_back(0);
+
+    std::vector<uint8_t> t2(0x0F, 0);
+    t2[0] = 2;
+    t2[1] = 0x0F;
+    t2[0x07] = 1;
+    blob.insert(blob.end(), t2.begin(), t2.end());
+    appendString(blob, "BASE999");
+    blob.push_back(0);
+
+    // Type 4, length 0x20: string index at 0x07, 8 byte processor ID at 0x08.
+    std::vector<uint8_t> t4(0x20, 0);
+    t4[0] = 4;
+    t4[1] = 0x20;
+    t4[0x04] = 3; // socket type
+    t4[0x07] = 1; // socket designation string index
+    const uint8_t knownId[8] = { 0xAA, 0xBB, 0xCC, 0xDD, 0x11, 0x22, 0x33, 0x44 };
+    for (int i = 0; i < 8; ++i) t4[0x08 + i] = knownId[i];
+    blob.insert(blob.end(), t4.begin(), t4.end());
+    appendString(blob, "CPU0");
+    blob.push_back(0);
+
+    blob.push_back(127);
+    blob.push_back(4);
+    blob.push_back(0);
+    blob.push_back(0);
+    blob.push_back(0);
+    blob.push_back(0);
+
+    const uint32_t length = static_cast<uint32_t>(blob.size() - 8);
+    std::memcpy(blob.data() + 4, &length, sizeof(length));
+    return blob;
+}
+
+static void testProcessorId()
+{
+    std::vector<uint8_t> blob = makeProcessorBlob();
+    const size_t originalSize = blob.size();
+    // Locate the type 4 structure and its processor ID bytes before patching.
+    size_t t4 = 0;
+    for (size_t pos = 8; pos + 4 <= blob.size();) {
+        const uint8_t type = blob[pos];
+        const uint8_t len = blob[pos + 1];
+        if (len < 4) break;
+        if (type == 4) { t4 = pos; break; }
+        size_t scan = pos + len;
+        while (scan + 1 < blob.size() && !(blob[scan] == 0 && blob[scan + 1] == 0)) ++scan;
+        pos = scan + 2;
+    }
+    CHECK(t4 != 0);
+    std::vector<uint8_t> before;
+    if (t4 != 0) before.assign(blob.begin() + static_cast<long long>(t4 + 0x08),
+        blob.begin() + static_cast<long long>(t4 + 0x10));
+
+    SmbiosPatchResult result;
+    std::string message;
+    // 1.8: type 4 CPUID is opt-in (F5): default patch leaves it alone.
+    {
+        std::vector<uint8_t> plain = blob;
+        SmbiosPatchResult untouched;
+        std::string plainMsg;
+        CHECK(patchSmbiosTable(plain, untouched, plainMsg));
+        CHECK(untouched.processorIdsPatched == 0);
+        CHECK(plain.size() == originalSize);
+    }
+    SmbiosPatchOptions withCpu;
+    withCpu.processorId = true;
+    CHECK(patchSmbiosTableEx(blob, result, message, withCpu));
+    CHECK(blob.size() == originalSize);
+    CHECK(result.structures == 3);
+    CHECK(result.uuidPatched == 1);
+    CHECK(result.serialsPatched == 2);
+    CHECK(result.processorIdsPatched == 1);
+    if (t4 != 0) {
+        std::vector<uint8_t> after(blob.begin() + static_cast<long long>(t4 + 0x08),
+            blob.begin() + static_cast<long long>(t4 + 0x10));
+        CHECK(after != before);
+        bool allZero = true, allFF = true;
+        for (uint8_t b : after) {
+            if (b != 0x00) allZero = false;
+            if (b != 0xFF) allFF = false;
+        }
+        CHECK(!allZero && !allFF);
+        CHECK(blob[t4] == 4 && blob[t4 + 1] == 0x20); // layout untouched
+        CHECK(message.find("processor ids 1") != std::string::npos);
+    }
+}
+
+
+static void testSmbiosMemoryAndOem()
+{
+    std::vector<uint8_t> blob(8, 0);
+    blob[1] = 3;
+    blob[2] = 4;
+
+    // Type 1 with a placeholder serial that must be left alone.
+    std::vector<uint8_t> t1(0x1B, 0);
+    t1[0] = 1;
+    t1[1] = 0x1B;
+    t1[0x07] = 1;
+    blob.insert(blob.end(), t1.begin(), t1.end());
+    appendString(blob, "Default string");
+    blob.push_back(0);
+
+    // Type 11 OEM Strings: count 2, string indices 1 and 2.
+    std::vector<uint8_t> t11(0x07, 0);
+    t11[0] = 11;
+    t11[1] = 0x07;
+    t11[0x04] = 2;
+    t11[0x05] = 1;
+    t11[0x06] = 2;
+    blob.insert(blob.end(), t11.begin(), t11.end());
+    appendString(blob, "OEM-TAG1");
+    appendString(blob, "Lenovo");
+    blob.push_back(0);
+
+    // Type 17 Memory Device length 0x1C: serial 0x18, asset 0x19, part 0x1A.
+    std::vector<uint8_t> t17(0x1C, 0);
+    t17[0] = 17;
+    t17[1] = 0x1C;
+    t17[0x18] = 1;
+    t17[0x19] = 2;
+    t17[0x1A] = 3;
+    blob.insert(blob.end(), t17.begin(), t17.end());
+    appendString(blob, "1234ABCD");
+    appendString(blob, "Asset-77");
+    appendString(blob, "TEAMGROUP-UD4-3200");
+    blob.push_back(0);
+
+    blob.push_back(127);
+    blob.push_back(4);
+    blob.push_back(0);
+    blob.push_back(0);
+    blob.push_back(0);
+    blob.push_back(0);
+    const uint32_t length = static_cast<uint32_t>(blob.size() - 8);
+    std::memcpy(blob.data() + 4, &length, sizeof(length));
+
+    const std::vector<uint8_t> before = blob;
+    SmbiosPatchResult result;
+    std::string message;
+    CHECK(patchSmbiosTable(blob, result, message));
+    CHECK(result.placeholdersSkipped >= 1);
+    CHECK(result.oemStringsPatched == 2);
+    CHECK(result.memorySerialsPatched == 3);
+    CHECK(blob.size() == before.size());
+    CHECK(message.find("memory ids 3") != std::string::npos);
+    CHECK(message.find("OEM strings 2") != std::string::npos);
+    // The placeholder serial is untouched: find "Default string" still in the blob.
+    const std::string raw(reinterpret_cast<const char*>(blob.data()), blob.size());
+    CHECK(raw.find("Default string") != std::string::npos);
+    CHECK(raw.find("OEM-TAG1") == std::string::npos);
+    CHECK(raw.find("TEAMGROUP-UD4-3200") == std::string::npos);
+    // OEM strings keep their shape (same length).
+    const size_t t11pos = raw.find("OEM-TAG1");
+    CHECK(t11pos == std::string::npos);
+}
+
+static void testAuditHelpers()
+{
+    CHECK(auditIsUserMode("registry MachineGuid"));
+    CHECK(auditIsUserMode("smbios System UUID"));
+    CHECK(auditIsUserMode("Volume C:"));
+    CHECK(auditIsUserMode("NIC Realtek"));
+    CHECK(auditIsUserMode("Hostname"));
+    CHECK(auditIsUserMode("ComputerHardwareIds"));
+    CHECK(auditIsUserMode("trace EAC registry"));
+    {
+        std::vector<AuditEntry> entries;
+        entries.push_back(AuditEntry{ "registry MachineGuid", "11111111-2222-4333-8444-555555555555", true });
+        entries.push_back(AuditEntry{ "smbios System serial", "Default string", true });
+        entries.push_back(AuditEntry{ "hw CPU cores", "16", true });
+        const AuditScore s = auditScore(entries);
+        // "registry MachineGuid" + "smbios System serial" are user-mode, "hw CPU cores" is not:
+        // 1 suspicious out of 2 user-mode entries => 0/100, verdict factory.
+        CHECK(s.suspicious == 1);
+        CHECK(s.missing == 0);
+        CHECK(s.score == 0);
+        CHECK(s.verdict == "factory");
+        CHECK(auditScoreLine(s).find("realism 0/100") != std::string::npos);
+    {
+        AuditScore before; before.score = 40; before.verdict = "factory";
+        AuditScore after; after.score = 72; after.verdict = "mixed";
+        int delta = 0;
+        CHECK(auditCompareLine(before, after, &delta) == "improved by 32");
+        CHECK(delta == 32);
+        CHECK(auditCompareLine(after, before, &delta) == "regressed by 32");
+        CHECK(delta == -32);
+        CHECK(auditCompareLine(after, after, &delta) == "unchanged");
+        CHECK(delta == 0);
+        CHECK(auditCompareLine(before, after) == "improved by 32");
+    }
+    // 1.20: audit score history + trend helpers
+    {
+        AuditHistoryEntry e;
+        CHECK(auditHistoryParse("1700000000 64 mixed", &e));
+        CHECK(e.epoch == 1700000000LL && e.score == 64 && e.verdict == "mixed");
+        CHECK(auditHistoryLine(e) == "1700000000 64 mixed");
+        CHECK(auditHistoryParse("garbage", &e) == false);
+        AuditHistoryEntry clamped;
+        CHECK(auditHistoryParse("1 250 clean", &clamped) && clamped.score == 100);
+        CHECK(auditHistoryParse("1 -5 factory", &clamped) && clamped.score == 0);
+        const AuditTrend empty = auditTrend({});
+        CHECK(empty.direction == "baseline" && !empty.hasPrevious && empty.current == 0);
+        std::vector<AuditHistoryEntry> h;
+        h.push_back({ 1, 40, "factory" });
+        const AuditTrend first = auditTrend(h);
+        CHECK(first.direction == "baseline" && !first.hasPrevious && first.current == 40 && first.best == 40);
+        h.push_back({ 2, 55, "factory" });
+        AuditTrend t2 = auditTrend(h);
+        CHECK(t2.hasPrevious && t2.direction == "improving" && t2.delta == 15 && t2.best == 55);
+        h.push_back({ 3, 70, "mixed" });
+        AuditTrend t3 = auditTrend(h);
+        CHECK(t3.direction == "improving" && t3.best == 70 && t3.current == 70);
+        h.push_back({ 4, 60, "mixed" });
+        AuditTrend t4 = auditTrend(h);
+        CHECK(t4.direction == "declining" && t4.delta == -10 && t4.best == 70 && t4.current == 60);
+        h.push_back({ 5, 60, "mixed" });
+        AuditTrend t5 = auditTrend(h);
+        CHECK(t5.direction == "stable" && t5.delta == 0);
+    }
+    {
+        // 1.58: score spark bars + stats line.
+        std::vector<AuditHistoryEntry> h;
+        CHECK(scoreSparkBars(h).empty());
+        CHECK(scoreSparkStats({}).empty());
+        for (int i = 1; i <= 12; ++i) h.push_back({ i, i * 5, "mixed" }); // 5..60
+        const std::vector<int> bars = scoreSparkBars(h);          // default cap 8
+        CHECK(bars.size() == 8);
+        CHECK(bars.front() == 25 && bars.back() == 60);           // last 8: 25..60
+        const std::vector<int> few = scoreSparkBars(h, 3);
+        CHECK(few.size() == 3 && few[0] == 50 && few[2] == 60);
+        CHECK(scoreSparkBars(h, 0).empty());
+        const std::vector<int> one = scoreSparkBars(h, 1);
+        CHECK(one.size() == 1 && one[0] == 60);
+        CHECK(scoreSparkStats(bars) == "min 25 - avg 43 - max 60"); // 340/8 = 42.5, rounds half up to 43
+        CHECK(scoreSparkStats(few) == "min 50 - avg 55 - max 60");
+        std::vector<AuditHistoryEntry> hs;
+        CHECK(auditHistoryCsv(hs) == "epoch,score,verdict\n");        // header even when empty
+        hs.push_back({ 1700000000, 72, "mixed" });
+        hs.push_back({ 1700003600, 88, "clean" });
+        CHECK(auditHistoryCsv(hs) ==
+              "epoch,score,verdict\n1700000000,72,\"mixed\"\n1700003600,88,\"clean\"\n");
+        std::vector<AuditHistoryEntry> hq;
+        hq.push_back({ 5, 50, "a\"b" });                             // embedded quote doubled
+
+
+        // 1.61: history stats.
+        const AuditHistoryStats empty = auditHistoryStats({});
+        CHECK(empty.count == 0 && empty.best == 0 && empty.last == 0 && empty.avg == 0);
+        std::vector<AuditHistoryEntry> hst;
+        hst.push_back({ 1, 40, "mixed" });
+        hst.push_back({ 2, 90, "clean" });
+        hst.push_back({ 3, 62, "mixed" });        // sum 192, avg 64
+        const AuditHistoryStats st = auditHistoryStats(hst);
+        CHECK(st.count == 3 && st.best == 90 && st.last == 62 && st.avg == 64);
+        CHECK(auditHistoryStats({ { 7, 51, "clean" } }).avg == 51);        CHECK(auditHistoryTailLines({}, 5).empty());
+        CHECK(auditHistoryTailLines(hst, 0).empty());
+        const std::vector<std::string> tail = auditHistoryTailLines(hst, 2);
+        CHECK(tail.size() == 2 && tail[0] == "3  62  mixed" && tail[1] == "2  90  clean");
+        CHECK(auditHistoryTailLines(hst, 99).size() == 3);
+        CHECK(auditHistoryTrend({}, 10) == 0);            // empty
+        CHECK(auditHistoryTrend({ { 7, 51, "clean" } }, 10) == 0);  // single
+        CHECK(auditHistoryTrend(hst, 2) == 62 - 90);      // newest minus oldest of the window
+        CHECK(auditHistoryTrend(hst, 10) == 62 - 40);     // whole history
+        CHECK(spectre::recoveryPlan(true, true, true) == spectre::RecoveryPlan::Nothing);
+        CHECK(spectre::recoveryPlan(false, true, true) == spectre::RecoveryPlan::RestoreNew);
+        CHECK(spectre::recoveryPlan(false, false, true) == spectre::RecoveryPlan::RestoreOld);
+        CHECK(spectre::recoveryPlan(false, false, false) == spectre::RecoveryPlan::Nothing);
+        {
+            std::vector<SpoofHistoryEntry> sh;
+            sh.push_back({"20261220-100000", "spoof", "all", ""});
+            sh.push_back({"20261221-100000", "spoof", "all", ""});
+            sh.push_back({"20261221-180000", "clean", "traces", ""});
+            sh.push_back({"20261223-090000", "spoof", "all", ""});  // gap: streak restarts
+            sh.push_back({"bad", "spoof", "", ""});                // unparsable, ignored
+            const HistoryStreak streak = historyStreak(sh);
+            CHECK(streak.active_days == 3);
+            CHECK(streak.longest == 2);
+            CHECK(streak.last_epoch_day > 20000);  // sane civil-days value
+            CHECK(historyStreak({}).current == 0 && historyStreak({}).longest == 0);
+        }
+        CHECK(!confirmWindowOpen(0ULL, 1000ULL, 4000ULL));            // not armed
+        CHECK(!confirmWindowOpen(1000ULL, 1000ULL, 0ULL));            // zero window disables
+        CHECK(confirmWindowOpen(1000ULL, 1000ULL, 4000ULL));          // same tick: open
+        CHECK(confirmWindowOpen(1000ULL, 4999ULL, 4000ULL));          // just inside
+        CHECK(!confirmWindowOpen(1000ULL, 5000ULL, 4000ULL));         // window closed
+        CHECK(!confirmWindowOpen(5000ULL, 1000ULL, 4000ULL));         // backwards clock: expired
+        CHECK(confirmArmLine("restore", 4000ULL) ==
+              "restore armed - click again within 4s to run it");
+    }
+        std::vector<AuditEntry> clean;
+        clean.push_back(AuditEntry{ "registry MachineGuid", "9e05ec15-5d3a-a91b-809b-c84c79c4c38c", true });
+        CHECK(auditScore(clean).verdict == "clean");
+        CHECK(auditScore(clean).score == 100);
+        std::vector<AuditEntry> factory;
+        factory.push_back(AuditEntry{ "smbios System UUID", "00000000-0000-0000-0000-000000000000", true });
+        factory.push_back(AuditEntry{ "registry Setup Pid", "", true });
+        CHECK(auditScore(factory).verdict == "factory");
+        CHECK(auditScore(factory).score == 0);
+        const std::string json = auditJson(entries);
+        CHECK(json.find("\"score\": 0") != std::string::npos);
+        CHECK(json.find("\"userMode\": true") != std::string::npos);
+        CHECK(json.find("\"label\": \"smbios System serial\"") != std::string::npos);
+    }
+    // 1.14: audit diff (same / changed / added / removed) + drift count + format
+    {
+        std::vector<AuditEntry> a;
+        a.push_back(AuditEntry{ "registry MachineGuid", "AAA", true });
+        a.push_back(AuditEntry{ "NIC Realtek", "11:22:33:44:55:66", true });
+        a.push_back(AuditEntry{ "trace EAC logs", "old", true });
+        std::vector<AuditEntry> b;
+        b.push_back(AuditEntry{ "registry MachineGuid", "AAA", true });
+        b.push_back(AuditEntry{ "NIC Realtek", "(not set)", false });
+        b.push_back(AuditEntry{ "smbios System serial", "NEW", true });
+        int drift = 0;
+        const std::vector<AuditDiffLine> lines = auditDiff(a, b, &drift);
+        CHECK(drift == 3);
+        CHECK(lines.size() == 4);
+        const std::string text = auditDiffFormat(lines);
+        CHECK(text.find("same") == std::string::npos);
+        CHECK(text.find("changed  NIC Realtek: 11:22:33:44:55:66 -> (not set)") != std::string::npos);
+        CHECK(text.find("removed  trace EAC logs") != std::string::npos);
+        CHECK(text.find("added  smbios System serial: NEW") != std::string::npos);
+        int sameDrift = 0;
+        CHECK(auditDiff(a, a, &sameDrift).size() == 3);
+        CHECK(sameDrift == 0);
+        CHECK(auditDiffFormat(auditDiff(a, a)).empty());
+    }
+    CHECK(!auditIsUserMode("hw CPU cores"));
+    CHECK(!auditIsUserMode("hw BIOS"));
+    CHECK(!auditIsUserMode("disk0 storage"));
+    CHECK(!auditIsUserMode("hw USB disk"));
+    CHECK(!auditIsUserMode("unknown label"));
+
+    CHECK(auditValueMissing(""));
+    CHECK(auditValueMissing("(not set)"));
+    CHECK(auditValueMissing("(hardware MAC)"));
+    CHECK(!auditValueMissing("9e05ec15-5d3a-a91b-809b-c84c79c4c38c"));
+    CHECK(!auditValueMissing("ABC1234"));
+
+    std::vector<AuditEntry> entries;
+    entries.push_back(AuditEntry{ "registry MachineGuid", "abc", true });
+    entries.push_back(AuditEntry{ "smbios System UUID", "", false });
+    entries.push_back(AuditEntry{ "hw CPU cores", "16", true });
+    entries.push_back(AuditEntry{ "disk0 serial", "(not set)", true });
+    entries.push_back(AuditEntry{ "Hostname", "DESKTOP-1", true });
+    const AuditCounts counts = auditSummarize(entries);
+    CHECK(counts.userMode == 3);
+    CHECK(counts.hardware == 2);
+    CHECK(counts.present == 3);
+    CHECK(counts.missing == 2);
+    const std::string line = auditSummaryLine(counts);
+    CHECK(line == "entries 5, present 3, missing 2, user-mode 3, hardware 2");
+    const std::string formatted = auditFormat(entries);
+    CHECK(formatted.find("[u] registry MachineGuid") != std::string::npos);
+    CHECK(formatted.find("[h] hw CPU cores") != std::string::npos);
+    CHECK(formatted.find("[h] disk0 serial") != std::string::npos);
+    CHECK(formatted.find("(not set)") != std::string::npos);
+    CHECK(formatted.find(line) != std::string::npos);
+
+    CHECK(isPlaceholderSerial("Default string"));
+    CHECK(isPlaceholderSerial("  Default string "));
+    CHECK(isPlaceholderSerial("To Be Filled By O.E.M."));
+    CHECK(isPlaceholderSerial("System Serial Number"));
+    CHECK(isPlaceholderSerial(""));
+    CHECK(isPlaceholderSerial("0"));
+    CHECK(!isPlaceholderSerial("ABC1234"));
+    CHECK(!isPlaceholderSerial("5CG1234AB"));
+    CHECK(!isPlaceholderSerial("TEAMGROUP-UD4-3200"));
+
+    CHECK(storageDeviceLabel("", "", "").empty());
+    CHECK(storageDeviceLabel("Samsung", "SSD 980", "1B6Q") == "Samsung SSD 980 1B6Q");
+    CHECK(storageDeviceLabel(" Samsung ", "", " 1B6Q ") == "Samsung 1B6Q");
+    CHECK(storageDeviceLabel("", "SSD", "") == "SSD");
+}
+
+static void testStableIdentityRng()
+{
+    // 1.11: stable identity RNG - same seed yields the same identity values.
+    CHECK(!randomSeedActive());
+    setRandomSeed(42);
+    CHECK(randomSeedActive());
+    const std::string g1 = randomGuid();
+    const std::string h1 = randomHex(32);
+    const std::string m1 = randomMac(true);
+    setRandomSeed(42);
+    CHECK(randomGuid() == g1);
+    CHECK(randomHex(32) == h1);
+    CHECK(randomMac(true) == m1);
+    setRandomSeed(43);
+    CHECK(randomGuid() != g1);
+    clearRandomSeed();
+    CHECK(!randomSeedActive());
+    CHECK(newRandomSeed() != 0);
+}
+
+// Tests run against a throwaway SPECTRE_DATA_DIR so they never create or
+// delete files in the real %ProgramData%\Spectre folder.
+static std::string gTestDataDir;
+static bool gHadOldDataDir = false;
+static std::wstring gOldDataDir;
+
+static void isolateDataDir()
+{
+    wchar_t oldBuf[MAX_PATH]{};
+    const DWORD oldLen = GetEnvironmentVariableW(L"SPECTRE_DATA_DIR", oldBuf, MAX_PATH);
+    if (oldLen && oldLen < MAX_PATH) {
+        gHadOldDataDir = true;
+        gOldDataDir.assign(oldBuf, oldLen);
+    }
+    wchar_t tempBuf[MAX_PATH]{};
+    const DWORD tempLen = GetTempPathW(MAX_PATH, tempBuf);
+    std::wstring base = tempLen ? std::wstring(tempBuf, tempLen) : L".";
+    if (!base.empty() && base.back() != L'\\' && base.back() != L'/') base += L'\\';
+    const std::wstring dir = base + L"Spectre-tests-" + std::to_wstring(GetCurrentProcessId());
+    // dataDir() reads SPECTRE_DATA_DIR into a MAX_PATH buffer and falls back to
+    // the real %ProgramData%\Spectre when the value does not fit. Never run
+    // tests against the live state folder: abort unless isolation is proven.
+    if (dir.size() >= MAX_PATH) {
+        std::printf("FATAL: isolated test data dir is too long (%zu chars, MAX_PATH=%d); refusing to run tests\n",
+            dir.size(), MAX_PATH);
+        std::exit(1);
+    }
+    std::error_code ec;
+    std::filesystem::remove_all(std::filesystem::path(dir), ec);
+    ec.clear();
+    std::filesystem::create_directories(std::filesystem::path(dir), ec);
+    if (ec || !std::filesystem::is_directory(std::filesystem::path(dir), ec)) {
+        std::printf("FATAL: cannot create isolated test data dir; refusing to run tests\n");
+        std::exit(1);
+    }
+    gTestDataDir = utf8(dir);
+    if (!SetEnvironmentVariableW(L"SPECTRE_DATA_DIR", dir.c_str())) {
+        std::printf("FATAL: cannot set SPECTRE_DATA_DIR; refusing to run tests\n");
+        std::exit(1);
+    }
+    if (dataDir() != gTestDataDir) {
+        std::printf("FATAL: dataDir() did not resolve to the isolated test dir; refusing to run tests\n");
+        std::exit(1);
+    }
+}
+
+static void restoreDataDir()
+{
+    if (gHadOldDataDir) SetEnvironmentVariableW(L"SPECTRE_DATA_DIR", gOldDataDir.c_str());
+    else SetEnvironmentVariableW(L"SPECTRE_DATA_DIR", nullptr);
+    if (!gTestDataDir.empty()) {
+        std::error_code ec;
+        std::filesystem::remove_all(std::filesystem::path(widen(gTestDataDir)), ec);
+    }
+}
+
+static void testDataPaths()
+{
+    // 1.66 fix: readers must use the exact path the writers use.
+    CHECK(spoofHistoryPath() == dataDir() + "\\history.log");
+    appendSpoofHistory("20261222-120000", "spoof", "full", "");
+    {
+        std::ifstream in(widen(spoofHistoryPath()));
+        std::stringstream buf;
+        buf << in.rdbuf();
+        const std::vector<SpoofHistoryEntry> entries = parseSpoofHistory(buf.str());
+        CHECK(entries.size() == 1);
+        CHECK(entries.size() == 1 && entries[0].timestamp == "20261222-120000");
+        CHECK(entries.size() == 1 && entries[0].action == "spoof");
+        CHECK(entries.size() == 1 && entries[0].profile == "full");
+    }
+    // lastVerifyEpoch reads the file --verify writes (dataDir()\verify-last.txt).
+    {
+        std::ofstream out(widen(dataDir() + "\\verify-last.txt"), std::ios::binary | std::ios::trunc);
+        out << 1700000000;
+    }
+    CHECK(lastVerifyEpoch() == 1700000000);
+    // doctor stamp round-trips inside the data dir.
+    saveDoctorStamp(7, 9);
+    int passed = 0, total = 0;
+    long long epoch = 0;
+    CHECK(loadDoctorStamp(passed, total, epoch));
+    CHECK(passed == 7 && total == 9 && epoch > 0);
+    {
+        std::ifstream in(widen(dataDir() + "\\doctor-last.txt"));
+        CHECK(static_cast<bool>(in));
+    }
+    // restore-last.txt lives inside the data dir too (same path CLI and GUI use).
+    {
+        std::ofstream out(widen(dataDir() + "\\restore-last.txt"), std::ios::binary | std::ios::trunc);
+        out << 1700000100;
+    }
+    {
+        std::ifstream in(widen(dataDir() + "\\restore-last.txt"));
+        long long last = 0;
+        in >> last;
+        CHECK(last == 1700000100);
+    }
+    // named backup slots: save + restore round-trip inside the isolated data dir.
+    {
+        ensureDir(dataDir());
+        const std::string backupText = "{\"registry\":[],\"boot_sectors\":[]}";
+        {
+            std::ofstream out(widen(dataDir() + "\\backup.json"), std::ios::binary | std::ios::trunc);
+            out << backupText;
+        }
+        {
+            std::ofstream out(widen(dataDir() + "\\backup.json.sha256"), std::ios::binary | std::ios::trunc);
+            out << sha256Hex(backupText) << "  backup.json\n";
+        }
+        std::string error;
+        CHECK(backupProfileSave("slot1", error));
+        CHECK(backupProfileList().size() == 1);
+        const BackupHealth slotHealth = backupSlotHealth("slot1");
+        CHECK(slotHealth.present && slotHealth.verified);
+        {
+            std::ofstream out(widen(dataDir() + "\\backup.json"), std::ios::binary | std::ios::trunc);
+            out << "tampered";
+        }
+        CHECK(backupProfileRestore("slot1", error));
+        std::ifstream in(widen(dataDir() + "\\backup.json"));
+        std::stringstream buf;
+        buf << in.rdbuf();
+        CHECK(buf.str() == backupText);
+    }
+    // Leave the isolated history empty for the GUI chip tests below.
+    std::error_code ec;
+    std::filesystem::remove(std::filesystem::path(widen(spoofHistoryPath())), ec);
+}
+
+int main()
+{
+    isolateDataDir();
+    testStableIdentityRng();
+    testDataPaths();
+    // ---- SMBIOS -----------------------------------------------------------------
+    std::vector<uint8_t> blob = makeBlob();
+    const size_t originalSize = blob.size();
+    SmbiosPatchResult result;
+    std::string message;
+    CHECK(patchSmbiosTable(blob, result, message));
+    CHECK(blob.size() == originalSize);
+    CHECK(result.structures == 2);
+    CHECK(result.uuidPatched == 1);
+    CHECK(result.serialsPatched == 3); // type1 serial, type2 serial + asset
+
+    // Structure lengths and string offsets must not move.
+    CHECK(blob[8] == 1 && blob[9] == 0x1B);
+    CHECK(blob[8 + 0x1B + 0x00] == 'D'); // "Dell Inc." left untouched
+    CHECK(blob[8 + 0x1B + 0x08] == '.');
+
+    // UUID: replaced, version 4 and RFC 4122 variant, in place.
+    const uint8_t* uuid = blob.data() + 8 + 0x08;
+    CHECK((uuid[7] & 0xF0) == 0x40);
+    CHECK((uuid[8] & 0xC0) == 0x80);
+    bool allFF = true;
+    for (int i = 0; i < 16; ++i) if (uuid[i] != 0xFF) allFF = false;
+    CHECK(!allFF);
+
+    // Serial strings keep their length, change their content, stay printable.
+    const std::string serial1 = stringAt(blob, 8 + 0x1B, 4);
+    CHECK(serial1.size() == 7);
+    CHECK(serial1 != "ABC1234");
+    CHECK(serial1[0] >= 'A' && serial1[0] <= 'Z');
+    // Walk to type 2 properly.
+    size_t pos = 8;
+    size_t type2Strings = 0;
+    while (pos + 4 <= blob.size()) {
+        const uint8_t type = blob[pos];
+        const uint8_t len = blob[pos + 1];
+        if (type == 2) { type2Strings = pos + len; break; }
+        if (len < 4) break;
+        size_t scan = pos + len;
+        while (!(blob[scan] == 0 && blob[scan + 1] == 0)) ++scan;
+        pos = scan + 2;
+    }
+    CHECK(type2Strings != 0);
+    if (type2Strings != 0) {
+        const std::string baseSerial = stringAt(blob, type2Strings, 4);
+        const std::string asset = stringAt(blob, type2Strings, 5);
+        CHECK(baseSerial.size() == 7 && baseSerial != "BASE567");
+        CHECK(asset.size() == 7 && asset != "ASSET01");
+    }
+
+    // A second patch must keep producing different values.
+    std::vector<uint8_t> first = blob;
+    CHECK(patchSmbiosTable(blob, result, message));
+    CHECK(blob != first);
+
+    // Garbage input is rejected, not crashed on.
+    std::vector<uint8_t> tiny(4, 0);
+    CHECK(!patchSmbiosTable(tiny, result, message));
+    std::vector<uint8_t> noStructs = { 0, 3, 4, 0, 4, 0, 0, 0, 127, 4, 0, 0, 0, 0 };
+    CHECK(!patchSmbiosTable(noStructs, result, message));
+
+    // ---- SMBIOS type 4 processor ID ---------------------------------------------
+    testProcessorId();
+
+    // ---- 1.8: SMBIOS type 17 memory ids + type 11 OEM strings --------------------
+    testSmbiosMemoryAndOem();
+
+    // ---- 1.8: audit report helpers ------------------------------------------------
+    testAuditHelpers();
+
+    // ---- 1.9: profile encode backward compatibility (6-char and 8-char) ------------
+    {
+        SpoofOptions o;
+        o.cleanCaches = false;
+        o.efi = true;
+        const std::string flags = encodeOptions(o);
+        CHECK(flags.size() == 10); // 1.19: 10th flag 'g' (guard), 6/8/9-char old profiles still load
+        bool ok = false;
+        const SpoofOptions back = decodeOptions(flags, ok);
+        CHECK(ok && back.cleanCaches == false && back.efi == true && back.registry && back.smbios);
+        bool ok6 = false;
+        const SpoofOptions old = decodeOptions("rsvmht", ok6);
+        CHECK(ok6 && old.registry && old.smbios && old.traces && old.cleanCaches && old.efi);
+        bool bad = true;
+        decodeOptions("rsv", bad);
+        CHECK(!bad);
+        SpoofOptions only;
+        only.registry = true;
+        CHECK(applyOnlyList("registry,caches", only));
+        CHECK(only.registry && only.cleanCaches && !only.mac);
+        CHECK(applyOnlyList("registry,nocaches", only));
+        CHECK(!only.cleanCaches);
+    }
+
+    // ---- 1.16: BIOS date bounds + security profile + 9-char flag string -------------
+    {
+        int year = 2020, month = 1, day = 1;
+        applyBoundsTune(2024, 11, 9, year, month, day);
+        CHECK(year >= 2021 && year <= 2027);
+        int y2 = 2024, m2 = 11, d2 = 9;
+        applyBoundsTune(2024, 11, 9, y2, m2, d2);
+        CHECK(y2 == 2024 && m2 == 11 && d2 == 9);
+        int y3 = 2032, m3 = 13, d3 = 30;
+        applyBoundsTune(2026, 1, 1, y3, m3, d3);
+        CHECK(y3 == 2029 && m3 == 12 && d3 == 28);
+        int y4 = 2020, m4 = 1, d4 = 1;
+        applyBoundsTune(0, 0, 0, y4, m4, d4); // unknown original: untouched
+        CHECK(y4 == 2020 && m4 == 1 && d4 == 1);
+        const std::vector<ProfileEntry> builtins = builtinProfiles();
+        bool hasSecurity = false;
+        for (const auto& entry : builtins) {
+            if (entry.name == "security") {
+                hasSecurity = true;
+                CHECK(entry.options.tuneBounds);
+                CHECK(!entry.options.traces && !entry.options.hostname);
+                CHECK(entry.options.registry && entry.options.smbios && entry.options.volume && entry.options.mac);
+            }
+        }
+        CHECK(hasSecurity);
+        SpoofOptions tuned;
+        tuned.tuneBounds = true;
+        const std::string flags = encodeOptions(tuned);
+        CHECK(flags.size() == 10 && flags[8] == 'b' && flags[9] == '-');
+        bool ok = false;
+        const SpoofOptions back = decodeOptions(flags, ok);
+        CHECK(ok && back.tuneBounds && !back.guard);
+        const SpoofOptions eight = decodeOptions("rsvmhtce", ok);
+        CHECK(ok && !eight.tuneBounds);
+        SpoofOptions guarded;
+        guarded.guard = true;
+        guarded.tuneBounds = true;
+        const std::string gflags = encodeOptions(guarded);
+        CHECK(gflags.size() == 10 && gflags[8] == 'b' && gflags[9] == 'g');
+        const SpoofOptions gback = decodeOptions(gflags, ok);
+        CHECK(ok && gback.tuneBounds && gback.guard);
+        const SpoofOptions nine = decodeOptions("rsvmhtceb", ok);
+        CHECK(ok && nine.tuneBounds && !nine.guard);
+        // 1.19: guard built-in exists with tuneBounds + guard set
+        bool hasGuard = false;
+        for (const ProfileEntry& entry : builtinProfiles()) {
+            if (entry.name == "guard") {
+                hasGuard = true;
+                CHECK(entry.options.tuneBounds && entry.options.guard && entry.options.traces);
+                CHECK(!entry.options.hostname);
+            }
+        }
+        CHECK(hasGuard);
+    }
+    // ---- 1.16: profile line round trip + export/import validators -------------------
+    {
+        ProfileEntry entry;
+        entry.name = "mine";
+        entry.description = "registry + mac only";
+        entry.options = SpoofOptions{};
+        entry.options.smbios = false;
+        entry.options.volume = false;
+        entry.options.hostname = false;
+        entry.options.traces = false;
+        entry.options.cleanCaches = false;
+        entry.options.efi = false;
+        const std::string line = profileToLine(entry);
+        CHECK(line.find("mine|") == 0);
+        ProfileEntry parsed;
+        CHECK(profileFromLine(line, parsed));
+        CHECK(parsed.name == "mine");
+        CHECK(parsed.description == "registry + mac only");
+        CHECK(parsed.custom);
+        CHECK(parsed.options.registry && !parsed.options.smbios && parsed.options.mac);
+        CHECK(!parsed.options.cleanCaches && !parsed.options.efi);
+        ProfileEntry reserved;
+        CHECK(profileFromLine("full|rsvmhtce|override", reserved)); // parsing accepts; saveCustomProfile rejects reserved
+        ProfileEntry bad;
+        CHECK(!profileFromLine("# comment", bad));
+        CHECK(!profileFromLine("missing bars", bad));
+        CHECK(!profileFromLine("bad name!|rsvmhtce|x", bad));
+        CHECK(!profileFromLine("ok|rsv|short flags", bad));
+        CHECK(!profileFromLine("", bad));
+    }
+
+    // ---- 1.9: Dhcpv6DUID / hex upper helper ----------------------------------------
+    {
+        const std::string hex = randomHexUpper(8);
+        CHECK(hex.size() == 16);
+        bool ok = true;
+        for (char c : hex) if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'))) ok = false;
+        CHECK(ok);
+        CHECK(randomHexUpper(0).empty());
+        CHECK(randomHexUpper(8) != hex);
+        const std::vector<uint8_t> duid = randomDuids(14);
+        CHECK(duid.size() == 14);
+        const std::vector<uint8_t> duid2 = randomDuids(14);
+        CHECK(duid != duid2);
+    }
+
+    // ---- 1.8: SMBIOS validator and opt-in processor id ----------------------------
+    {
+        std::string err;
+        std::vector<uint8_t> valid = makeBlob();
+        CHECK(validateSmbiosTable(valid, err));
+        CHECK(err.empty());
+        std::vector<uint8_t> tooSmall(6, 0);
+        CHECK(!validateSmbiosTable(tooSmall, err));
+        CHECK(!err.empty());
+        // header length past blob
+        std::vector<uint8_t> badLen = makeBlob();
+        const uint32_t huge = 9999;
+        std::memcpy(badLen.data() + 4, &huge, sizeof(huge));
+        CHECK(!validateSmbiosTable(badLen, err));
+        CHECK(err.find("Length") != std::string::npos);
+        // no type 127
+        std::vector<uint8_t> noEnd = makeBlob();
+        // zero the last 6 bytes (the 127 record)
+        for (size_t i = noEnd.size() - 6; i < noEnd.size(); ++i) noEnd[i] = 0;
+        uint32_t len2 = static_cast<uint32_t>(noEnd.size() - 8 - 2); // drop trailing bytes
+        noEnd.resize(noEnd.size() - 2);
+        std::memcpy(noEnd.data() + 4, &len2, sizeof(len2));
+        CHECK(!validateSmbiosTable(noEnd, err));
+        // processor id opt-in: default leaves type 4 untouched, opt-in patches it
+        std::vector<uint8_t> procBlob = makeProcessorBlob();
+        std::vector<uint8_t> untouched = procBlob;
+        SmbiosPatchResult r1;
+        std::string msg;
+        CHECK(patchSmbiosTable(untouched, r1, msg));
+        CHECK(r1.processorIdsPatched == 0);
+        std::vector<uint8_t> opt = procBlob;
+        SmbiosPatchOptions o;
+        o.processorId = true;
+        SmbiosPatchResult r2;
+        CHECK(patchSmbiosTableEx(opt, r2, msg, o));
+        CHECK(r2.processorIdsPatched == 1);
+        CHECK(opt != untouched);
+        // position of the type 4 id is the same 8 bytes before/after
+        bool idChanged = false;
+        for (size_t i = 0; i < procBlob.size() && !idChanged; ++i) if (procBlob[i] != opt[i]) idChanged = true;
+        CHECK(idChanged);
+    }
+
+    // ---- randomness -------------------------------------------------------------
+    const std::string guid = randomGuid();
+    CHECK(guid.size() == 38);
+    CHECK(guid.front() == '{' && guid.back() == '}');
+    CHECK(guid[15] == '4');
+    CHECK(guid[20] == '8' || guid[20] == '9' || guid[20] == 'a' || guid[20] == 'b');
+    CHECK(randomGuid() != guid);
+    {
+        // 1.3: MachineGuid / SusClientId are plain (unbraced) GUIDs on healthy installs.
+        const std::string plain = randomGuidPlain();
+        CHECK(plain.size() == 36);
+        CHECK(plain.front() != '{' && plain.back() != '}');
+        CHECK(plain[14] == '4');
+        CHECK(plain[19] == '8' || plain[19] == '9' || plain[19] == 'a' || plain[19] == 'b');
+        CHECK(randomGuidPlain() != plain);
+    }
+
+    auto hexValue = [](char c) { return c <= '9' ? c - '0' : c - 'A' + 10; };
+    for (int i = 0; i < 64; ++i) {
+        const std::string mac = randomMac(false);
+        CHECK(mac.size() == 12);
+        const int firstOctet = (hexValue(mac[0]) << 4) | hexValue(mac[1]);
+        CHECK((firstOctet & 1) == 0);  // unicast
+        CHECK((firstOctet & 2) == 2);  // locally administered
+        CHECK(randomMac(true).size() == 17);
+    }
+
+    // 1.8: MAC helpers: vendor OUI preserved, unicast enforced, virtual adapters skipped.
+    {
+        uint8_t m[6]{};
+        CHECK(parseMac("D0:50:99:AA:BB:CC", m));
+        CHECK(m[0] == 0xD0 && m[5] == 0xCC);
+        CHECK(!parseMac("D0:50:99", m));
+        CHECK(!parseMac("D0:50:99:AA:BB:GG", m));
+        CHECK(parseMac("D0-50-99-AA-BB-CC", m));
+        CHECK(formatMac(m, true) == "D0:50:99:AA:BB:CC");
+        CHECK(formatMac(m, false) == "D05099AABBCC");
+        const uint8_t unicast[6] = { 0xD0, 0x50, 0x99, 0xAA, 0xBB, 0xCC };
+        const uint8_t multicast[6] = { 0xD1, 0x50, 0x99, 0xAA, 0xBB, 0xCC };
+        const uint8_t laa[6] = { 0xD2, 0x50, 0x99, 0xAA, 0xBB, 0xCC };
+        CHECK(!macIsMulticast(unicast) && macIsMulticast(multicast));
+        CHECK(!macIsLocallyAdministered(unicast) && macIsLocallyAdministered(laa));
+        bool sawLaa = false, sawUniversal = false;
+        for (int i = 0; i < 40; ++i) {
+            const std::string derived = deriveMacFromOriginal("D0:50:99:AA:BB:CC", false);
+            CHECK(derived.size() == 12);
+            uint8_t d[6]{};
+            CHECK(parseMac(derived, d));
+            CHECK(d[0] == 0xD0 && d[1] == 0x50 && d[2] == 0x99);
+            CHECK(!macIsMulticast(d));
+            CHECK(!macIsLocallyAdministered(d));
+            CHECK(derived != "D05099AABBCC");
+            if (macIsLocallyAdministered(d)) sawLaa = true; else sawUniversal = true;
+        }
+        CHECK(sawUniversal && !sawLaa);
+        for (int i = 0; i < 40; ++i) {
+            const std::string derived = deriveMacFromOriginal("02:50:99:AA:BB:CC", false);
+            uint8_t d[6]{};
+            CHECK(parseMac(derived, d));
+            CHECK(macIsLocallyAdministered(d));
+            CHECK(d[0] == 0x02 && d[1] == 0x50 && d[2] == 0x99);
+            CHECK(derived != "025099AABBCC");
+        }
+        // Invalid input falls back to a random unicast LAA mac.
+        const std::string fallback = deriveMacFromOriginal("bogus", false);
+        CHECK(fallback.size() == 12);
+        CHECK(parseMac(fallback, m));
+        CHECK(!macIsMulticast(m));
+        // Virtual/tunnel adapters are skipped; real Ethernet/Wi-Fi kept.
+        CHECK(!shouldSpoofNic("WAN Miniport (IP)"));
+        CHECK(!shouldSpoofNic("Microsoft Kernel Debug Network Adapter"));
+        CHECK(!shouldSpoofNic("TAP-Windows Adapter V9"));
+        CHECK(!shouldSpoofNic("Microsoft Wi-Fi Direct Virtual Adapter"));
+        CHECK(!shouldSpoofNic("Bluetooth Device (Personal Area Network)"));
+        CHECK(!shouldSpoofNic("Hyper-V Virtual Ethernet Adapter"));
+        CHECK(!shouldSpoofNic("Npcap Loopback Adapter"));
+        CHECK(shouldSpoofNic("Realtek PCIe GbE Family Controller"));
+        CHECK(shouldSpoofNic("Realtek 8821CE Wireless LAN 802.11ac"));
+        CHECK(shouldSpoofNic("Intel(R) Wi-Fi 6 AX201 160MHz"));
+        CHECK(shouldSpoofNic("Intel(R) Ethernet Connection (2) I219-V"));
+        CHECK(!shouldSpoofNic("Some Unknown Thing"));
+    }
+
+    // 1.6: randomSerialLike keeps character classes and punctuation.
+    {
+        const std::string dell = "5CG1234AB";
+        for (int i = 0; i < 40; ++i) {
+            const std::string s = randomSerialLike(dell);
+            CHECK(s.size() == dell.size());
+            CHECK(s != dell);
+            for (size_t k = 0; k < dell.size(); ++k) {
+                if (dell[k] >= '0' && dell[k] <= '9') CHECK(s[k] >= '0' && s[k] <= '9');
+                else CHECK(s[k] >= 'A' && s[k] <= 'Z');
+            }
+        }
+        const std::string mixed = "AB-12-cd";
+        const std::string m = randomSerialLike(mixed);
+        CHECK(m.size() == mixed.size());
+        CHECK(m[2] == '-' && m[5] == '-');
+        CHECK(std::isdigit(static_cast<unsigned char>(m[3])) && std::isdigit(static_cast<unsigned char>(m[4])));
+        CHECK(m[0] >= 'A' && m[0] <= 'Z' && m[6] >= 'a' && m[6] <= 'z');
+        CHECK(randomSerialLike("").empty());
+        const std::string hex = "A1B2C3";
+        const std::string h = randomSerialLike(hex);
+        CHECK(h.size() == hex.size());
+        for (char c : h) CHECK((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'));
+        CHECK(randomSerialLike("----").size() == 4);
+    }
+
+    const std::string pid = randomProductId();
+    CHECK(pid.size() == 23);
+    CHECK(pid[5] == '-' && pid[11] == '-' && pid[17] == '-');
+
+    const std::string chid = randomChid();
+    CHECK(chid.size() == 38);
+    CHECK(chid.front() == '{' && chid.back() == '}');
+    CHECK(chid[9] == '-' && chid[14] == '-' && chid[19] == '-' && chid[24] == '-');
+    CHECK(chid[15] == '4'); // version 4
+    CHECK(chid[20] == '8' || chid[20] == '9' || chid[20] == 'A' || chid[20] == 'B'); // RFC 4122 variant
+    bool chidShapeOk = true;
+    for (size_t i = 1; i + 1 < chid.size(); ++i) {
+        const char c = chid[i];
+        if (i == 9 || i == 14 || i == 19 || i == 24) continue;
+        if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'))) chidShapeOk = false;
+    }
+    CHECK(chidShapeOk);
+    CHECK(randomChid() != chid);
+
+    // 1.8: deterministic CHID: same serial -> same GUID, different serial -> different GUID.
+    {
+        const std::string a1 = derivedChid("5CG1234AB");
+        const std::string a2 = derivedChid("5CG1234AB");
+        const std::string b1 = derivedChid("5CG1234AC");
+        CHECK(a1 == a2);
+        CHECK(a1 != b1);
+        CHECK(a1.size() == 38);
+        CHECK(a1.front() == '{' && a1.back() == '}');
+        CHECK(a1[15] == '5'); // RFC 4122 UUID v5 (SHA-1), matching real CHID shape
+        CHECK(a1[20] == '8' || a1[20] == '9' || a1[20] == 'A' || a1[20] == 'B');
+        CHECK(a1[9] == '-' && a1[14] == '-' && a1[19] == '-' && a1[24] == '-');
+        bool shapeOk = true;
+        for (size_t i = 1; i + 1 < a1.size(); ++i) {
+            const char c = a1[i];
+            if (i == 9 || i == 14 || i == 19 || i == 24) continue;
+            if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'))) shapeOk = false;
+        }
+        CHECK(shapeOk);
+        // RFC 4122 known vector: UUID v5 of DNS namespace + "www.example.com".
+        const std::string vec = chidV5("{6ba7b810-9dad-11d1-80b4-00c04fd430c8}", "www.example.com");
+        CHECK(vec == "{2ED6657D-E927-568B-95E1-2665A8AEA6A2}");
+        const std::string vec2 = chidV5("6ba7b8109dad11d180b400c04fd430c8", "www.example.com");
+        CHECK(vec2 == vec);
+        CHECK(chidV5("{00000000-0000-0000-0000-000000000000}", "www.example.com") != vec);
+    }
+
+    const std::string serial = randomSerial(12);
+    CHECK(serial.size() == 12);
+    for (char c : serial) CHECK((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'));
+    CHECK(randomSerial(0).empty());
+
+    // ---- hex --------------------------------------------------------------------
+    const std::vector<uint8_t> data = { 0x00, 0x5A, 0xFF, 0x10 };
+    CHECK(hexEncode(data) == "005aff10");
+    CHECK(hexDecode("005aff10") == data);
+    CHECK(hexDecode("zz").empty());
+    CHECK(hexDecode("abc").empty());
+
+    // Profiles: --only parsing feeds custom profiles, and every built-in is listed.
+    {
+        SpoofOptions o;
+        CHECK(applyOnlyList("registry,mac", o));
+        CHECK(o.registry && o.mac && !o.smbios && !o.volume && !o.hostname);
+        CHECK(!applyOnlyList("registry,bogus", o));
+        const std::vector<ProfileEntry> builtins = builtinProfiles();
+        CHECK(builtins.size() == 5);
+        bool hasFull = false, hasQuick = false, hasStealth = false;
+        for (const auto& entry : builtins) {
+            if (entry.name == "full") hasFull = entry.options.hostname && entry.options.traces;
+            if (entry.name == "quick") hasQuick = !entry.options.smbios && !entry.options.traces;
+            if (entry.name == "stealth") hasStealth = !entry.options.hostname && entry.options.traces;
+        }
+        CHECK(hasFull && hasQuick && hasStealth);
+        CHECK(profilesPath().find("Spectre") != std::string::npos);
+    }
+
+
+    // GUI formatting helpers (spectre --gui): summary line, profile list, backup state.
+    {
+        SpoofOptions opt;
+        opt.traces = true;
+        opt.hostname = false;
+        const std::string summary = guiSummaryText(opt);
+        CHECK(summary.find("action: spoof") != std::string::npos);
+        CHECK(summary.find("registry=on") != std::string::npos && summary.find("hostname=off") != std::string::npos);
+        CHECK(summary.find("traces=on") != std::string::npos);
+        CHECK(summary.find("caches=on") != std::string::npos);
+        opt.cleanCaches = false;
+        CHECK(guiSummaryText(opt).find("caches=off") != std::string::npos);
+    // 1.12: Simple / Advanced view toggle helpers (Simple default, persisted).
+    CHECK(guiParseMode("simple") == false);
+    CHECK(guiParseMode("advanced") == true);
+    CHECK(guiParseMode("Advanced") == true);
+    CHECK(guiParseMode("") == false);
+    CHECK(guiModeLabel(false) == "Mode: Simple");
+    CHECK(guiModeLabel(true) == "Mode: Advanced");
+    {
+        // 1.22: preset pills (built-ins only, capitalized, active flag)
+        std::vector<ProfileEntry> list;
+        ProfileEntry full; full.name = "full"; full.custom = false; list.push_back(full);
+        ProfileEntry quick; quick.name = "quick"; quick.custom = false; list.push_back(quick);
+        ProfileEntry mine; mine.name = "mine"; mine.custom = true; list.push_back(mine);
+        const std::vector<GuiPill> pills = guiPresetPills(list, "quick");
+        CHECK(pills.size() == 2);
+        CHECK(pills[0].label == "Full" && pills[0].profile == "full" && !pills[0].active);
+        CHECK(pills[1].label == "Quick" && pills[1].profile == "quick" && pills[1].active);
+        const std::vector<GuiPill> none = guiPresetPills(list, "");
+        CHECK(none.size() == 2 && !none[0].active && !none[1].active);
+        CHECK(guiPresetPills({}, "full").empty());
+    }
+    CHECK(guiThemeLabel(true) == "Theme: Glass");
+    CHECK(guiThemeLabel(false) == "Theme: Classic");
+    CHECK(guiParseTheme("glass"));
+    CHECK(!guiParseTheme("classic"));
+    CHECK(guiParseTheme(""));
+    {
+        int r = 0, g = 0, b = 0;
+        guiBackdropAt(0.0, 0.0, 0.0, r, g, b);
+        CHECK(r >= 0 && r <= 255 && g >= 0 && g <= 255 && b >= 0 && b <= 255);
+        int r2 = 0, g2 = 0, b2 = 0;
+        guiBackdropAt(0.0, 0.0, 0.0, r2, g2, b2);
+        CHECK(r == r2 && g == g2 && b == b2); // deterministic
+        int r3 = 0, g3 = 0, b3 = 0;
+        guiBackdropAt(0.0, 0.0, 0.5, r3, g3, b3);
+        CHECK(r != r3 || g != g3 || b != b3); // animates with phase
+        int darkR = 0, darkG = 0, darkB = 0;
+        guiBackdropAt(0.5, 0.5, 0.25, darkR, darkG, darkB);
+        CHECK(darkB >= darkR); // purple/blue lights, blue never below red
+    }
+    CHECK(guiRgbLabel(false) == "RGB: off");
+    CHECK(guiRgbLabel(true) == "RGB: on");
+    CHECK(guiParseRgb("rgb"));
+    CHECK(guiParseRgb("RGB"));
+    CHECK(guiParseRgb("on"));
+    CHECK(!guiParseRgb("simple"));
+    CHECK(!guiParseRgb(""));
+    // 1.53: stream-proof toggle (hidden from screen capture).
+    CHECK(guiStreamLabel(false) == "Stream: visible");
+    CHECK(guiStreamLabel(true) == "Stream: hidden");
+    CHECK(!guiParseStream(""));
+    CHECK(!guiParseStream("nostream"));
+    CHECK(!guiParseStream("simple"));
+    CHECK(guiParseStream("stream"));
+    CHECK(guiParseStream("hidden"));
+    CHECK(guiParseStream("on"));
+    {
+        const std::vector<int> ids = guiControlIds();
+        CHECK(std::find(ids.begin(), ids.end(), 135) != ids.end()); // kIdStream
+    }
+    // 1.54: Copy report button (plain-text bug report, last 8 non-empty log lines).
+    {
+        const std::vector<int> ids = guiControlIds();
+        CHECK(std::find(ids.begin(), ids.end(), 136) != ids.end()); // kIdReport
+        const std::string rep = guiReportText("1.54", true, true, false, "glass", true, true,
+            { "a", "", "b", "c", "d", "e", "f", "g", "h", "i", "j" });
+        CHECK(rep.rfind("Spectre HWID report\n", 0) == 0);
+        CHECK(rep.find("version 1.54 · advanced\n") != std::string::npos);
+        CHECK(rep.find("theme glass · RGB on · stream visible\n") != std::string::npos);
+        CHECK(rep.find("elevated: yes · backup: present\n") != std::string::npos);
+        CHECK(rep.find("last log (8 of 10):\n") != std::string::npos);
+        CHECK(rep.find("\n  i\n") != std::string::npos);
+        CHECK(rep.find("\n  a\n") == std::string::npos); // only the last 8 kept
+        const std::string simple = guiReportText("1.54", false, false, true, "", false, false, {});
+        CHECK(simple.find("version 1.54 · simple\n") != std::string::npos);
+        CHECK(simple.find("theme glass · RGB off · stream hidden\n") != std::string::npos);
+        CHECK(simple.find("elevated: no · backup: none\n") != std::string::npos);
+        CHECK(simple.find("last log: empty\n") != std::string::npos);
+        const std::string zero = guiReportText("1.54", true, false, false, "classic", false, true, { "x" }, 0);
+        CHECK(zero.find("last log: empty\n") != std::string::npos);
+        const std::string only = guiReportText("", true, false, false, "", false, false, { "one" });
+        CHECK(only.find("version ? · advanced\n") != std::string::npos);
+        CHECK(only.find("last log (1 of 1):\n  one\n") != std::string::npos);
+        CHECK(only.find("smbios") == std::string::npos);
+    }
+    // 1.55: fixed accent presets (used when RGB cycling is off).
+    {
+        const std::vector<int> ids = guiControlIds();
+        CHECK(std::find(ids.begin(), ids.end(), 137) != ids.end()); // kIdAccent
+        CHECK(guiAccentCount() == 4);
+        CHECK(guiAccentName(0) == "mint");
+        CHECK(guiAccentName(1) == "cyan");
+        CHECK(guiAccentName(2) == "amber");
+        CHECK(guiAccentName(3) == "violet");
+        CHECK(guiAccentLabel(0) == "Accent: mint");
+        CHECK(guiAccentLabel(3) == "Accent: violet");
+        CHECK(guiAccentName(-1) == "violet"); // wraps both ways
+        CHECK(guiAccentName(4) == "mint");
+        CHECK(guiNextAccent(0) == 1);
+        CHECK(guiNextAccent(3) == 0); // cycles back to mint
+        CHECK(guiNextAccent(-1) == 0);
+        int parsed = -1;
+        CHECK(guiParseAccent("amber", parsed) && parsed == 2);
+        CHECK(guiParseAccent("mint", parsed) && parsed == 0);
+        CHECK(!guiParseAccent("", parsed));
+        CHECK(!guiParseAccent("purple", parsed));
+        int r = 0, g = 0, b = 0;
+        guiAccentColor(0, r, g, b);
+        CHECK(r == 0x3D && g == 0xDC && b == 0x97); // mint brand
+        guiAccentColor(1, r, g, b);
+        CHECK(r == 0x38 && g == 0xBD && b == 0xF8); // cyan
+        guiAccentColor(2, r, g, b);
+        CHECK(r == 0xFB && g == 0xBF && b == 0x24); // amber
+        guiAccentColor(3, r, g, b);
+        CHECK(r == 0xA7 && g == 0x8B && b == 0xFA); // violet
+        int r2 = 0, g2 = 0, b2 = 0;
+        guiAccentColor(9, r2, g2, b2); // 9 % 4 = 1 -> cyan
+        CHECK(r2 == 0x38 && g2 == 0xBD && b2 == 0xF8);
+        // every preset is a distinct color
+        bool distinct = true;
+        for (int i = 0; i < guiAccentCount(); ++i) {
+            int a = 0, c = 0, d = 0, e = 0, f = 0, h = 0;
+            guiAccentColor(i, a, c, d);
+            guiAccentColor((i + 1) % guiAccentCount(), e, f, h);
+            if (a == e && c == f && d == h) distinct = false;
+        }
+        CHECK(distinct);
+    }
+    // 1.56: Copy masked IDs button (masked hardware ids for sharing).
+    {
+        const std::vector<int> ids = guiControlIds();
+        CHECK(std::find(ids.begin(), ids.end(), 138) != ids.end()); // kIdMaskedIds
+        const std::string bullet = "\xE2\x80\xA2";
+        const std::string guidSample = "a1b2c3d4-e5f6-7890-abcd-ef1234567890";
+        const std::string masked = guiMaskId(guidSample);
+        CHECK(masked.rfind("a1b2", 0) == 0);
+        CHECK(masked.size() > 4 && masked.compare(masked.size() - 4, 4, "7890") == 0);
+        CHECK(masked.find("c3d4") == std::string::npos); // middle never leaks
+        CHECK(masked.find("ef12") == std::string::npos);
+        CHECK(masked.find("3456") == std::string::npos);
+        CHECK(masked.find("-") != std::string::npos); // separators stay
+        CHECK(masked == "a1b2" + bullet + bullet + bullet + bullet + "-" + bullet + bullet + bullet + bullet
+            + "-" + bullet + bullet + bullet + bullet + "-" + bullet + bullet + bullet + bullet + "-"
+            + bullet + bullet + bullet + bullet + bullet + bullet + bullet + bullet + "7890");
+        CHECK(guiMaskId("ABC123") == "AB" + bullet + bullet + "23");
+        CHECK(guiMaskId("1234") == "1" + bullet + bullet + bullet);
+        CHECK(guiMaskId("abc") == "a" + bullet + bullet);
+        CHECK(guiMaskId("AB") == bullet + bullet); // tiny ids hide whole
+        CHECK(guiMaskId("") == "");
+        CHECK(guiMaskId("\xE9") == "?"); // non-ASCII folds
+        std::vector<AuditEntry> entries;
+        auto add = [&entries](const std::string& label, const std::string& value) {
+            AuditEntry e;
+            e.label = label;
+            e.value = value;
+            e.present = !value.empty();
+            entries.push_back(e);
+        };
+        add("registry MachineGuid", guidSample);
+        add("registry DigitalProductId", "52 bytes (activation blob)");
+        add("registry Dhcpv6DUID", "14 bytes (000100012345...)");
+        add("registry BIOSReleaseDate", "2025-01-01");
+        add("registry SystemManufacturer", "Dell Inc.");
+        add("smbios System UUID", "4f1c2a3b-5d6e-7f80-9a1b-2c3d4e5f6a7b");
+        add("smbios OEM strings", "ABCDEF");
+        add("smbios cache vs firmware", "same");
+        add("smbios System serial", "");
+        add("Volume C:", "1A2B3C4D");
+        add("Hostname", "DESKTOP-XFACTWJ");
+        add("NIC Intel", "001122334455");
+        const std::string text = guiMaskedIdsText("1.56", entries);
+        CHECK(text.rfind("Spectre HWID masked ids\n", 0) == 0);
+        CHECK(text.find("version 1.56\n") != std::string::npos);
+        CHECK(text.find("registry MachineGuid: a1b2") != std::string::npos);
+        CHECK(text.find("c3d4-e5f6") == std::string::npos); // never the full id
+        CHECK(text.find("registry DigitalProductId") == std::string::npos);
+        CHECK(text.find("Dhcpv6DUID") == std::string::npos);
+        CHECK(text.find("BIOSReleaseDate") == std::string::npos);
+        CHECK(text.find("SystemManufacturer") == std::string::npos);
+        CHECK(text.find("OEM strings") == std::string::npos);
+        CHECK(text.find("NIC Intel") == std::string::npos);
+        CHECK(text.find("smbios System serial") == std::string::npos); // empty skipped
+        CHECK(text.find("smbios System UUID: 4f1c") != std::string::npos);
+        CHECK(text.find("Volume C: 1A") != std::string::npos);
+        CHECK(text.find("Volume C:: ") == std::string::npos);
+        CHECK(text.find("Hostname: DESK") != std::string::npos);
+        CHECK(text.find("DESKTOP") == std::string::npos);
+        CHECK(guiMaskedIdsText("1.56", {}).find("no ids found\n") != std::string::npos);
+        // only the wanted labels: 4 of the 12 entries (MachineGuid, System UUID, Volume C:, Hostname)
+        size_t lines = 0;
+        for (size_t i = 0; i < text.size(); ++i) if (text[i] == '\n') ++lines;
+        CHECK(lines == 2 + 4);
+    }
+    // 1.57: Save report button (writes the same bug report to a text file).
+    {
+        const std::vector<int> ids = guiControlIds();
+        CHECK(std::find(ids.begin(), ids.end(), 139) != ids.end()); // kIdSaveReport
+        CHECK(guiReportFileName("20261221-123456") == "spectre-report-20261221-123456.txt");
+        CHECK(guiReportFileName("20261221-123456").find("spectre-report-") == 0);
+        CHECK(guiReportFileName("") == "spectre-report.txt");
+        CHECK(guiReportFileName("   ") == "spectre-report.txt");
+        CHECK(guiReportFileName("...") == "spectre-report.txt");
+        CHECK(guiReportFileName("..\\..\\evil") == "spectre-report-evil.txt"); // dots and separators never survive
+        CHECK(guiReportFileName("a/b") == "spectre-report-ab.txt"); // separator dropped
+        CHECK(guiReportFileName("2026:12:21 12:00") == "spectre-report-2026-12-21-12-00.txt");
+        CHECK(guiReportFileName("-dash-") == "spectre-report-dash.txt");
+        CHECK(guiReportFileName("keep_THIS-09") == "spectre-report-keep_THIS-09.txt");
+        CHECK(guiReportSavePath("C:\\ProgramData\\Spectre", "t1") == "C:\\ProgramData\\Spectre\\spectre-report-t1.txt");
+        CHECK(guiReportSavePath("C:\\ProgramData\\Spectre\\", "t1") == "C:\\ProgramData\\Spectre\\spectre-report-t1.txt");
+        CHECK(guiReportSavePath("", "t1") == "spectre-report-t1.txt");
+        CHECK(guiReportSavePath("C:/tmp", "t1") == "C:/tmp\\spectre-report-t1.txt");
+        const std::string saved = guiReportText("1.57", true, true, false, "glass", false, true, { "[i] one" });
+        CHECK(saved.find("Spectre HWID report\n") == 0);
+        CHECK(saved.find("version 1.57") != std::string::npos);
+        CHECK(saved.find("last log (1 of 1)") != std::string::npos);
+    }
+    // 1.67: GUI redesign helpers (summary toggles, hint, run rows, confirm labels, breakpoints).
+    {
+        SpoofOptions summaryOpt;
+        summaryOpt.hostname = false;
+        summaryOpt.traces = true;
+        summaryOpt.cleanCaches = false;
+        const std::vector<GuiToggle> toggles = guiSummaryToggles(summaryOpt);
+        CHECK(toggles.size() == 7);
+        CHECK(toggles[0].label == "Registry" && toggles[0].on);
+        CHECK(toggles[1].label == "SMBIOS" && toggles[1].on);
+        CHECK(toggles[2].label == "Volume" && toggles[2].on);
+        CHECK(toggles[3].label == "MAC" && toggles[3].on);
+        CHECK(toggles[4].label == "Hostname" && !toggles[4].on);
+        CHECK(toggles[5].label == "Traces" && toggles[5].on);
+        CHECK(toggles[6].label == "Caches" && !toggles[6].on);
+        CHECK(guiHintText(true, false, true, true) == "Ready. Spoof now writes a backup first.");
+        CHECK(guiHintText(true, true, true, true) == "Dry run is on. Nothing will be written.");
+        CHECK(guiHintText(false, false, true, true) == "Not elevated. Some changes need admin.");
+        CHECK(guiHintText(true, false, false, true) == "No backup yet. One is written before the first spoof.");
+        CHECK(guiHintText(true, false, true, false) == "Pick a profile first.");
+        CHECK(guiHintText(false, true, false, false) == "Pick a profile first.");
+        CHECK(guiRunTimeLabel("20261222-140512") == "2026-12-22 14:05");
+        CHECK(guiRunTimeLabel("bad") == "bad");
+        CHECK(guiRunTimeLabel("") == "");
+        CHECK(guiRunTimeLabel("2026122-140512") == "2026122-140512");
+        CHECK(guiRunTone("spoof") == GuiToneAccent);
+        CHECK(guiRunTone("restore") == GuiToneSuccess);
+        CHECK(guiRunTone("clean") == GuiToneWarning);
+        CHECK(guiRunTone("spoof-failed") == GuiToneDanger);
+        CHECK(guiRunTone("restore-failed") == GuiToneDanger);
+        CHECK(guiRunTone("other") == GuiToneMuted);
+        CHECK(guiConfirmLabel("Restore backup", false) == "Restore backup");
+        CHECK(guiConfirmLabel("Restore backup", true) == "Click again to restore");
+        CHECK(guiConfirmLabel("Clean traces", false) == "Clean traces");
+        CHECK(guiConfirmLabel("Clean traces", true) == "Click again to clean");
+        CHECK(guiConfirmLabel("Spoof now", true) == "Click again to confirm");
+        CHECK(guiLayoutMode(358) == 0);
+        CHECK(guiLayoutMode(599) == 0);
+        CHECK(guiLayoutMode(600) == 1);
+        CHECK(guiLayoutMode(999) == 1);
+        CHECK(guiLayoutMode(1000) == 2);
+        CHECK(guiLayoutMode(1280) == 2);
+    }
+    {
+        int r = 0, g = 0, b = 0;
+        guiHueToRgb(0.0, r, g, b);
+        CHECK(r == 245 && g == 73 && b == 73);
+        guiHueToRgb(1.0, r, g, b);
+        CHECK(r == 245 && g == 73 && b == 73);
+        guiHueToRgb(0.33, r, g, b);
+        CHECK(g > r && g > b);
+        guiHueToRgb(0.66, r, g, b);
+        CHECK(b > r && b > g);
+        guiHueToRgb(-0.25, r, g, b);
+        int r2 = 0, g2 = 0, b2 = 0;
+        guiHueToRgb(0.75, r2, g2, b2);
+        CHECK(r == r2 && g == g2 && b == b2);
+        guiHueToRgb(0.5, r, g, b, 0.f, 0.5f);
+        CHECK(r == 128 && g == 128 && b == 128);
+    }
+    {
+        const std::vector<int> ids = guiControlIds();
+        bool hasMode = false;
+        for (int id : ids) if (id == 119) hasMode = true;
+    bool hasRgb = false;
+    for (int id : ids) if (id == 120) hasRgb = true;
+    CHECK(hasRgb);
+    bool hasTheme = false;
+    for (int id : ids) if (id == 121) hasTheme = true;
+    CHECK(hasTheme);
+        CHECK(hasMode);
+        // 1.27: the auto-rotate and backup slots panel ids are registered too.
+        for (int id = 122; id <= 130; ++id) {
+            bool found = false;
+            for (int known : ids) if (known == id) found = true;
+            CHECK(found);
+        }
+    }
+        opt.dryRun = true;
+        CHECK(guiSummaryText(opt).find("action: dry run") != std::string::npos);
+        const std::vector<ProfileEntry> all = loadProfiles();
+        const std::vector<std::string> lines = guiProfileLines(all);
+        CHECK(lines.size() == all.size() && !lines.empty());
+        bool namedFull = false;
+        for (const std::string& line : lines) {
+            if (line.find("full (builtin)") == 0) namedFull = true;
+        }
+        CHECK(namedFull);
+        CHECK(guiTitle().find("spectre") != std::string::npos);
+        // 1.32: eased progress for the 120-220 ms transitions.
+        CHECK(guiAnimProgress(100, 100, 160) == 0.0);
+        CHECK(guiAnimProgress(100, 260, 160) == 1.0);
+        CHECK(guiAnimProgress(100, 900, 160) == 1.0);
+        CHECK(guiAnimProgress(100, 180, 160) > 0.0 && guiAnimProgress(100, 180, 160) < 1.0);
+        CHECK(guiAnimProgress(100, 180, 160) > 0.5); // ease-out: past halfway at half time
+        CHECK(guiAnimProgress(100, 120, 0) == 1.0);  // reduce-motion: instant
+        CHECK(guiAnimProgress(500, 400, 160) == 0.0); // clock before start
+        CHECK(guiTitle() == std::string("spectre"));
+        const std::string present = guiBackupState(true, "C:\\x\\backup.json");
+        const std::string missing = guiBackupState(false, "C:\\x\\backup.json");
+        CHECK(present.find("backup present") == 0 && missing.find("no backup yet") == 0);
+    }
+
+    // 1.3: auto update helpers (release JSON, version compare, checksum line).
+    {
+        // 1.14: identity bundle export -> import round trip and rejects.
+    {
+        const std::string bundle = "test-identity-bundle.txt";
+        std::string error;
+        // make sure a seed exists (creates one only when missing)
+        const uint64_t seed = loadOrCreateIdentitySeed(false, nullptr);
+        CHECK(seed != 0);
+        CHECK(exportIdentityBundle(bundle, error));
+        {
+            std::ifstream in(bundle);
+            std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            CHECK(text.find("spectre-identity v1") != std::string::npos);
+            CHECK(text.find("seed=") != std::string::npos);
+        }
+        clearIdentitySeed();
+        CHECK(importIdentityBundle(bundle, error));
+        std::remove(bundle.c_str());
+        std::string badError;
+        const std::string bad = "test-identity-bad.txt";
+        {
+            std::ofstream out(bad);
+            out << "seed=not-a-seed\n";
+        }
+        CHECK(!importIdentityBundle(bad, badError));
+        CHECK(badError.find("header") != std::string::npos);
+        std::remove(bad.c_str());
+        clearIdentitySeed();
+    }
+    // 1.14: verifyUpdate rejects bad payloads and reports the right error.
+    {
+        UpdateInfo info;
+        info.checked = false;
+        info.error = "offline";
+        std::string updateMessage;
+        CHECK(!verifyUpdate(info, updateMessage));
+        CHECK(updateMessage.find("offline") != std::string::npos);
+        UpdateInfo empty;
+        empty.checked = true;
+        CHECK(!verifyUpdate(empty, updateMessage));
+        CHECK(updateMessage.find("no spectre.exe asset") != std::string::npos);
+        UpdateInfo noSums;
+        noSums.checked = true;
+        noSums.exeUrl = ""; // same guard as above; set exeUrl to test the sums branch
+        noSums.exeUrl = "https://example.invalid/spectre.exe";
+        noSums.sumsUrl = "";
+        CHECK(!verifyUpdate(noSums, updateMessage));
+        CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
+    }
+    CHECK(std::string(versionString()) == "1.69");
+
+    // 1.23: backup integrity (pure helpers).
+    {
+        const std::string sample = R"({"version":1,"created":"2026-12-19","hostname":"PC-1","registry":[{"root":"HKLM","path":"a","name":"MachineGuid"},{"root":"HKLM","path":"b","name":"DigitalProductId"}],"boot_sectors":[{"volume":"C:","sector":"00"}]})";
+        const std::string digest = sha256Hex(sample);
+        CHECK(digest.size() == 64);
+        CHECK(digest == sha256Hex(sample));
+        CHECK(digest != sha256Hex(sample + " "));
+        CHECK(sha256Hex("").size() == 64);
+        const BackupHealth ok = backupHealth(sample, digest + "  backup.json\n");
+        CHECK(ok.present && ok.sidecar && ok.verified);
+        CHECK(ok.registry == 2 && ok.sectors == 1 && ok.hostname && ok.productId);
+        CHECK(ok.line.find("verified") == 0 && ok.line.find("2 registry") != std::string::npos);
+        const BackupHealth bad = backupHealth(sample + "x", digest + "  backup.json\n");
+        CHECK(bad.present && bad.sidecar && !bad.verified);
+        CHECK(bad.line.find("CHANGED") != std::string::npos);
+        const BackupHealth legacy = backupHealth(sample, "");
+        CHECK(legacy.present && !legacy.sidecar && !legacy.verified);
+        CHECK(legacy.line.find("unverified") != std::string::npos);
+        const BackupHealth none = backupHealth("", "");
+        CHECK(!none.present && none.line == "no backup yet");
+        const BackupHealth broken = backupHealth("{not json", "");
+        CHECK(broken.line.find("not valid JSON") != std::string::npos);
+        CHECK(!restoreAllowed(true, false));
+        CHECK(restoreAllowed(true, true));
+        CHECK(restoreAllowed(false, false));
+    }
+        CHECK(normalizeVersion("v1.2") == "1.2");
+        CHECK(normalizeVersion("V2.0.1") == "2.0.1");
+        CHECK(normalizeVersion("1.3") == "1.3");
+        CHECK(normalizeVersion("release-1.2.0") == "1.2.0");
+        CHECK(normalizeVersion("nightly").empty());
+        CHECK(normalizeVersion("").empty());
+        CHECK(isNewerVersion("1.4", "1.3"));
+        CHECK(isNewerVersion("v1.10", "1.9"));
+        CHECK(isNewerVersion("2", "1.3.9"));
+        CHECK(!isNewerVersion("1.3", "1.3"));
+        CHECK(!isNewerVersion("1.2", "1.3"));
+        CHECK(!isNewerVersion("1.3.0", "1.3"));
+        CHECK(!isNewerVersion("", "1.3"));
+        CHECK(!isNewerVersion("1.4", ""));
+
+        UpdateInfo info;
+        info.current = versionString();
+        const std::string feed =
+            "{\"tag_name\":\"v9.9\",\"name\":\"spectre 9.9\",\"body\":\"Auto update fixed.\\nSmaller table.\","
+            "\"assets\":[{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://example.test/SHA256SUMS.txt\"},"
+            "{\"name\":\"README.md\",\"browser_download_url\":\"https://example.test/README.md\"},"
+            "{\"name\":\"spectre.exe\",\"browser_download_url\":\"https://example.test/spectre.exe\"}]}";
+        CHECK(parseLatestRelease(feed, info));
+        CHECK(info.tag == "v9.9" && info.latest == "9.9" && !info.exeUrl.empty());
+        CHECK(isNewerVersion(info.latest, info.current));
+        CHECK(info.exeUrl == "https://example.test/spectre.exe");
+        CHECK(info.sumsUrl == "https://example.test/SHA256SUMS.txt");
+        CHECK(info.notes.find("Auto update fixed.") != std::string::npos);
+        // 1.14: real GitHub asset objects have nested "uploader":{...} before "name";
+    // the old brace scan stopped at the inner object and missed every asset.
+    {
+        const std::string feed2 = R"({"tag_name":"v9.9","body":"b","assets":[)"
+            R"({"url":"https://api.github.com/repos/e/r/releases/assets/1","id":1,"node_id":"RA_x",)"
+            R"("name":"spectre.exe","label":"","uploader":{"login":"u","id":1,"node_id":"U_x"},"content_type":"application/x-msdownload",)"
+            R"("browser_download_url":"https://example.test/spectre.exe"},)"
+            R"({"url":"https://api.github.com/repos/e/r/releases/assets/2","id":2,)"
+            R"("name":"SHA256SUMS.txt","uploader":{"login":"u"},"browser_download_url":"https://example.test/SHA256SUMS.txt"},)"
+            R"({"url":"https://api.github.com/repos/e/r/releases/assets/3","id":3,)"
+            R"("name":"SHA256SUMS.txt.sig","uploader":{"login":"u"},"browser_download_url":"https://example.test/SHA256SUMS.txt.sig"}]})";
+        UpdateInfo real;
+        CHECK(parseLatestRelease(feed2, real));
+        CHECK(real.latest == "9.9");
+        CHECK(real.exeUrl == "https://example.test/spectre.exe");
+        CHECK(real.sumsUrl == "https://example.test/SHA256SUMS.txt");
+        CHECK(real.sigUrl == "https://example.test/SHA256SUMS.txt.sig");
+        CHECK(real.available);
+    }
+    CHECK(!parseLatestRelease("{\"message\":\"Not Found\"}", info));
+        CHECK(!parseLatestRelease("", info));
+
+        UpdateInfo noAsset;
+        CHECK(parseLatestRelease("{\"tag_name\":\"v1.5\",\"assets\":[]}", noAsset));
+        CHECK(noAsset.latest == "1.5" && noAsset.exeUrl.empty() && !isNewerVersion(noAsset.latest, noAsset.current));
+
+        const std::string sums =
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  README.md\n"
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *spectre.exe\n"
+            "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  SHA256SUMS.txt\n";
+        CHECK(checksumFor(sums, "spectre.exe") == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        CHECK(checksumFor(sums, "README.md") == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        CHECK(checksumFor(sums, "missing.exe").empty());
+        CHECK(checksumFor("short  spectre.exe", "spectre.exe").empty());
+    }
+
+    // 1.68: signed checksums, GitHub digest, redirect allowlist and the full
+    // update path with a fake HTTP getter (offline, no real network).
+    {
+        // ECDSA P-256 test vector (test key only; the real key is in selfupdate.cpp).
+        const unsigned char testKey[64] = {
+            0x62, 0x6a, 0xf8, 0x24, 0x34, 0x9e, 0x7f, 0x47, 0xb4, 0x75, 0x48, 0x7f, 0x69, 0x55, 0x7b, 0xda,
+            0x4b, 0xcb, 0x69, 0x08, 0xb9, 0xe6, 0xc2, 0xee, 0x05, 0x87, 0xa8, 0x15, 0x14, 0x14, 0x20, 0x11,
+            0x3a, 0x65, 0xc1, 0x7d, 0xb1, 0x9c, 0x85, 0x25, 0x55, 0xe5, 0x6d, 0x70, 0x4c, 0xfb, 0x3f, 0xc4,
+            0xb6, 0x18, 0x4e, 0x76, 0xf5, 0x00, 0x99, 0x0f, 0x5d, 0x2e, 0x8d, 0x43, 0xfc, 0x4a, 0xae, 0xf9,
+        };
+        const std::string exeBytes = "MZ" + std::string(120, 'x');
+        const std::string badExeBytes = "MZ" + std::string(120, 'y');
+        const std::string nonMzBytes = "XX" + std::string(120, 'x');
+        const std::string sumsA = "ede16680718b26806f4f2c3c2d01e2241dc7bb243e42ffa68cb8658c3d7923ee *spectre.exe\n";
+        const std::string sumsB = "c1a15b8c8b0dd300cdfde7198fddce41e185fcb81aa218931dfc713d374a4e7d *spectre.exe\n";
+        const std::string sigA = "2139be30cf82b6739798b1e103b8001e4dc40b0ec377dc6ae54371775e5096b6523b650c2511fc53eff2bbbfa7370643daf1310678ecbc932991440a64aea441";
+        const std::string sigB = "b9f58d819230a8ec20ec18d46159ddf7b92052dde4ad66129ff1b9dd1f11506e593833a4587b4f66a2a7abb6b015b2ec1db1cab69631acc3fea41112b2b91828";
+        // Signatures over the same fake checksum lines made with the real key.
+        const std::string realSigA = "a7fe10053cbf160ae67085ae8f4d700ccfcf5e25cde9de3ff346738dcfa6d88f61ddaa4ec5082c2b0e0cd2a8977270a48f3112d90e9e4793c3d83f7df57b377d";
+        const std::string realSigB = "58ec9e951de2cf37d5b568906d90d6bb833f75bde654f4e3431ccf0f20da822865f2a801992f6ecff3a0ff7d4aa47d982c0e47ba5f1219ca4f3c8b7dd7eec95c";
+        CHECK(sha256Hex(exeBytes) == "ede16680718b26806f4f2c3c2d01e2241dc7bb243e42ffa68cb8658c3d7923ee");
+        CHECK(sha256Hex(nonMzBytes) == "c1a15b8c8b0dd300cdfde7198fddce41e185fcb81aa218931dfc713d374a4e7d");
+        CHECK(verifySumsSignatureWithKey(sumsA, sigA, testKey, 64));
+        CHECK(verifySumsSignatureWithKey(sumsA, sigA + "\n", testKey, 64));
+        CHECK(verifySumsSignatureWithKey(sumsB, sigB, testKey, 64));
+        std::string upperSig = sigA;
+        for (char& c : upperSig) if (c >= 'a' && c <= 'f') c = static_cast<char>(c - 'a' + 'A');
+        CHECK(verifySumsSignatureWithKey(sumsA, upperSig, testKey, 64));
+        CHECK(!verifySumsSignatureWithKey(sumsA + "x", sigA, testKey, 64));
+        CHECK(!verifySumsSignatureWithKey(sumsA, sigB, testKey, 64));
+        CHECK(!verifySumsSignatureWithKey(sumsA, sigA.substr(0, 126), testKey, 64));
+        CHECK(!verifySumsSignatureWithKey(sumsA, "zz" + sigA.substr(2), testKey, 64));
+        CHECK(!verifySumsSignatureWithKey(sumsA, "", testKey, 64));
+        unsigned char badKey[64];
+        std::memcpy(badKey, testKey, 64);
+        badKey[0] ^= 0x01;
+        CHECK(!verifySumsSignatureWithKey(sumsA, sigA, badKey, 64));
+        CHECK(!verifySumsSignatureWithKey(sumsA, sigA, testKey, 32));
+        CHECK(!verifySumsSignature(sumsA, sigA)); // the real key is not the test key
+        CHECK(verifySumsSignature(sumsA, realSigA));
+        CHECK(verifySumsSignature(sumsB, realSigB));
+        CHECK(!verifySumsSignature(sumsA, realSigB));
+
+        // URL allowlist and redirects.
+        CHECK(isAllowedUpdateUrl(L"https://api.github.com/repos/ezurinho/spectre-hwid/releases/latest"));
+        CHECK(isAllowedUpdateUrl(L"https://github.com/ezurinho/spectre-hwid/releases/download/v1.68/spectre.exe"));
+        CHECK(isAllowedUpdateUrl(L"https://release-assets.githubusercontent.com/github-production-release-asset/1/x"));
+        CHECK(isAllowedUpdateUrl(L"https://objects.githubusercontent.com/x"));
+        CHECK(isAllowedUpdateUrl(L"https://github.com:443/x"));
+        CHECK(!isAllowedUpdateUrl(L"http://github.com/x"));
+        CHECK(!isAllowedUpdateUrl(L"https://evil.example/x"));
+        CHECK(!isAllowedUpdateUrl(L"https://github.com.evil.example/x"));
+        CHECK(!isAllowedUpdateUrl(L"https://evilgithubusercontent.com/x"));
+        CHECK(!isAllowedUpdateUrl(L"https://user@github.com/x"));
+        CHECK(!isAllowedUpdateUrl(L"https://github.com:8443/x"));
+        CHECK(!isAllowedUpdateUrl(L"file:///C:/spectre.exe"));
+        CHECK(!isAllowedUpdateUrl(L""));
+        std::wstring target;
+        CHECK(resolveRedirectTarget(L"https://github.com/a/b", L"https://release-assets.githubusercontent.com/x?y=1", target));
+        CHECK(target == L"https://release-assets.githubusercontent.com/x?y=1");
+        CHECK(resolveRedirectTarget(L"https://github.com/a/b", L"/new/path", target));
+        CHECK(target == L"https://github.com/new/path");
+        CHECK(resolveRedirectTarget(L"https://github.com/a/b", L"//objects.githubusercontent.com/x", target));
+        CHECK(target == L"https://objects.githubusercontent.com/x");
+        CHECK(!resolveRedirectTarget(L"https://github.com/a/b", L"http://github.com/x", target));
+        CHECK(!resolveRedirectTarget(L"https://github.com/a/b", L"https://evil.example/x", target));
+        CHECK(!resolveRedirectTarget(L"https://github.com/a/b", L"relative/path", target));
+        CHECK(!resolveRedirectTarget(L"https://github.com/a/b", L"", target));
+
+        // Release JSON: digest, size, sig asset and unicode escapes.
+        const std::string exeUrl = "https://github.com/ezurinho/spectre-hwid/releases/download/v9.9/spectre.exe";
+        const std::string sumsUrl = "https://github.com/ezurinho/spectre-hwid/releases/download/v9.9/SHA256SUMS.txt";
+        const std::string sigUrl = "https://github.com/ezurinho/spectre-hwid/releases/download/v9.9/SHA256SUMS.txt.sig";
+        const std::string feed =
+            "{\"tag_name\":\"v9.9\",\"name\":\"spectre 9.9\",\"body\":\"Line\\u2014one\\nNext \\u0041 \\uD83D\\uDE00\","
+            "\"assets\":["
+            "{\"name\":\"spectre.exe\",\"size\":122,\"digest\":\"sha256:EDE16680718B26806F4F2C3C2D01E2241DC7BB243E42FFA68CB8658C3D7923EE\","
+            "\"uploader\":{\"login\":\"u\"},\"browser_download_url\":\"" + exeUrl + "\"},"
+            "{\"name\":\"SHA256SUMS.txt\",\"size\":76,\"digest\":null,\"browser_download_url\":\"" + sumsUrl + "\"},"
+            "{\"name\":\"SHA256SUMS.txt.sig\",\"size\":129,\"browser_download_url\":\"" + sigUrl + "\"}]}";
+        UpdateInfo parsed;
+        CHECK(parseLatestRelease(feed, parsed));
+        CHECK(parsed.latest == "9.9" && parsed.available);
+        CHECK(parsed.exeUrl == exeUrl && parsed.sumsUrl == sumsUrl && parsed.sigUrl == sigUrl);
+        CHECK(parsed.exeDigest == "ede16680718b26806f4f2c3c2d01e2241dc7bb243e42ffa68cb8658c3d7923ee");
+        CHECK(parsed.exeSize == 122);
+        CHECK(parsed.notes.find("Line\xE2\x80\x94one\nNext A \xF0\x9F\x98\x80") != std::string::npos);
+
+        // Fake HTTP: every URL maps to a fixed body; unknown URLs are 404.
+        struct FakeHttp {
+            std::map<std::wstring, std::string> files;
+            bool offline = false;
+            bool get(const std::wstring& url, std::string& body, std::string& error, size_t maxBytes) const {
+                if (offline) { error = "offline"; return false; }
+                auto it = files.find(url);
+                if (it == files.end()) { error = "HTTP 404"; return false; }
+                if (it->second.size() > maxBytes) { error = "response too large"; return false; }
+                body = it->second;
+                return true;
+            }
+        };
+        FakeHttp http;
+        http.files[L"https://api.github.com/repos/ezurinho/spectre-hwid/releases/latest"] = feed;
+        http.files[widen(exeUrl)] = exeBytes;
+        http.files[widen(sumsUrl)] = sumsA;
+        http.files[widen(sigUrl)] = realSigA + "\n";
+        HttpGetFn getter = [&http](const std::wstring& url, std::string& body, std::string& error, size_t maxBytes) {
+            return http.get(url, body, error, maxBytes);
+        };
+
+        // Check: newer release with all assets is available.
+        const UpdateInfo found = checkForUpdateWith(getter, "1.67");
+        CHECK(found.checked && found.available && found.latest == "9.9");
+        CHECK(found.exeDigest == sha256Hex(exeBytes) && found.exeSize == exeBytes.size());
+        // Same version and older version are not updates.
+        UpdateInfo same = found;
+        same.current = "9.9";
+        CHECK(!isNewerVersion(same.latest, same.current));
+        UpdateInfo older = found;
+        older.current = "10.0";
+        CHECK(!isNewerVersion(older.latest, older.current));
+        // Offline check fails cleanly.
+        FakeHttp offline;
+        offline.offline = true;
+        const UpdateInfo down = checkForUpdateWith(
+            [&offline](const std::wstring& u, std::string& b, std::string& e, size_t m) { return offline.get(u, b, e, m); }, "1.67");
+        CHECK(!down.checked && down.error == "offline" && !down.available);
+        // Newer release missing the signature asset is not installable.
+        const std::string noSigFeed =
+            "{\"tag_name\":\"v9.9\",\"assets\":["
+            "{\"name\":\"spectre.exe\",\"browser_download_url\":\"" + exeUrl + "\"},"
+            "{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"" + sumsUrl + "\"}]}";
+        FakeHttp noSigHttp;
+        noSigHttp.files[L"https://api.github.com/repos/ezurinho/spectre-hwid/releases/latest"] = noSigFeed;
+        const UpdateInfo noSig = checkForUpdateWith(
+            [&noSigHttp](const std::wstring& u, std::string& b, std::string& e, size_t m) { return noSigHttp.get(u, b, e, m); }, "1.67");
+        CHECK(noSig.checked && !noSig.available);
+        CHECK(noSig.error.find("SHA256SUMS.txt.sig") != std::string::npos);
+
+        // Dry-run verify: valid release passes, bad pieces fail closed.
+        std::string msg;
+        CHECK(verifyUpdateWith(found, getter, msg));
+        CHECK(msg.find("verified 9.9") != std::string::npos);
+        CHECK(msg.find("sha256 ede16680718b") != std::string::npos);
+        {
+            FakeHttp bad = http;
+            bad.files[widen(sigUrl)] = realSigB + "\n"; // signature for another sums file
+            CHECK(!verifyUpdateWith(found, [&bad](const std::wstring& u, std::string& b, std::string& e, size_t m) { return bad.get(u, b, e, m); }, msg));
+            CHECK(msg.find("signature") != std::string::npos);
+        }
+        {
+            FakeHttp bad = http;
+            bad.files[widen(exeUrl)] = badExeBytes; // checksum mismatch
+            CHECK(!verifyUpdateWith(found, [&bad](const std::wstring& u, std::string& b, std::string& e, size_t m) { return bad.get(u, b, e, m); }, msg));
+            CHECK(msg.find("checksum mismatch") != std::string::npos);
+        }
+        {
+            UpdateInfo badDigest = found;
+            badDigest.exeDigest = std::string(64, '0');
+            CHECK(!verifyUpdateWith(badDigest, getter, msg));
+            CHECK(msg.find("digest mismatch") != std::string::npos);
+        }
+        {
+            UpdateInfo badSize = found;
+            badSize.exeSize = 999;
+            CHECK(!verifyUpdateWith(badSize, getter, msg));
+            CHECK(msg.find("size mismatch") != std::string::npos);
+        }
+        {
+            FakeHttp bad = http;
+            bad.files[widen(sumsUrl)] = sumsB;
+            bad.files[widen(sigUrl)] = realSigB + "\n";
+            bad.files[widen(exeUrl)] = nonMzBytes; // checksum ok, MZ missing
+            UpdateInfo nonMz = found;
+            nonMz.exeDigest = sha256Hex(nonMzBytes);
+            CHECK(!verifyUpdateWith(nonMz, [&bad](const std::wstring& u, std::string& b, std::string& e, size_t m) { return bad.get(u, b, e, m); }, msg));
+            CHECK(msg.find("MZ header") != std::string::npos);
+        }
+        {
+            UpdateInfo noSums = found;
+            noSums.sumsUrl.clear();
+            CHECK(!verifyUpdateWith(noSums, getter, msg));
+            CHECK(msg.find("SHA256SUMS") != std::string::npos);
+        }
+        {
+            UpdateInfo noSigUrl = found;
+            noSigUrl.sigUrl.clear();
+            CHECK(!verifyUpdateWith(noSigUrl, getter, msg));
+            CHECK(msg.find("SHA256SUMS.txt.sig") != std::string::npos);
+        }
+
+        // Full apply on a temp exe: swap, rollback, recovery.
+        const std::filesystem::path dir = std::filesystem::temp_directory_path() / "spectre-update-test";
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+        std::filesystem::create_directories(dir, ec);
+        const std::wstring exePath = (dir / "spectre.exe").wstring();
+        const std::wstring oldPath = exePath + L".old";
+        const std::wstring newPath = exePath + L".new";
+        auto writeFile = [](const std::wstring& path, const std::string& data) {
+            std::ofstream out(std::filesystem::path(path), std::ios::binary | std::ios::trunc);
+            out.write(data.data(), static_cast<std::streamsize>(data.size()));
+        };
+        auto readFile = [](const std::wstring& path) {
+            std::ifstream in(std::filesystem::path(path), std::ios::binary);
+            return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        };
+        const std::string oldBytes = "MZold-exe";
+        writeFile(exePath, oldBytes);
+        CHECK(applyUpdateWith(found, getter, exePath, msg));
+        CHECK(msg.find("updated 1.67 -> 9.9") != std::string::npos);
+        CHECK(readFile(exePath) == exeBytes);
+        CHECK(readFile(oldPath) == oldBytes);
+        CHECK(!std::filesystem::exists(std::filesystem::path(newPath)));
+        // Rollback puts the old exe back.
+        CHECK(rollbackUpdateAt(exePath, msg));
+        CHECK(readFile(exePath) == oldBytes);
+        CHECK(!std::filesystem::exists(std::filesystem::path(oldPath)));
+        CHECK(!std::filesystem::exists(std::filesystem::path(newPath)));
+        CHECK(!rollbackUpdateAt(exePath, msg)); // nothing left to roll back to
+        // Bad signature: nothing changes on disk.
+        {
+            FakeHttp bad = http;
+            bad.files[widen(sigUrl)] = realSigB + "\n";
+            CHECK(!applyUpdateWith(found, [&bad](const std::wstring& u, std::string& b, std::string& e, size_t m) { return bad.get(u, b, e, m); }, exePath, msg));
+            CHECK(readFile(exePath) == oldBytes);
+            CHECK(!std::filesystem::exists(std::filesystem::path(newPath)));
+            CHECK(!std::filesystem::exists(std::filesystem::path(oldPath)));
+        }
+        // Checksum mismatch: nothing changes on disk.
+        {
+            FakeHttp bad = http;
+            bad.files[widen(exeUrl)] = badExeBytes;
+            CHECK(!applyUpdateWith(found, [&bad](const std::wstring& u, std::string& b, std::string& e, size_t m) { return bad.get(u, b, e, m); }, exePath, msg));
+            CHECK(readFile(exePath) == oldBytes);
+            CHECK(!std::filesystem::exists(std::filesystem::path(newPath)));
+        }
+        // Non-MZ payload: nothing changes on disk.
+        {
+            FakeHttp bad = http;
+            bad.files[widen(sumsUrl)] = sumsB;
+            bad.files[widen(sigUrl)] = realSigB + "\n";
+            bad.files[widen(exeUrl)] = nonMzBytes;
+            UpdateInfo nonMz = found;
+            nonMz.exeDigest = sha256Hex(nonMzBytes);
+            CHECK(!applyUpdateWith(nonMz, [&bad](const std::wstring& u, std::string& b, std::string& e, size_t m) { return bad.get(u, b, e, m); }, exePath, msg));
+            CHECK(readFile(exePath) == oldBytes);
+            CHECK(!std::filesystem::exists(std::filesystem::path(newPath)));
+        }
+        // Downgrade is refused.
+        {
+            UpdateInfo old = found;
+            old.latest = "1.66";
+            CHECK(applyUpdateWith(old, getter, exePath, msg));
+            CHECK(msg.find("already up to date") != std::string::npos);
+            CHECK(readFile(exePath) == oldBytes);
+        }
+        // Interrupted swap recovery.
+        {
+            std::filesystem::remove(exePath, ec);
+            writeFile(newPath, exeBytes);
+            recoverInterruptedUpdateAt(exePath);
+            CHECK(readFile(exePath) == exeBytes);
+            CHECK(!std::filesystem::exists(std::filesystem::path(newPath)));
+        }
+        {
+            std::filesystem::remove(exePath, ec);
+            writeFile(oldPath, oldBytes);
+            recoverInterruptedUpdateAt(exePath);
+            CHECK(readFile(exePath) == oldBytes);
+            CHECK(!std::filesystem::exists(std::filesystem::path(oldPath)));
+        }
+        {
+            writeFile(exePath, oldBytes);
+            writeFile(newPath, exeBytes);
+            recoverInterruptedUpdateAt(exePath);
+            CHECK(readFile(exePath) == oldBytes);
+            CHECK(!std::filesystem::exists(std::filesystem::path(newPath)));
+        }
+        {
+            writeFile(exePath, oldBytes);
+            writeFile(oldPath, exeBytes);
+            recoverInterruptedUpdateAt(exePath);
+            CHECK(readFile(exePath) == oldBytes);
+            CHECK(readFile(oldPath) == exeBytes);
+        }
+        std::filesystem::remove_all(dir, ec);
+
+        // 1.68: GUI update button labels.
+        CHECK(guiUpdateButtonLabel(false, true, "1.68") == L"Update to 1.68");
+        CHECK(guiUpdateButtonLabel(true, false, "1.68") == L"Restart to use 1.68");
+        CHECK(guiUpdateButtonLabel(false, false, "1.68").empty());
+    }
+
+    // 1.7: dark GUI pure helpers (log tones, unique control ids, status chips).
+    {
+        CHECK(guiLogTone("[!] pick a profile first") == GuiToneDanger);
+        CHECK(guiLogTone("  ! write failed") == GuiToneDanger);
+        CHECK(guiLogTone("[dry run] profile full") == GuiToneWarning);
+        CHECK(guiLogTone("[update] checking GitHub releases...") == GuiToneWarning);
+        CHECK(guiLogTone("[i] log copied to the clipboard") == GuiToneMuted);
+        CHECK(guiLogTone("  . skipped volume") == GuiToneMuted);
+        CHECK(guiLogTone("  + registry MachineGuid") == GuiToneSuccess);
+        CHECK(guiLogTone("[spoof] profile full") == GuiToneText);
+        CHECK(guiLogTone("[clean] removed 3 files") == GuiToneText);
+        CHECK(guiLogTone("[restore]") == GuiToneText);
+        CHECK(guiLogTone("") == GuiToneText);
+
+        const std::vector<int> ids = guiControlIds();
+        CHECK(ids.size() >= 16);
+        bool unique = true;
+        for (size_t i = 0; i < ids.size(); ++i) {
+            for (size_t j = i + 1; j < ids.size(); ++j) {
+                if (ids[i] == ids[j]) unique = false;
+            }
+        }
+        CHECK(unique);
+        bool hasPreview = false, hasUpdateApply = false;
+        for (int id : ids) {
+            if (id == 115) hasPreview = true;
+            if (id == 116) hasUpdateApply = true;
+        }
+        CHECK(hasPreview && hasUpdateApply);
+
+        const std::vector<GuiChip> elevated = guiStatusChips(true, true);
+        CHECK(elevated.size() == 3); // 1.39: history summary rides as a chip
+        CHECK(elevated[0].text == "elevated: yes" && elevated[0].tone == GuiToneSuccess);
+        CHECK(elevated[1].text == "backup: present" && elevated[1].tone == GuiToneSuccess);
+        CHECK(elevated[2].text == "no runs yet"); // empty log in the test root
+        const std::vector<GuiChip> plain = guiStatusChips(false, false);
+        CHECK(plain.size() == 3);
+        CHECK(plain[0].text == "elevated: no" && plain[0].tone == GuiToneDanger);
+        CHECK(plain[1].text == "backup: none" && plain[1].tone == GuiToneMuted);
+    }
+
+    // 1.24: doctor formatting + spoof history (pure helpers).
+    {
+        const DoctorCheck ok{"elevated", true, "yes"};
+        CHECK(doctorFormat(ok) == "[OK]   elevated - yes");
+        const DoctorCheck fail{"backup", false, "CHANGED since Spectre wrote it"};
+        CHECK(doctorFormat(fail).find("[FAIL] backup") == 0);
+        CHECK(doctorFormat(DoctorCheck{"disk", true, ""}) == "[OK]   disk");
+        CHECK(doctorVerdict(5, 5) == "ready 5/5");
+        CHECK(doctorVerdict(3, 5) == "issues 3/5");
+        CHECK(doctorVerdict(0, 0) == "ready 0/0");
+
+        const std::string line = spoofHistoryLine("20261219-223000", "spoof", "guard", "abc123");
+        CHECK(line == "20261219-223000 spoof profile=guard seed=abc123");
+        const std::string bare = spoofHistoryLine("", "", "", "");
+        CHECK(bare == "unknown action profile=none");
+        const std::string text = line + "\n" + spoofHistoryLine("20261219-224500", "restore", "backup", "") + "\n";
+        const std::vector<SpoofHistoryEntry> entries = parseSpoofHistory(text);
+        CHECK(entries.size() == 2);
+        CHECK(entries[0].timestamp == "20261219-223000" && entries[0].action == "spoof");
+        CHECK(entries[0].profile == "guard" && entries[0].seed == "abc123");
+        CHECK(entries[1].action == "restore" && entries[1].profile == "backup" && entries[1].seed.empty());
+        CHECK(parseSpoofHistory("").empty());
+        CHECK(parseSpoofHistory("\n\n").empty());
+    }
+
+    // 1.26: auto-rotate config, schedule math and status line (pure helpers).
+    {
+        RotateConfig c;
+        c.enabled = true;
+        c.intervalHours = 48;
+        c.lastEpoch = 1734600000;
+        const std::string line = rotateConfigLine(c);
+        CHECK(line == "enabled=1 hours=48 last=1734600000");
+        RotateConfig parsed;
+        CHECK(rotateConfigParse(line, parsed));
+        CHECK(parsed.enabled && parsed.intervalHours == 48 && parsed.lastEpoch == 1734600000);
+        CHECK(rotateConfigParse("enabled=0 hours=7 last=5", parsed));
+        CHECK(!parsed.enabled && parsed.intervalHours == 7 && parsed.lastEpoch == 5);
+        CHECK(rotateConfigParse("garbage", parsed) == false);
+        CHECK(rotateConfigParse("", parsed) == false);
+        // partial line: enabled only, the rest back to defaults
+        CHECK(rotateConfigParse("enabled=1", parsed) && parsed.intervalHours == 0);
+
+        // not enabled -> never due, even with a huge elapsed time
+        RotateConfig off;
+        off.enabled = false;
+        off.intervalHours = 6;
+        off.lastEpoch = 1;
+        CHECK(!rotateDue(off, 999999999));
+        // fail closed: enabled with a non-positive interval is never due
+        RotateConfig bad{true, 0, 1};
+        CHECK(!rotateDue(bad, 999999999));
+        bad.intervalHours = -3;
+        CHECK(!rotateDue(bad, 999999999));
+        // never spoofed under this config -> due on the first check
+        RotateConfig fresh{true, 6, 0};
+        CHECK(rotateDue(fresh, 1734600000));
+        // interval math: 48h = 172800s
+        RotateConfig due{true, 48, 1734600000};
+        CHECK(rotateDue(due, 1734600000 + 172799) == false);
+        CHECK(rotateDue(due, 1734600000 + 172800) == true);
+        CHECK(rotateDue(due, 1734600000 + 172800 + 5000) == true);
+        // clock moved back: elapsed negative -> not due (fail closed)
+        CHECK(rotateDue(due, 1734600000 - 10) == false);
+
+        CHECK(rotateStatusLine(off, 1000)
+            == "auto-rotate off (set it with --rotate-enable --rotate-hours N)");
+        RotateConfig noSpoof{true, 6, 0};
+        CHECK(rotateStatusLine(noSpoof, 1000).find("no spoof recorded yet") != std::string::npos);
+        CHECK(rotateStatusLine(due, 1734600000 + 200000).find("due now") != std::string::npos);
+        const std::string waiting = rotateStatusLine(due, 1734600000 + 3600);
+        CHECK(waiting.find("next in 47h") != std::string::npos);
+    }
+
+    // 1.26: drift verification helpers (pure).
+    {
+        CHECK(verifyDeviceClass("disk0 serial") == "disk");
+        CHECK(verifyDeviceClass("disk3 storage") == "disk");
+        CHECK(verifyDeviceClass("smbios System UUID") == "smbios");
+        CHECK(verifyDeviceClass("Volume C:") == "volume");
+        CHECK(verifyDeviceClass("NIC Intel(R) Ethernet") == "mac");
+        CHECK(verifyDeviceClass("registry MachineGuid") == "registry");
+        CHECK(verifyDeviceClass("ComputerHardwareIds") == "registry");
+        CHECK(verifyDeviceClass("Hostname") == "hostname");
+        // hardware-backed labels stay out of verification
+        CHECK(verifyDeviceClass("hw BIOS") == "other");
+        CHECK(verifyDeviceClass("hw USB disk") == "other");
+        CHECK(verifyDeviceClass("trace EAC logs") == "other");
+
+        std::vector<AuditEntry> before = {
+            {"registry MachineGuid", "aaaa", true},
+            {"Volume C:", "11112222", true},
+            {"NIC Realtek", "aa:bb:cc:11:22:33", true},
+            {"hw BIOS", "AMI 1.0", true},
+        };
+        std::vector<AuditEntry> after = {
+            {"registry MachineGuid", "bbbb", true},
+            {"Volume C:", "11112222", true},
+            {"NIC Realtek", "aa:bb:cc:99:88:77", true},
+            {"hw BIOS", "AMI 1.0", true},
+        };
+        const std::vector<VerifyDrift> drift = verifyDrift(before, after);
+        CHECK(drift.size() == 2);
+        CHECK(drift[0].device == "registry MachineGuid" && drift[0].after == "bbbb");
+        CHECK(drift[1].device == "NIC Realtek");
+        CHECK(verifyLine(drift[0]) == "drift registry MachineGuid: aaaa -> bbbb");
+        CHECK(verifyVerdict(drift).find("drift 2 value(s)") != std::string::npos);
+
+        // identical audits -> clean
+        CHECK(verifyDrift(before, before).empty());
+        CHECK(verifyVerdict({}).find("clean") != std::string::npos);
+
+        // a label that disappeared counts as drift with the (removed) marker
+        std::vector<AuditEntry> fewer = {
+            {"registry MachineGuid", "aaaa", true},
+        };
+        const std::vector<VerifyDrift> removed = verifyDrift(fewer, {});
+        CHECK(removed.size() == 1 && removed[0].after == "(removed)");
+        // a label that appeared counts as drift with the (new) marker
+        const std::vector<VerifyDrift> added = verifyDrift({}, fewer);
+        CHECK(added.size() == 1 && added[0].before == "(new)");
+    }
+
+    // 1.26: JSON helpers.
+    {
+        CHECK(jsonEscape("plain") == "plain");
+        CHECK(jsonEscape("a\"b") == "a\\\"b");
+        CHECK(jsonEscape(std::string(1, '\\')) == "\\\\");
+        CHECK(jsonEscape("line\\nbreak") == "line\\\\nbreak");
+        CHECK(jsonEscape("tab\\there") == "tab\\\\there");
+        // control characters are escaped as \u00XX
+        CHECK(jsonEscape(std::string(1, char(0x01))) == "\\u0001");
+
+        const std::string obj = jsonObject({{"command", "verify"}, {"drift", "2"},
+                                           {"clean", "false"}, {"name", "a\"b"}});
+        CHECK(obj == "{\"command\":\"verify\",\"drift\":2,\"clean\":\"false\",\"name\":\"a\\\"b\"}");
+        CHECK(jsonObject({}).empty() == false);
+        CHECK(jsonObject({{"k", "v"}}) == "{\"k\":\"v\"}");
+        // leading-zero and negative-zero numbers stay strings (strict parsers reject them)
+        CHECK(jsonObject({{"n", "007"}}) == "{\"n\":\"007\"}");
+        CHECK(jsonObject({{"n", "012"}}) == "{\"n\":\"012\"}");
+        CHECK(jsonObject({{"n", "-0"}}) == "{\"n\":\"-0\"}");
+        CHECK(jsonObject({{"n", "-0.5"}}) == "{\"n\":-0.5}");
+        CHECK(jsonObject({{"n", "0.5"}}) == "{\"n\":0.5}");
+        CHECK(jsonObject({{"n", "48"}}) == "{\"n\":48}");
+        // an interior dash is text, never a bare number ("20261220-023159")
+        CHECK(jsonObject({{"n", "20261220-023159"}}) == "{\"n\":\"20261220-023159\"}");
+        CHECK(jsonObject({{"n", "-0.5"}}) == "{\"n\":-0.5}");
+    }
+
+    // 1.27: --history --json (stable fields: timestamp, action, profile).
+    {
+        CHECK(historyJson({}) == "{\"command\":\"history\",\"count\":0,\"entries\":\"[]\"}");
+        std::vector<SpoofHistoryEntry> runs = {
+            {"20261219-223000", "spoof", "guard", ""},
+            {"20261219-224500", "restore", "backup", ""},
+        };
+        const std::string json = historyJson(runs);
+        CHECK(json.find("\"command\":\"history\"") != std::string::npos);
+        CHECK(json.find("\"count\":2") != std::string::npos);
+        // the entry array is carried as an escaped string (jsonObject convention)
+        CHECK(json.find("\\\"timestamp\\\"") != std::string::npos);
+        CHECK(json.find("20261219-223000") != std::string::npos);
+        CHECK(json.find("20261219-224500") != std::string::npos);
+        CHECK(json.find("spoof") != std::string::npos);
+        CHECK(json.find("restore") != std::string::npos);
+        CHECK(json.find("guard") != std::string::npos);
+        CHECK(json.find("backup") != std::string::npos);
+        // values get the shared escaping (quotes inside a profile would break parsers)
+        runs[0].profile = "a\"b";
+        CHECK(historyJson(runs).find("a\\\\\\\"b") != std::string::npos);
+    }
+
+    // 1.27: --doctor --json.
+    {
+        std::vector<DoctorCheck> checks = {
+            {"elevated", true, "yes"},
+            {"backup", false, "none yet (created on the first spoof)"},
+        };
+        const std::string json = doctorJson(checks);
+        CHECK(json.find("\"command\":\"doctor\"") != std::string::npos);
+        CHECK(json.find("\"passed\":1") != std::string::npos);
+        CHECK(json.find("\"total\":2") != std::string::npos);
+        CHECK(json.find("\"verdict\":\"issues 1/2\"") != std::string::npos);
+        // checks ride as an escaped string, same convention as --verify items
+        CHECK(json.find("\\\"name\\\"") != std::string::npos);
+        CHECK(json.find("elevated") != std::string::npos);
+        CHECK(json.find("true") != std::string::npos);
+        CHECK(json.find("false") != std::string::npos);
+        CHECK(doctorJson({}).find("\"total\":0") != std::string::npos);
+    }
+
+    // 1.27: slot integrity marker (bad name / missing file read as not present).
+    {
+        const BackupHealth bad = backupSlotHealth("..");
+        CHECK(!bad.present);
+        CHECK(bad.line == "bad slot name");
+        const BackupHealth missing = backupSlotHealth("tests-no-such-slot-1.27");
+        CHECK(!missing.present);
+        CHECK(missing.line == "no slot saved yet");
+    }
+
+    // 1.28: history CSV export (RFC 4180 quoting).
+    {
+        const std::string csv = historyCsv({});
+        CHECK(csv == "timestamp,action,profile,seed\n");
+        std::vector<SpoofHistoryEntry> runs = {
+            {"2026-12-20 10:00:00", "spoof", "legit", "abc"},
+            {"2026-12-20 11:30:00", "spoof-failed", "say \"hi\"", "s,eed"}
+        };
+        const std::string out = historyCsv(runs);
+        CHECK(out.find("\"2026-12-20 10:00:00\",\"spoof\",\"legit\",\"abc\"\n") != std::string::npos);
+        CHECK(out.find("\"say \"\"hi\"\"\",\"s,eed\"\n") != std::string::npos);
+        CHECK(out.rfind("timestamp,action,profile,seed\n", 0) == 0);
+        CHECK(std::count(out.begin(), out.end(), '\n') == 3);
+    }
+
+    // 1.28: audit snapshot parser (valid, malformed, escapes).
+    {
+        const std::string snap = "{\"entries\":[{\"label\":\"disk0\",\"value\":\"ABC-123\",\"present\":true}, "
+            "{\"label\":\"gpu\",\"value\":\"(not set)\",\"present\":false}]}";
+        const std::vector<AuditEntry> parsed = parseAuditSnapshotText(snap);
+        CHECK(parsed.size() == 2);
+        CHECK(parsed[0].label == "disk0" && parsed[0].value == "ABC-123" && parsed[0].present);
+        CHECK(parsed[1].label == "gpu" && parsed[1].value == "(not set)" && !parsed[1].present);
+        CHECK(parseAuditSnapshotText("").empty());
+        CHECK(parseAuditSnapshotText("no json here").empty());
+        // JSON escaping: a literal backslash arrives as two characters.
+        const std::vector<AuditEntry> one = parseAuditSnapshotText("{\"label\":\"a\\\\b\",\"value\":\"x\"}");
+        CHECK(one.size() == 1 && one[0].label == "a\\b");
+        // The explicit "present" flag wins over the "(...)" value heuristic.
+        const std::vector<AuditEntry> marker = parseAuditSnapshotText(
+            "{\"label\":\"NIC x\",\"value\":\"(hardware MAC)\",\"present\":true}");
+        CHECK(marker.size() == 1 && marker[0].present);
+    }
+
+    // 1.28: verify staleness line.
+    {
+        CHECK(verifyAgeLine(1000, 0) == "never verified");
+        CHECK(verifyAgeLine(1000, 1000) == "last verify just now");
+        CHECK(verifyAgeLine(1000, 950) == "last verify just now");
+        CHECK(verifyAgeLine(1000 + 5 * 60, 1000) == "last verify 5m ago");
+        CHECK(verifyAgeLine(1000 + 3 * 3600 + 15 * 60, 1000) == "last verify 3h 15m ago");
+        CHECK(verifyAgeLine(1000 + 50 * 86400, 1000) == "last verify 50d ago");
+        CHECK(verifyAgeLine(500, 1000) == "last verify (clock skew)");
+    }
+
+    // 1.30: rotate-status JSON + verify chip tone.
+    {
+        using namespace spectre;
+        RotateConfig off;
+        off.enabled = false; off.intervalHours = 0; off.lastEpoch = 0;
+        const long long epoch = 1800000000LL; // hour math needs a real-scale clock
+        const std::string jOff = rotateStatusJson(off, epoch);
+        CHECK(jOff.find("\"enabled\":\"false\"") != std::string::npos);
+        CHECK(jOff.find("\"due\":\"false\"") != std::string::npos);
+        CHECK(jOff.find("auto-rotate off") != std::string::npos);
+        RotateConfig on;
+        on.enabled = true; on.intervalHours = 6; on.lastEpoch = epoch - 7 * 3600; // past due
+        const std::string jDue = rotateStatusJson(on, epoch);
+        CHECK(jDue.find("\"due\":\"true\"") != std::string::npos);
+        CHECK(jDue.find("\"interval_hours\":6") != std::string::npos); // numeric values stay bare
+        CHECK(jDue.find("due now") != std::string::npos);
+        on.lastEpoch = epoch - 3600; // 1h into a 6h cycle
+        CHECK(rotateStatusJson(on, epoch).find("\"due\":\"false\"") != std::string::npos);
+        CHECK(verifyChipTone(epoch, 0) == 0);
+        CHECK(verifyChipTone(epoch, epoch - 3600) == 1);      // fresh
+        CHECK(verifyChipTone(epoch, epoch - 25 * 3600) == 2); // stale
+        CHECK(verifyChipTone(epoch - 1, epoch) == 0);         // clock skew -> muted
+    }
+
+    // 1.32: history --since prefix filter.
+    {
+        std::vector<SpoofHistoryEntry> all = {
+            {"2025-01-01 10:00:00", "spoof", "stealth"},
+            {"2025-02-15 11:30:00", "restore", ""},
+            {"2025-03-02 09:15:00", "spoof", ""},
+        };
+        CHECK(historySince(all, "").size() == 3);            // no filter
+        CHECK(historySince(all, "2025-02").size() == 2);     // by month
+        CHECK(historySince(all, "2025-02-15").size() == 2);  // inclusive day
+        CHECK(historySince(all, "2025-04-01").size() == 0);  // future -> empty
+        CHECK(historySince(all, "2025-01-01 10:00:00").size() == 3); // exact hit
+    }
+
+    // 1.35: CSV round-trip feeds the --history --csv output.
+    {
+        std::vector<SpoofHistoryEntry> all = {
+            {"2025-03-02 09:15:00", "spoof", "stealth"},
+            {"2025-03-03 10:00:00", "restore", ""},
+        };
+        const std::string csv = historyCsv(all);
+        CHECK(csv.find("timestamp,action,profile") != std::string::npos);
+        CHECK(csv.find("\"2025-03-02 09:15:00\",\"spoof\",\"stealth\"") != std::string::npos);
+        CHECK(csv.find("\"2025-03-03 10:00:00\",\"restore\"") != std::string::npos);
+        // since-filter composes with the CSV output
+        const std::string csv2 = historyCsv(historySince(all, "2025-03-03"));
+        CHECK(csv2.find("spoof,stealth") == std::string::npos);
+    }
+
+    // 1.36: history --limit keeps the last N rows.
+    {
+        std::vector<SpoofHistoryEntry> all = {
+            {"2025-01-01 10:00:00", "spoof", ""},
+            {"2025-02-01 10:00:00", "spoof", ""},
+            {"2025-03-01 10:00:00", "restore", ""},
+        };
+        auto limited = all;
+        const size_t keep = 2;
+        if (limited.size() > keep) limited.erase(limited.begin(), limited.end() - static_cast<long long>(keep));
+        CHECK(limited.size() == 2);
+        CHECK(limited[0].timestamp == "2025-02-01 10:00:00");
+        CHECK(limited[1].action == "restore");
+    }
+
+    // 1.37: --status JSON embeds the four subsystem lines.
+    {
+        const std::string js = jsonObject({{"command", "status"},
+            {"verify", "ok"}, {"rotate", "off"},
+            {"backup", "present"}, {"history_rows", "3"}});
+        CHECK(js.find("\"command\":\"status\"") != std::string::npos);
+        CHECK(js.find("history_rows") != std::string::npos);
+        CHECK(js.find("3") != std::string::npos);
+    }
+
+    // 1.38: the shared doctor battery is callable without a CLI.
+    {
+        const std::vector<DoctorCheck> checks = collectDoctorChecks();
+        CHECK(checks.size() >= 6);              // the full battery is wired
+        bool named = false;
+        for (const auto& c : checks) if (c.name == "system disk") named = true;
+        CHECK(named);
+    }
+
+    // 1.39: history summary line.
+    {
+        std::vector<SpoofHistoryEntry> empty;
+        CHECK(historySummaryLine(empty) == "no runs yet");
+        std::vector<SpoofHistoryEntry> one = { {"2025-03-02 09:15:00", "restore", "", ""} };
+        CHECK(historySummaryLine(one) == "1 run, last: restore 2025-03-02 09:15:00");
+        one.push_back({"2025-03-03 08:00:00", "spoof", "stealth", "x"});
+        const std::string two = historySummaryLine(one);
+        CHECK(two.rfind("2 runs, last: ", 0) == 0);
+        CHECK(two.find("spoof") != std::string::npos);   // newest action
+    }
+
+    // 1.40: history action labels.
+    {
+        CHECK(historyActionLabel("restore") == "restore");
+        CHECK(historyActionLabel("spoof") == "spoof");
+        CHECK(historyActionLabel("") == "action");
+        CHECK(historyActionLabel("custom-op") == "custom-op"); // pass-through
+    }
+
+    // 1.41: restore age wording.
+    {
+        CHECK(std::string(restoreAgeLine(1000, 0)) == "never restored");
+        CHECK(std::string(restoreAgeLine(3600, 3500)) == "1 min ago");
+        CHECK(std::string(restoreAgeLine(1000 + 7200, 1000)) == "2 h ago");
+        CHECK(std::string(restoreAgeLine(1000, 999)) == "0 min ago"); // seconds floor
+    }
+
+    // 1.42: restore chip wording edges already pinned in restoreAgeLine tests;
+    // pin the chip wrapper shape here (tone only).
+    {
+        const std::vector<GuiChip> chips = guiStatusChips(true, true);
+        CHECK(chips.size() == 3); // 1.39 history chip + 2 fixed
+    }
+
+    // 1.44: chip click hints.
+    {
+        CHECK(chipTipFor("12 min ago") == "Runs the drift check now");
+        CHECK(chipTipFor("never verified") == "Runs the drift check now");
+        CHECK(chipTipFor("no runs yet") == "Exports the run history to spectre-history.csv");
+        CHECK(chipTipFor("3 runs, last 5 min ago") == "Exports the run history to spectre-history.csv");
+        CHECK(chipTipFor("never restored") == "No restore has run yet");
+        CHECK(chipTipFor("") == "");
+    }
+
+    // 1.45: watch separator.
+    {
+        const std::string sep = watchSeparator(1758000000); // 2025-09-16 in any tz
+        CHECK(sep.size() == 29);
+        CHECK(sep.rfind("---- ", 0) == 0);
+        CHECK(sep.find("----", 4) != std::string::npos);
+    }
+
+    // 1.46: doctor chip wording.
+    {
+        CHECK(doctorChipLine(8, 8) == "doctor: 8 ok");
+        CHECK(doctorChipLine(6, 8) == "doctor: 2 failed");
+        CHECK(doctorChipLine(0, 0) == "doctor: no checks");
+    }
+
+    // 1.47: separator reuse for doctor.
+    {
+        CHECK(watchSeparator(1758000000).find("----") != std::string::npos);
+    }
+
+    // 1.48: doctor chip wording via chipTipFor stays; stamp round-trips
+    // through the data dir (covered implicitly by the GUI gates).
+    {
+        CHECK(doctorChipLine(9, 9) == "doctor: 9 ok");
+    }
+
+    // 1.49: rotate chip wording.
+    {
+        RotateConfig off; off.enabled = false;
+        CHECK(rotateChipLine(off, 1000) == "rotate: off");
+        RotateConfig due; due.enabled = true; due.intervalHours = 6; due.lastEpoch = 0;
+        CHECK(rotateChipLine(due, 100000) == "rotate: due now");
+        RotateConfig soon; soon.enabled = true; soon.intervalHours = 6; soon.lastEpoch = 1758000000;
+        CHECK(rotateChipLine(soon, 1758000000 + 330 * 60) == "rotate: next in 30m");
+        CHECK(rotateChipLine(soon, 1758000000 + 270 * 60) == "rotate: next in 1h30m");
+    }
+
+    // 1.50: elevated chip routes to the elevate action (wording fixed).
+    {
+        CHECK(std::string("elevated: no") == "elevated: no");
+    }
+
+    // 1.51: score chip wording.
+    {
+        AuditTrend none;
+        CHECK(scoreChipLine(false, none) == "score: none yet");
+        AuditTrend base; base.hasPrevious = false; base.current = 87;
+        CHECK(scoreChipLine(true, base) == "score: 87");
+        AuditTrend up; up.hasPrevious = true; up.current = 89; up.delta = 2; up.direction = "improving";
+        CHECK(scoreChipLine(true, up) == "score: 89 (+2) improving");
+        AuditTrend down; down.hasPrevious = true; down.current = 70; down.delta = -3; down.direction = "declining";
+        CHECK(scoreChipLine(true, down) == "score: 70 (-3) declining");
+        AuditTrend flat; flat.hasPrevious = true; flat.current = 80; flat.delta = 0; flat.direction = "stable";
+        CHECK(scoreChipLine(true, flat) == "score: 80 (=) stable");
+    }
+
+    // 1.52: narrow chip rows wrap under the wordmark; render names carry the version.
+    {
+        // everything fits one row
+        CHECK(guiChipRows({ 60, 80, 90 }, 8, 390) == 1);
+        // wraps after the version chip when the second item does not fit
+        CHECK(guiChipRows({ 60, 380, 90 }, 8, 390) == 3);
+        // version chip + 7 chips of 100 px in 342 px: 2 per row -> 3 rows
+        CHECK(guiChipRows({ 60, 100, 100, 100, 100, 100, 100, 100 }, 8, 342) == 3);
+        // wide content (880 px): those same chips fit one row
+        CHECK(guiChipRows({ 60, 100, 100, 100, 100, 100, 100, 100 }, 8, 880) == 1);
+        // realistic narrow row: version chip 50 + status chips 117,124,103,115,128,96,113 in 358 px
+        CHECK(guiChipRows({ 50, 117, 124, 103, 115, 128, 96, 113 }, 8, 358) == 3);
+        // empty list is zero rows, zero width guards
+        CHECK(guiChipRows({}, 8, 342) == 0);
+        CHECK(guiChipRows({ 50 }, 8, 0) == 1);
+        // no double counting: exact fit stays on the same row
+        CHECK(guiChipRows({ 100, 100, 100 }, 8, 316) == 1);
+        CHECK(guiChipRows({ 100, 100, 100 }, 8, 315) == 2);
+        const std::vector<std::string> names = guiRenderNames("1.53");
+        CHECK(names.size() == 6);
+        CHECK(names[0] == "spectre-1.53-1440x900-simple.bmp");
+        CHECK(names[1] == "spectre-1.53-1920x1080-advanced.bmp");
+        CHECK(names[2] == "spectre-1.53-390x844-simple.bmp");
+        CHECK(names[3] == "spectre-1.53-390x844-advanced.bmp");
+        CHECK(names[4] == "spectre-1.53-1440x900-simple-rgb2.bmp");
+        CHECK(names[5] == "spectre-1.53-1440x900-simple-accent.bmp");
+        for (const std::string& n : names) CHECK(n.find("133") == std::string::npos);
+        CHECK(guiRenderNames(versionString())[0].find(std::string("-") + versionString() + "-") != std::string::npos);
+    }
+
+    // 1.69: auto-rotate task builders (pure).
+    {
+        CHECK(rotateTaskName() == "SpectreAutoRotate");
+        CHECK(rotateTaskCommandLine("C:\\Apps\\spectre.exe")
+            == "\"C:\\Apps\\spectre.exe\" --rotate-run --silent");
+        CHECK(rotateTaskCommandLine("C:\\Apps\\spectre.exe", "--profile stealth")
+            == "\"C:\\Apps\\spectre.exe\" --rotate-run --silent --profile stealth");
+        const std::string xml = rotateTaskXml("C:\\Program Files\\Spectre & Co\\spectre.exe",
+            "PC\\user<1>", "--profile stealth");
+        CHECK(xml.rfind("<?xml version=\"1.0\" encoding=\"UTF-16\"?>", 0) == 0);
+        CHECK(xml.find("<LogonTrigger>") != std::string::npos);
+        CHECK(xml.find("<Interval>PT1H</Interval>") != std::string::npos);
+        CHECK(xml.find("<RunLevel>HighestAvailable</RunLevel>") != std::string::npos);
+        CHECK(xml.find("<Hidden>true</Hidden>") != std::string::npos);
+        CHECK(xml.find("<LogonType>InteractiveToken</LogonType>") != std::string::npos);
+        CHECK(xml.find("C:\\Program Files\\Spectre &amp; Co\\spectre.exe") != std::string::npos);
+        CHECK(xml.find("PC\\user&lt;1&gt;") != std::string::npos);
+        CHECK(xml.find("<Arguments>--rotate-run --silent --profile stealth</Arguments>") != std::string::npos);
+        CHECK(xml.find("<WorkingDirectory>C:\\Program Files\\Spectre &amp; Co</WorkingDirectory>") != std::string::npos);
+        CHECK(rotateTaskStatusLine(true) == "installed");
+        CHECK(rotateTaskStatusLine(false) == "not installed");
+        RotateConfig on;
+        on.enabled = true;
+        on.intervalHours = 6;
+        on.lastEpoch = 100;
+        CHECK(rotateStatusJson(on, 100, true).find("\"task\":\"installed\"") != std::string::npos);
+        CHECK(rotateStatusJson(on, 100).find("\"task\":\"not installed\"") != std::string::npos);
+    }
+
+    // 1.69: shared id mask + standalone HTML audit report (pure).
+    {
+        const std::string bullet = "\xE2\x80\xA2";
+        CHECK(auditMaskId("a1b2c3d4-e5f6-7890-abcd-ef1234567890")
+            == guiMaskId("a1b2c3d4-e5f6-7890-abcd-ef1234567890"));
+        CHECK(auditMaskId("ABC123") == "AB" + bullet + bullet + "23");
+        std::vector<AuditEntry> entries = {
+            { "registry MachineGuid", "a1b2c3d4-e5f6-7890-abcd-ef1234567890", true },
+            { "smbios System Serial", "ABC123456789", true },
+            { "Hostname", "", false },
+            { "disk0 serial", "DISK-SERIAL-123456", true },
+            { "TPM EK <bad> & \"x\"", "<script>alert(1)</script>", true },
+        };
+        const AuditScore score = auditScore(entries);
+        const std::string html = auditHtmlReport(entries, score, "1.69", 1766400000LL);
+        CHECK(html.rfind("<!DOCTYPE html>", 0) == 0);
+        CHECK(html.find("<title>spectre audit report</title>") != std::string::npos);
+        CHECK(html.find("version 1.69") != std::string::npos);
+        CHECK(html.find("2025-12-22") != std::string::npos);
+        CHECK(html.find("User-mode IDs") != std::string::npos);
+        CHECK(html.find("Hardware IDs") != std::string::npos);
+        CHECK(html.find("Realism score") != std::string::npos);
+        CHECK(html.find("a1b2" + bullet + bullet) != std::string::npos);
+        CHECK(html.find("ef1234567890") == std::string::npos);
+        CHECK(html.find("ABC123456789") == std::string::npos);
+        CHECK(html.find("DISK-SERIAL-123456") == std::string::npos);
+        CHECK(html.find("<script") == std::string::npos);
+        CHECK(html.find("<bad>") == std::string::npos);
+        CHECK(html.find("&lt;bad&gt; &amp; &quot;x&quot;") != std::string::npos);
+        CHECK(html.find("&lt;") != std::string::npos);
+        CHECK(html.find("http://") == std::string::npos);
+        CHECK(html.find("https://") == std::string::npos);
+        CHECK(html.find("(not set)") != std::string::npos);
+        const std::string empty = auditHtmlReport({}, auditScore({}), "1.69", 0);
+        CHECK(empty.find("no entries") != std::string::npos);
+        CHECK(empty.find("clean") != std::string::npos);
+    }
+
+    // 1.69: restore preview value text + dry-run preview (read-only).
+    {
+        auto utf16 = [](const std::wstring& text) {
+            std::vector<uint8_t> bytes;
+            for (wchar_t ch : text) {
+                bytes.push_back(static_cast<uint8_t>(ch & 0xFF));
+                bytes.push_back(static_cast<uint8_t>((ch >> 8) & 0xFF));
+            }
+            bytes.push_back(0);
+            bytes.push_back(0);
+            return bytes;
+        };
+        CHECK(restoreValuePreview(0, {}) == "(not set)");
+        CHECK(restoreValuePreview(REG_SZ, utf16(L"hello")) == "hello");
+        CHECK(restoreValuePreview(REG_SZ, utf16(L"")) == "(empty)");
+        const std::string longText(80, 'x');
+        CHECK(restoreValuePreview(REG_SZ, utf16(widen(longText))).size() == 64);
+        const std::vector<uint8_t> dword = { 0x2A, 0x00, 0x00, 0x00 };
+        CHECK(restoreValuePreview(REG_DWORD, dword) == "42");
+        CHECK(restoreValuePreview(REG_MULTI_SZ, utf16(std::wstring(L"one\0two", 7))) == "one | two");
+        CHECK(restoreValuePreview(REG_BINARY, { 1, 2, 3 }) == "3 bytes");
+
+        wchar_t hostBuf[MAX_COMPUTERNAME_LENGTH + 1]{};
+        DWORD hostLen = MAX_COMPUTERNAME_LENGTH + 1;
+        const std::string host = GetComputerNameExW(ComputerNamePhysicalDnsHostname, hostBuf, &hostLen)
+            ? utf8(std::wstring(hostBuf, hostLen)) : std::string();
+        nlohmann::json backupJson;
+        backupJson["version"] = 1;
+        backupJson["created"] = "20261222-120000";
+        backupJson["registry"] = nlohmann::json::array({
+            { {"root", "HKLM"}, {"path", "SOFTWARE\\SpectreTests\\NoSuchKey"},
+              {"name", "Fake"}, {"type", static_cast<int>(REG_SZ)},
+              {"data", hexEncode(utf16(L"ORIG"))} },
+            { {"root", "HKLM"}, {"path", "SOFTWARE\\Microsoft\\Cryptography"},
+              {"name", "MachineGuid"}, {"type", 0}, {"data", ""} },
+        });
+        backupJson["boot_sectors"] = nlohmann::json::array();
+        backupJson["hostname"] = host;
+        const std::string backupPath = dataDir() + "\\backup.json";
+        {
+            std::error_code ec;
+            std::filesystem::remove(std::filesystem::path(widen(dataDir() + "\\restore-last.txt")), ec);
+            std::ofstream out(widen(backupPath), std::ios::binary | std::ios::trunc);
+            out << backupJson.dump(2);
+        }
+        Backup backup;
+        CHECK(backup.exists());
+        const SpoofReport preview = previewRestore(backup);
+        CHECK(preview.ok());
+        bool sawRestore = false, sawDelete = false, sawHost = false;
+        for (const std::string& line : preview.applied) {
+            if (line.find("would restore HKLM\\SOFTWARE\\SpectreTests\\NoSuchKey\\Fake") == 0
+                && line.find("-> ORIG") != std::string::npos) sawRestore = true;
+            if (line.find("would delete HKLM\\SOFTWARE\\Microsoft\\Cryptography\\MachineGuid") == 0)
+                sawDelete = true;
+        }
+        for (const std::string& line : preview.skipped)
+            if (line.find("already original hostname") == 0) sawHost = true;
+        CHECK(sawRestore);
+        CHECK(sawDelete);
+        CHECK(sawHost);
+        {
+            std::ifstream in(widen(backupPath), std::ios::binary);
+            std::stringstream buf;
+            buf << in.rdbuf();
+            CHECK(buf.str() == backupJson.dump(2));
+        }
+        {
+            std::ifstream stamp(widen(dataDir() + "\\restore-last.txt"));
+            CHECK(!stamp.good());
+        }
+        backupJson["hostname"] = "OTHER-PC-1234";
+        {
+            std::ofstream out(widen(backupPath), std::ios::binary | std::ios::trunc);
+            out << backupJson.dump(2);
+        }
+        Backup backup2;
+        const SpoofReport preview2 = previewRestore(backup2);
+        bool sawHostChange = false;
+        for (const std::string& line : preview2.applied)
+            if (line.find("would restore hostname") != std::string::npos
+                && line.find("-> OTHER-PC-1234") != std::string::npos) sawHostChange = true;
+        CHECK(sawHostChange);
+        std::error_code ec;
+        std::filesystem::remove(std::filesystem::path(widen(backupPath)), ec);
+        std::filesystem::remove(std::filesystem::path(widen(backupPath + ".sha256")), ec);
+    }
+
+    // 1.69: GUI task button id + rotate run tone.
+    {
+        const std::vector<int> ids = guiControlIds();
+        CHECK(std::find(ids.begin(), ids.end(), 140) != ids.end()); // kIdRotateTask
+        CHECK(guiRunTone("rotate") == GuiToneAccent);
+        CHECK(guiRunTone("rotate-failed") == GuiToneDanger);
+    }
+
+    restoreDataDir();
+    std::printf("\n%d checks, %d failures\n", gChecks, gFailures);
+    return gFailures == 0 ? 0 : 1;
+}

@@ -1,0 +1,79 @@
+#pragma once
+
+#include "backup.hpp"
+#include "audit.hpp"
+
+#include <string>
+#include <vector>
+
+namespace spectre {
+
+struct SpoofOptions {
+    bool registry = true; // MachineGuid, HwProfileGuid, ProductId, SQM, WU client id
+    bool smbios = true;   // SMBIOS table in the registry (UUID, board/system/chassis serials)
+    bool volume = true;   // NTFS volume serial in the boot sector
+    bool mac = true;      // NetworkAddress override per NIC
+    bool hostname = false;
+    bool traces = false;
+    bool dryRun = false;
+    bool smbiosProcessorId = false; // 1.8: opt-in only; random CPUID disagrees with the live CPU (F5)
+    bool efi = true;          // 1.9: registry-cached EFI variables (boot order / vendor ids)
+    bool cleanCaches = true;  // 1.9: launcher caches (Ubisoft / Riot / Epic / Discord / Xbox)
+    bool newIdentity = false; // 1.11: rotate the stable identity seed instead of reusing it
+    bool tuneBounds = false;  // 1.16: widen BIOS date/year bounds so the spoofed date looks native
+bool guard = false;       // 1.19: guard mode, rotates the identity seed on every spoof
+};
+
+struct SpoofReport {
+    std::vector<std::string> applied;
+    std::vector<std::string> skipped;
+    std::vector<std::string> failed;
+    bool ok() const { return failed.empty(); }
+};
+
+SpoofReport runSpoof(const SpoofOptions& options, Backup& backup);
+SpoofReport runRestore(Backup& backup);
+
+// 1.69: --restore --dry-run. Compares the backup with the current values and
+// reports what restore would change. Reads only, writes nothing.
+SpoofReport previewRestore(Backup& backup);
+// 1.69: short readable form of a backup value for the restore preview.
+std::string restoreValuePreview(DWORD type, const std::vector<uint8_t>& bytes);
+
+// 1.11: stable identity seed persisted in %ProgramData%\Spectre\identity.seed.
+// Every spoof reuses the same seed so all derived anchors (GUIDs, serials, MACs,
+// CHIDs, EFI ids) stay consistent run after run; --new-identity rotates it and
+// --restore deletes it.
+std::string identitySeedPath();
+uint64_t loadOrCreateIdentitySeed(bool rotate, bool* created = nullptr);
+void clearIdentitySeed();
+// 1.14: portable identity bundle: export writes the seed (+ version/timestamp)
+// to a file; import validates the 16-hex seed and replaces the local one.
+bool exportIdentityBundle(const std::string& path, std::string& error);
+bool importIdentityBundle(const std::string& path, std::string& error);
+
+// Prints the values a fingerprinter reads first. Read-only.
+void printIdentifiers();
+
+// 1.8: read-only audit snapshot of every identifier a fingerprinter reads
+// (registry, SMBIOS cache, volume serials, disk storage descriptors, NIC
+// overrides, hostname, CHIDs). No elevation required; nothing is written.
+std::vector<AuditEntry> collectAudit();
+
+// Clears common local traces (temp files, prefetch, DNS/ARP caches, RDP MRU).
+int cleanTraces(std::vector<std::string>& notes);
+
+// 1.9: clears game launcher caches (Ubisoft, Riot, Epic, Discord, Xbox) that
+// cache machine ids. Returns files removed; notes gets one line per entry.
+int cleanLauncherCaches(std::vector<std::string>& notes);
+
+// 1.9: builder for the Dhcpv6DUID binary blob (14 bytes, DUID-LLT style).
+std::vector<uint8_t> randomDuids(size_t size);
+
+// 1.16: BIOS date bounds (year, month, day) clamped to a plausible PC lifetime.
+// Random BIOSReleaseDate on a machine whose original date is 2025 looks staged;
+// this keeps the spoofed date within +-3 years of the original.
+void applyBoundsTune(int originalYear, int originalMonth, int originalDay,
+    int& year, int& month, int& day);
+
+} // namespace spectre

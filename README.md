@@ -1,0 +1,734 @@
+# spectre
+
+[![Download spectre 1.69](https://img.shields.io/badge/Download-v1.69-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+
+[Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.69 changes
+
+- **Auto-rotate now runs by itself.** `spectre --rotate-run` checks the schedule and spoofs with a
+  new identity only when it is due. `spectre --rotate-task-install` adds a hidden Windows task
+  (`SpectreAutoRotate`) that runs it at logon and every hour. `--rotate-task-remove` deletes the
+  task and `--rotate-task-status` shows if it is installed. `--silent` keeps the scheduled run
+  quiet (no console window). The task keeps the `--profile` / `--only` switches you pass at install
+  time. The GUI Auto-rotate card has an **Install task** / **Remove task** button.
+- **Restore preview.** `spectre --restore --dry-run` compares the backup with the current values
+  and prints what restore would change (`would restore ...`, `would delete ...`,
+  `already original ...`) without writing anything.
+- **HTML audit report.** `spectre --audit-html report.html` writes one standalone page with the
+  realism score, the counts and both ID tables. Values are masked (first and last characters only),
+  the page has no scripts and loads nothing from the internet.
+- **Tests.** New pure tests cover the task XML and command line, the HTML report (escaping and
+  masking), the restore preview and the GUI task button. 2075 checks, 0 failures. Renders at
+  docs/renders/spectre-1.69-*.png.
+
+## What 1.68 changes
+
+- **Auto-update works with real releases again.** Every release now ships `spectre.exe`,
+  `SHA256SUMS.txt` and `SHA256SUMS.txt.sig`. The old releases only had the exe, so the updater
+  stopped at the missing checksum file.
+- **Signed checksums.** The updater checks an ECDSA P-256 signature over `SHA256SUMS.txt` with a
+  public key built into the exe. A missing or bad signature stops the update (fail closed).
+- **Three checks on the new exe.** The download must match the signed SHA-256, the GitHub asset
+  digest and the asset size. The staged `.new` file is hashed again from disk right before the swap.
+- **Safe network path.** Only GitHub hosts over https are allowed. Redirects are followed by hand
+  and each hop is checked, so a bad `Location` cannot send the updater to another host or to http.
+- **No manual update clicks.** The GUI checks at launch and installs a newer release by itself on a
+  worker thread. When the swap is done the button becomes **Restart to use X.Y** and relaunches the
+  app. The manual check button still works.
+- **Rollback and crash recovery.** `spectre --rollback-update` puts `spectre.exe.old` back. A crash
+  between the two renames is healed at startup for the CLI and the GUI; a stale `.new` file is
+  removed.
+- **Release workflow.** `.github/workflows/release.yml` runs on a `v*` tag push: tests, build,
+  version check against the tag, signed checksums, then a GitHub release with all three assets.
+- **Offline tests.** A fake HTTP getter runs the whole update path with no network: good and bad
+  signatures, checksum, digest and size mismatches, bad MZ header, rollback and recovery.
+  2018 checks, 0 failures. Renders at docs/renders/spectre-1.68-*.png.
+
+## What 1.67 changes
+
+- **New GUI layout.** Wide windows (1000 px and up) use two columns: profile, actions, recent runs and
+  display on the left, the output log on the right. Medium and narrow windows stack in one column and
+  scroll with the mouse wheel or a slim scrollbar. The default window is 1120x760.
+- **Cards instead of a flat form.** Profile, Actions, Recent runs, Auto-rotate, Drift check, Backup
+  slots, Display and Output each sit in a rounded card with a title and a short meta line. The
+  profile card shows the selected profile description, a segmented preset control with a sliding
+  active segment, a "This run" summary with one toggle chip per switch (Registry, SMBIOS, Volume,
+  MAC, Hostname, Traces, Caches), a dry-run badge and the backup path.
+- **Recent runs card** in Simple mode: the last 4 runs from `history.log` with a tone dot, action,
+  profile and time (`2026-12-22 14:05`). The empty state says where runs show up.
+- **Output card.** Monospace log (Cascadia Mono, Consolas fallback), tone colors in the live window
+  and in `--render-gui` captures, rounded frame, line count and auto-scroll strip, an empty state
+  before the first run, and a short activity dot next to the title after each action. In Advanced
+  the log tools (Copy log, Save log, Copy report, Save report, Copy masked IDs) live in the Output
+  card header instead of the action grid.
+- **Clearer states.** Destructive buttons relabel while armed (`Click again to restore` / `Click
+  again to clean`) and drop back after 4 s. The hint under the actions follows the current state
+  (no profile, dry run, not elevated, no backup, ready). Close moved to a footer bar with a reboot
+  note. Run elevated is hidden when already elevated.
+- **Look.** Deeper ink palette with raised surfaces, Segoe UI Variable (Segoe UI fallback), a
+  tracked SPECTRE wordmark with an S monogram, a smoother cached-DIB backdrop, a dark caption bar
+  with rounded corners on Windows 11, custom combo borders and a hand-drawn chevron. Reduce-motion
+  keeps the accent still.
+- **Pure helpers (tested):** `guiSummaryToggles`, `guiHintText`, `guiRunTimeLabel`, `guiRunTone`,
+  `guiConfirmLabel`, `guiLayoutMode`. 1913 checks, 0 failures. Renders at
+  docs/renders/spectre-1.67-*.png.
+
+## What 1.63 changes
+
+- **`spectre --audit-trend`** prints the realism score drift over the last 10 recorded runs as a signed delta
+  (`[audit-trend] +12 over the last 10 (improving)` / `declining` / `flat`), newest score minus oldest in the window.
+  Fewer than two recorded scores prints `[audit-trend] need at least two recorded scores`. Pure helper
+  `auditHistoryTrend(history, n)` returns 0 for empty or single-entry history and otherwise subtracts the oldest from
+  the newest score in the last `n` entries. 1853 checks, 0 failures. Renders at docs/renders/spectre-1.63-*.png.
+
+## What 1.62 changes
+
+- **`spectre --audit-last [N]`** prints the last N recorded runs, newest first (default 10; `N` is the number that
+  follows the flag, anything else keeps 10). Each line is `<epoch>  <score>  <verdict>`; an empty history prints
+  `[audit-last] no scores recorded yet`. Pure helper `auditHistoryTailLines(history, n)` returns those lines in
+  reverse chronological order. 1849 checks, 0 failures. Renders at docs/renders/spectre-1.62-*.png.
+
+## What 1.61 changes
+
+- **`spectre --audit-stats`** prints count, best, average and last score from the history without opening the CSV
+  (`[audit-stats] 12 scores | best 95 | avg 78 | last 88`), or `[audit-stats] no scores recorded yet` when empty.
+  Pure helper `auditHistoryStats(history)` returns `count`, `best`, `avg` (half-up rounded) and `last`; empty history
+  reports zeros. 1845 checks, 0 failures. Renders at docs/renders/spectre-1.61-*.png.
+
+## What 1.60 changes
+
+- **Two-click confirm on destructive buttons** in the GUI: **Restore backup** and **Clean traces** arm on the first
+  click (log line `[i] restore armed - click again within 4s to run it` / `clean traces armed ...`) and run on a
+  second click within 4 seconds; the armed button paints filled danger until it fires or the window closes.
+  Pure helpers `confirmWindowOpen(armTick, nowTick, windowMs)` (a backwards clock or a zero window fails closed) and
+  `confirmArmLine(name, windowMs)`. 1842 checks, 0 failures. Renders at docs/renders/spectre-1.60-*.png.
+
+## What 1.59 changes
+
+- **`spectre --audit-export FILE`** writes the realism score history as CSV: header `epoch,score,verdict`, entries in
+  stored order (oldest first), the verdict column quoted and inner quotes doubled so a future comma can never poison
+  columns. Empty history still writes the header. Prints `[audit-export] N scores -> FILE`, or
+  `[!] cannot write FILE` and exit 1 when the file cannot be opened. Pure helper `auditHistoryCsv(history)`.
+  1836 checks, 0 failures. Renders at docs/renders/spectre-1.59-*.png.
+
+## What 1.58 changes
+
+- **Score chip sparkline tooltip** in the GUI: hovering the realism score chip shows the last 8 recorded scores from
+  `audit-history.txt` as accent bars plus a `min N - avg N - max N` line. The history is loaded once on first hover
+  and kept until the app restarts. Pure helpers `scoreSparkBars(history, cap)` (last `cap` scores, chronological) and
+  `scoreSparkStats(bars)` (half-up rounded average, empty string when no bars). 1833 checks, 0 failures. Renders at
+  docs/renders/spectre-1.58-*.png.
+
+## What 1.57 changes
+
+- **Save report** in the Advanced view: a new button next to Copy report and Save log writes the same plain-text bug report
+  (version, mode, display flags, chips state, last 8 log lines; no serials) to `spectre-report-<YYYYMMDD-HHMMSS>.txt` in the
+  data folder (`%ProgramData%\Spectre`). The log line `[i] report saved to <path>` confirms it, or
+  `[!] could not save the report to <path>` when the file cannot be written. Pure helpers `guiReportFileName` and
+  `guiReportSavePath` build the name from a timestamp: only letters, digits, dash and underscore survive, spaces, colons and
+  dots fold to a dash, path separators are dropped and an empty stamp falls back to `spectre-report.txt`, so a stamp can never
+  escape the folder. Hidden in Simple mode; at 390 px the buttons sit in rows of two with Close next to Save report.
+- 1824 checks, 0 failures. Renders at docs/renders/spectre-1.57-*.png.
+
+## What 1.56 changes
+
+- **Copy masked IDs** in the Advanced view: a new button next to Copy report puts the machine ids that a bug report or
+  screenshot would otherwise leak on the clipboard in masked form. Each id keeps only its first and last 4
+  alphanumeric characters (2 for short values, 1 for tiny ones); the rest becomes a bullet (`•`) and separators stay,
+  e.g. `registry MachineGuid: a1b2••••-••••-••••-••••-••••••••7890`. It reads the live audit (`collectAudit`) and keeps
+  only identity values: registry MachineGuid / HwProfileGuid / ProductId / Setup Pid / SQM MachineId / SusClientId /
+  ComputerHardwareId, SMBIOS System UUID and System / Baseboard / Chassis / Memory serials, fixed-volume serials and
+  the hostname. Blobs (DigitalProductId, Dhcpv6DUID) and OEM strings are excluded. The log line `[i] masked ids copied to
+  the clipboard` confirms it. Pure helpers `guiMaskId` and `guiMaskedIdsText` (tested); hidden in Simple mode, and at
+  390 px the four log/copy buttons wrap into two rows of two with Close under them.
+- 1806 checks, 0 failures. Renders at docs/renders/spectre-1.56-*.png.
+
+## What 1.55 changes
+
+- **Accent presets** next to RGB in both views: the `Accent: mint` pill cycles through **mint, cyan, amber and violet**.
+  A fixed preset keeps the accent color steady on the Spoof button, pills, chips, log tones and focus ring (low CPU, no
+  per-tick repaint). Picking a preset turns RGB cycling off so the chosen color shows; `RGB: on` goes back to the
+  animated hue wheel. The choice is saved as the fifth token of `%ProgramData%\Spectre\ui.txt` (`mint` default, old
+  files keep mint). Pure helpers `guiAccentCount`, `guiAccentName`, `guiAccentLabel`, `guiNextAccent`,
+  `guiParseAccent`, `guiAccentColor` (tested). At 390 px the four display pills sit in two rows of two, so nothing is
+  squeezed; the accent works in Simple and Advanced.
+- `--render-gui` waits a few more frames after a resize, so the owner-draw pills finish painting at 390 px, and adds one
+  capture with RGB off and the cyan preset (`spectre-1.55-1440x900-simple-accent.png`).
+- 1774 checks, 0 failures. Renders at docs/renders/spectre-1.55-*.png.
+
+## What 1.54 changes
+
+- **Copy report** in the Advanced view: a new button next to Copy log puts a plain-text bug report on the clipboard —
+  version and mode, theme / RGB / stream flags, elevated and backup state, then the last 8 non-empty log lines
+  (`last log (8 of 10):`). The log line `[i] report copied to the clipboard` confirms it. No hardware serial is ever
+  included. Pure helper `guiReportText` (tested); the button stays hidden in Simple mode, and at 390 px Close moves to
+  its own full-width row under Copy log / Copy report / Save log.
+- 1749 checks, 0 failures. Renders at docs/renders/spectre-1.54-*.png.
+
+## What 1.53 changes
+
+- **Stream-proof window hiding** in the Advanced view (Drift check row, next to Run doctor): the `Stream: visible` /
+  `Stream: hidden` toggle calls `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` so the window is left out of
+  screen captures and streams while spoofing. Off by default; the choice is saved as the fourth token of `ui.txt`
+  (`stream` / `nostream`, old three-token files keep the window visible) and each toggle writes a line to the Output log.
+  Pure helpers `guiStreamLabel` / `guiParseStream`; `--render-gui` always captures with the window visible.
+- `Stream: visible` sits beside `Run doctor` at 1920 and full width under it at 390; Simple mode is unchanged.
+- 1733 checks, 0 failures. Renders at docs/renders/spectre-1.53-*.png.
+
+## What 1.52 changes
+
+- Status chips wrap into rows under the wordmark whenever they do not fit beside it (390 px and 1440 px alike):
+  the row no longer runs off the left edge, the title is never covered, and the version chip (`v1.52`) stays
+  visible as the first chip of the wrapped row.
+- Captures no longer paint the log text over the form: `--render-gui` hides the RichEdit control for the window
+  capture and paints the visible log tail clipped inside the log box, so nothing bleeds over the auto-rotate
+  status line or the Drift check row.
+- The `Profile` caption is painted in `WM_PAINT` instead of a child static control, removing the white box
+  behind it in 1440 px captures.
+- `--render-gui` writes `spectre-1.52-*.bmp` (names come from the real version, `guiRenderNames`), and captures
+  a true 390 px wide window instead of clamping to the 560 px interactive minimum.
+- 1724 checks, 0 failures. Renders at docs/renders/spectre-1.52-*.png.
+
+## What 1.33 changes
+
+- Fixed the crash when the window closes (`0xC00000FD` / `0xC000041D`): the scrollbar subclass no longer calls
+  `SetWindowTheme` on `WM_NCDESTROY`, which re-entered itself with `WM_THEMECHANGED` and overflowed the stack.
+  The combo boxes also drop their arrow subclass before `DestroyWindow`.
+- Real GUI redesign: one wordmark painted directly (no child static, no doubled title, no white box), a single
+  accent bar, status chips for elevated / backup / last verify plus the version chip, section captions
+  (Actions, Auto-rotate identity, Drift check, Backup slots, Output) and a muted helper line in Simple.
+- Responsive layout: below 600 px the display pills and action rows wrap; combos use the closed 26 px height so
+  status lines never collide; the Advanced view stacks cleanly at 390 px.
+- Real RGB accent cycling on by default (two captures 6 s apart show different hues) and a 160 ms ease-out
+  sliding accent bar under the active preset pill (instant under Windows reduce-motion). Combo arrows are drawn
+  by hand in the theme colors instead of the white native arrow box.
+- Export history CSV (1.29) and the verify chip (1.30) stay in the new layout.
+- 1648 checks, 0 failures. Renders at docs/renders/spectre-133-*.png.
+
+## What 1.27 changes
+
+- GUI auto-rotate panel (Advanced view): an enable toggle, an hours selector (6/12/24/48/72), a
+  live status line and a "Rotate now" button that runs the selected profile with a fresh identity
+  seed and records the epoch, same as `--spoof --new-identity` on the CLI. The panel reads and
+  writes the same `rotate.txt` the CLI uses.
+- GUI backup slots panel (Advanced view): a slot list with Save / Restore / Delete per slot and an
+  integrity marker under the list, computed from the slot's sha256 sidecar with the same rules
+  `--restore` applies to the live backup.
+- New `spectre --audit-save`: writes the current audit to `%ProgramData%\Spectre\audit-last.json`
+  (the file `--verify` reads), so a baseline can be saved without spoofing. `--verify` is unchanged.
+- New `spectre --history --json`: one object per run with stable fields (timestamp, action,
+  profile) over the same JSON helpers as 1.26.
+- `--json` now also works on `--doctor` and `--backup-status`; without the flag the human output is
+  byte-identical to 1.26. The shared JSON helper no longer prints timestamp-like values
+  (`20261220-023159`) as bare numbers, which strict parsers would reject.
+- 1611 checks, 0 failures.
+
+## What 1.26 changes
+
+- New `spectre --verify`: compares the current user-mode IDs against the snapshot taken at the last
+  spoof and reports drift per device (registry, SMBIOS, volume, MAC, hostname). Exit code 0 clean,
+  3 on drift. The snapshot refreshes on every spoof and verify.
+- New auto-rotate schedule: `--rotate-enable --rotate-hours N` (6-72), `--rotate-disable`,
+  `--rotate-status`. The last spoof epoch is recorded, so the status line shows when the next
+  rotation is due. The schedule math fails closed: disabled, zero interval or a clock that moved
+  back never rotates.
+- Named backup slots: `--backup-save NAME` snapshots the verified backup.json under
+  `%ProgramData%\Spectre\backups\`, `--backup-list` lists the slots, `--backup-restore NAME`
+  copies one back and restores. Every slot carries its own sha256 sidecar; a changed or truncated
+  slot is refused, never restored.
+- Machine-readable output: `--json` on `--verify` and `--backup-list` (stable field names, real
+  numbers unquoted, strings escaped) for scripts and dashboards.
+- 1576 checks, 0 failures.
+
+## What 1.25 changes
+
+- New `spectre --doctor`: read-only preflight (elevation, data folder, backup integrity, SMBIOS key,
+  disk free space) with `[OK]`/`[FAIL]` lines and a `ready N/N` verdict.
+- New spoof history: every real spoof/restore/clean run (CLI and GUI) appends a line to
+  `%ProgramData%\Spectre\history.log`; `spectre --history` shows the last 20 runs, failures included.
+- 1522 checks, 0 failures.
+
+## What 1.24 changes
+
+- New look for the GUI: obsidian dark theme with a mint accent, drifting mint/steel backdrop (no purple), clean buttons with a top accent bar on the primary action.
+- RGB accent cycle is ON by default (turn it off with the RGB button; saved as `norgb` in `ui.txt`).
+- One title only: the window caption shows `spectre 1.24 - HWID spoofer`, the header shows the single SPECTRE wordmark.
+- Fix: Restore backup in the GUI now checks the backup checksum first. A changed backup is refused with a clear log line, same rule as `--restore`.
+- New `--render-gui DIR` headless capture of the real window (off-screen, no input) for docs and reviews. Captures: `docs/renders/spectre-124-{simple,advanced,narrow}.png`.
+- 1508 checks, 0 failures.
+
+User-mode HWID spoofer for Windows 10/11 (x64). One console exe, no driver, no service install.
+Every value it changes is backed up first, and `--restore` puts the machine back exactly as it was.
+
+```
+spectre --audit                what a fingerprinter sees now: user-mode IDs vs hardware/firmware
+spectre --audit-json           same audit as JSON (score, verdict, entries) for scripts
+spectre --diff FILE            compare the current audit against a saved --audit-json snapshot
+spectre --audit-score          record the current realism score into the score history
+spectre --audit-reset          clear the stored audit score history
+spectre --audit-export FILE    write the score history as CSV
+spectre --audit-stats          count, best, avg and last of the score history
+spectre --audit-last [N]       the last N recorded runs, newest first (default 10)
+spectre --audit-trend          score drift over the last 10 runs
+spectre --audit-save           save the current audit as the baseline --verify compares against
+spectre --profile-export FILE  write custom profiles (name|flags|description lines)
+spectre --profile-import FILE  merge custom profiles from a --profile-export file
+spectre --gui                  open the Windows dialog (profile picker, dry run, clean, restore)
+spectre --version              print the version and exit
+spectre --check-update         ask GitHub for the latest release and compare versions
+spectre --update               download the latest spectre.exe, verify the signed SHA256, replace this exe
+spectre --rollback-update      put the previous spectre.exe.old back
+spectre --list                 show the identifiers a fingerprinter reads
+spectre --profiles             list built-in profiles and saved custom profiles
+spectre --profile-save mine --only registry,mac --traces   save a custom profile
+spectre --profile-delete mine  remove a custom profile
+spectre --spoof --profile mine run the saved profile (with --dry-run to preview)
+spectre --spoof                randomize all supported identifiers
+spectre --spoof --profile full     registry + SMBIOS + volume + MAC + hostname + traces
+spectre --spoof --profile quick    registry + MAC + volume (no SMBIOS, no traces)
+spectre --spoof --profile stealth  registry + SMBIOS + volume + MAC + traces, keeps hostname
+spectre --spoof --profile security registry + SMBIOS + volume + MAC + caches + EFI tweak, no traces, tuned BIOS date
+spectre --restore              revert everything from the backup
+spectre --clean                clear local traces
+spectre                        open the Windows GUI (default)
+```
+
+`--profile` sets the option set; `--only` takes precedence when both are given. `--hostname`,
+`--traces`, `--dry-run` and `--new-identity` can still be added on top of a profile.
+
+## One-click preset pills (1.22)
+
+- The GUI now shows a row of **preset pills** under the profile combo (Full, Quick,
+  Stealth, Security, Guard — built-ins only): one click selects that profile, the
+  active pill is accent-filled, hovered pills highlight, and the combo/summary/buttons
+  follow. Pills are painted by the main window (hit-tested on `WM_LBUTTONDOWN`) so they
+  match the glass kit, and the layout moved 16 px down to make room without overlap.
+- Pure helper `guiPresetPills` covered by tests (built-ins only, capitalized labels,
+  active flag, empty list).
+- Verified with a real GUI capture in Glass mode: pills aligned under the profile row,
+  summary and action rows no longer overlap.
+- Tests: 1492 checks, 0 failures.
+
+## Glass theme with animated backdrop (1.21)
+
+- New **Theme: Glass / Classic** button next to RGB and the mode toggle (both views,
+  persisted as the third line of `%ProgramData%\Spectre\ui.txt`; old files keep the
+  `glass` default). Glass is the new default: an **animated purple/blue gradient
+  backdrop** (two drifting light blobs, redrawn on the 80 ms tick) plus **glossy
+  owner-draw buttons** with a top highlight, glow ring and dark text on the primary
+  action. Classic keeps the flat dark surface.
+- Pure helpers `guiBackdropAt`, `guiThemeLabel`, `guiParseTheme` covered by tests
+  (determinism, phase animation, color bounds); control id 121 added to `guiControlIds`.
+- Verified with real GUI captures: glass backdrop, glossy buttons and the Theme button
+  render without clipping or overlap in Simple view.
+- Tests: 1477 checks, 0 failures.
+
+## Audit score history (1.20)
+
+- **`spectre --audit-score`**: records the current realism score into
+  `%ProgramData%\Spectre\audit-history.txt` (one `<epoch> <score> <verdict>` line per run,
+  keeps the last 100) and prints `realism N/100`, the run count and the trend
+  (`improving` / `declining` / `stable` with the signed delta and best score).
+- **`spectre --audit-reset`**: clears the stored history.
+- `SPECTRE_DATA_DIR` env var overrides the state folder (`%ProgramData%\Spectre` by default),
+  so scripts/CI can run `--audit-score` / `--audit-reset` against a temp folder.
+- Pure helpers `auditHistoryLine`, `auditHistoryParse`, `auditTrend` covered by tests
+  (parse/clamp, baseline vs improving/declining/stable, best score).
+- Tests: 1477 checks, 0 failures.
+
+## Guard profile + audit compare (1.19)
+
+- **`guard` profile** (built-in, CLI `--profile guard` and GUI picker) and `--guard` flag:
+  registry + SMBIOS + volume + MAC + traces, BIOS date tuned within +-3 years, keeps the
+  hostname, and **rotates the identity seed on every spoof** (same behavior as
+  `--new-identity` plus `--tune-bounds`), so repeated spoofs leave no stable anchor to
+  correlate. Profile flags now carry a 10th char `g`; 6/8/9-char saved profiles still decode.
+- **`--audit-compare A.json B.json`**: compares the realism score of two `--audit-json`
+  snapshots and prints both scores, verdicts and `improved by N` / `regressed by N` /
+  `unchanged` with the signed delta. Pure helper `auditCompareLine` covered by tests.
+- Tests: 1465 checks, 0 failures.
+
+## RGB accent cycle in the GUI (1.18)
+
+- New **RGB: on/off** button next to the Simple/Advanced toggle (always visible,
+  persisted on the second line of `%ProgramData%\Spectre\ui.txt` as `rgb`, so old
+  one-word files still load). With it on, the accent hue advances through the wheel
+  every 80 ms tick: border, focused/hover accents, Spoof button, chip dots, log tones
+  and the warm accent text all cycle live; off keeps the fixed purple kit accent.
+- Only the accent brushes are rebuilt each tick (4 brushes), and the window plus
+  owner-draw children repaint only when the computed color changed.
+- Pure helpers `guiHueToRgb`, `guiRgbLabel`, `guiParseRgb` covered by tests; palette
+  verified in real GUI captures (Advanced + Simple) at two points of the cycle.
+- Tests: 1465 checks, 0 failures.
+
+## Silent update check + update button only when available (1.17)
+
+- The GUI runs one background update check at launch (`checkForUpdate` on a worker
+  thread, result posted back with `WM_APP + 2`), so the window never freezes.
+- The **Update to X.Y** button is hidden unless a newer release actually exists; it
+  appears in both Simple and Advanced views, and the log shows the short changelog
+  (first line of the release notes). When no update is pending the Advanced row
+  collapses to two buttons (Refresh profiles / Check for updates) instead of three.
+- "Check for updates" is now non-blocking too: it disables itself, runs the same
+  worker and logs the outcome (up to date / failed / available).
+- Applying an update reuses the already-checked release info instead of re-querying.
+- Tests: 1438 checks, 0 failures.
+
+## Security profile, tuned BIOS date, portable profiles (1.16)
+
+- **`security` profile** (built-in, CLI `--profile security` and GUI picker):
+  registry + SMBIOS + volume + MAC + launcher caches + EFI tweak, keeps the hostname,
+  skips trace cleaning, and keeps the spoofed BIOS release date within +-3 years of the
+  original (`applyBoundsTune`, also available as `--tune-bounds` on any profile).
+  Profile flags now carry a 9th char `b`; 6- and 8-char saved profiles still decode.
+- **Profile portability**: `--profile-export FILE` writes custom profiles as
+  `name|flags|description` lines (header `# spectre-profiles v1`), `--profile-import FILE`
+  validates and merges them, skipping reserved built-in names and malformed lines.
+  Pure helpers `profileToLine` / `profileFromLine` are covered by tests.
+- Tests: 1438 checks, 0 failures.
+
+## Update parsing fix (1.15)
+
+- Real GitHub release JSON nests an `uploader` object inside every asset; the old
+  brace scan stopped at the inner `}` and missed `spectre.exe` / `SHA256SUMS.txt`
+  (`--verify-update` reported "release has no spectre.exe asset"). Asset parsing
+  now reads key/value pairs and skips nested objects, with a realistic fixture test.
+- `spectre --verify-update` now prints the downloaded size and SHA256 prefix.
+- Tests: 1438 checks, 0 failures.
+
+## Audit diff, identity bundles, verified updates (1.14)
+
+- `spectre --diff FILE`: compares the live audit against a saved `--audit-json` snapshot
+  and prints only the drift (`changed`, `added`, `removed`) plus a drift count. Useful to
+  confirm what a spoof actually changed and to re-check after a game patch.
+- `spectre --export FILE` / `spectre --import FILE`: portable identity bundle
+  (`spectre-identity v1` header + `seed=<16 hex>`). Export fails when no identity profile
+  exists yet; import validates the header and hex seed before writing it atomically to
+  `%ProgramData%\Spectre\identity.seed`.
+- `spectre --verify-update`: runs the full update path (check, download, SHA256 verify)
+  and writes nothing to disk, so you can confirm a release before applying it.
+- Tests: 1438 checks, 0 failures.
+
+## Audit JSON + realism score (1.13)
+
+- `spectre --audit` now ends with a realism line: `realism 44/100  verdict factory  suspicious 3  missing 23`.
+  User-mode entries that are missing or still look factory (`Default string`, all-zero UUIDs,
+  blank serials) lower the score; verdict is `clean`, `mixed` or `factory`.
+- `spectre --audit-json` prints the same audit as JSON (`summary`, `score`, `suspicious`,
+  `verdict`, `entries[]` with `label`, `value`, `present`, `userMode`) for scripts and CI.
+- Pure helpers `auditScore` / `auditScoreLine` / `auditJson` in `src/audit.cpp`, covered by tests
+  (1438 checks, 0 failures).
+
+## GUI-first release exe (1.12)
+
+- **Double-click `spectre.exe` -> the Windows GUI opens directly, no terminal window.**
+  The exe is now built as a GUI-subsystem binary (`/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup`).
+  CLI flags still work from cmd / PowerShell: redirected stdout is inherited, a terminal
+  run attaches to the calling console, and an elevated CLI relaunch allocates its own
+  console when needed.
+- **Simple / Advanced view toggle** next to the profile picker (Simple by default,
+  remembered in `%ProgramData%\Spectre\ui.txt`):
+  - Simple: profile, summary, four big actions (Spoof now, Preview, Clean traces,
+    Restore backup), Close, and the full colour-coded log.
+  - Advanced: adds the Dry run checkbox, Refresh profiles / Check for updates /
+    Download and update row, and Copy log / Save log / Run elevated row.
+- `spectre --cli` keeps the classic interactive terminal menu; `spectre --gui` is an
+  explicit alias for the window. `spectre --help` lists both.
+- Tests: 1438 checks, 0 failures.
+
+## Stable identity (1.11)
+
+An EAC-class HWID composite tolerates a single drifting anchor (a swapped GPU) but
+flags wholesale rotation across every anchor. Repeated spoofs used to draw fresh values
+each run, which looks exactly like that rotation. 1.11 adds a persisted identity seed
+(`%ProgramData%\Spectre\identity.seed`):
+
+- `--spoof` reuses the same seed, so every derived value (GUIDs, serials, MACs, CHIDs,
+  EFI ids, DUID) stays identical run after run and internally consistent with the
+  patched SMBIOS serial the CHIDs are derived from.
+- `--new-identity` rotates the seed on purpose (generates a fresh identity on the next
+  spoof). `--dry-run` never creates or changes the seed, and `--restore` clears it.
+- The seed drives a SplitMix64 + xoshiro256** deterministic stream in `util.cpp`; all
+  `random*` helpers keep their exact formats and only become pure functions of the seed
+  while it is active. Outside a spoof run they fall back to the OS CSPRNG.
+- Tests: 1368 checks, 0 failures.
+
+## EAC trace awareness (1.10)
+
+From the EAC emulator / trace research in `docs/EAC-RESEARCH.md` (public EAC emulator repos on
+GitHub, the Fortnite EAC/EOS signature chain, and the EAC on-disk/registry trace surface):
+
+- **`--audit`** now lists EAC artifacts read-only (`trace ...` entries): the
+  `HKLM\SOFTWARE\WOW6432Node\EasyAntiCheat_EOS` values (`ErrRpt_LastInitTime`,
+  `ProductsInstalled`, `Attestation\QuoteKeyStatus`), the Windows TPM quote key slot
+  (`PlatformQuoteKeys\EacQuoteKey`), and Fortnite/Epic/EAC log, crash and web-cache folders
+  under `%LOCALAPPDATA%` / `C:\ProgramData`.
+- **`--clean`** (traces) and `cleanLauncherCaches` also cover `FortniteGame\Saved\{Logs,Crashes,WebCache}`,
+  `EpicGamesLauncher\Saved\Logs`, `EasyAntiCheat_EOS\Cache`, `ProgramData\Epic\EpicGamesLauncher\Data\Logs`
+  and `ProgramData\Epic\EasyAntiCheat\Logs`.
+- spectre stays a reversible user-mode ID randomizer: no EAC emulator, DLL stub, driver or
+  service patch (public emulators do not work on live Fortnite in late 2026 and stubbing a
+  signed stack is a much stronger detection signal).
+- Tests: 1360 checks, 0 failures.
+
+## User-mode coverage parity (1.9)
+
+Comparison against the popular open-source spoofers (EASY-HWID-SPOOFER, btbd/hwid, mutante,
+wmi-static-spoofer, Monotone, negativespoofer, PloxSpoofer, Acrozi/SmbiosChanger, DMA spoofer)
+in `docs/FEATURE-COMPARISON.md`. New in 1.9, all user-mode and reversible:
+
+- **Dhcpv6DUID** (`HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters`): binary
+  random rewrite that keeps the byte length and DUID type prefix; only when present.
+- **ComputerHardwareId** (single) kept in sync with the CHID list, plus **BIOSReleaseDate**
+  (random 2020-2025 date) and read-only audit of **SystemManufacturer / SystemProductName**.
+- **Hostname mirrors**: `Tcpip\Parameters\Hostname` and `NV Hostname` updated with the
+  hostname spoof in addition to `SetComputerNameExW`.
+- **Launcher cache cleaner** (`cleanLauncherCaches`): Ubisoft, Riot Client, Epic/WebCache,
+  Fortnite WebCache, Discord cache/code cache, Xbox app cache; runs on spoof, skipped by
+  `--no-caches` or `--dry-run` (reported in dry run).
+- **Audit** adds Dhcpv6DUID, ComputerHardwareId, BIOSReleaseDate, SystemManufacturer,
+  SystemProductName (user-mode `[u]`).
+- **EFI BootOrder**: firmware-backed and boot-critical, never written; reported as skipped.
+- Tests: 1359 checks, 0 failures.
+
+## Audit mode, deeper SMBIOS, safer MAC/CHID (1.8)
+
+Built from the kernel/EFI spoofer survey in `docs/KERNEL-RESEARCH.md` (EASY-HWID-SPOOFER,
+btbd/hwid, mutante, negativespoofer, wmi-static-spoofer, Monotone; source-pinned constants):
+
+- **`spectre --audit`** (read-only, no elevation): one snapshot of every identifier a
+  fingerprinter reads, tagged `[u]` (spectre changes it in user mode) or `[h]` (hardware /
+  firmware / WMI / disk / TPM, survives a user-mode spoof). Includes registry IDs, cached
+  SMBIOS (types 0/1/2/3/11/17), **live firmware SMBIOS vs the cached table** (`GetSystemFirmwareTable`
+  + a `DIFFERS`/`same` line), NTFS volume serials, physical disk storage descriptor + serial
+  (`IOCTL_STORAGE_QUERY_PROPERTY`), USBSTOR devices, NIC overrides, hostname, CHID UUID shape,
+  Windows build/edition/install and CPU count. Summary line: entries / present / missing /
+  user-mode / hardware.
+- **SMBIOS**: type 17 memory serial / asset / part number and type 11 OEM strings are patched
+  in place (same length, same string index); vendor placeholders (`Default string`,
+  `To Be Filled By O.E.M.`, `0`, ...) are skipped instead of "spoofed" into a fake-looking
+  serial; a new `validateSmbiosTable()` checks bounds, structure lengths, string sets,
+  string indexes and the type 127 end marker before a patched table is allowed to be written.
+- **Type 4 processor ID** is now opt-in (`--cpu-id`): a random 8-byte CPUID disagrees with
+  the live CPU and is a fake-platform signal (research F5).
+- **CHID**: `ComputerHardwareIds` entries are deterministic RFC 4122 **UUID v5** (SHA-1)
+  values derived from the patched SMBIOS serial (`chidV5`, `derivedChid`) instead of random
+  v4 GUIDs; same serial -> same GUID. Shape now matches real Windows CHIDs (v5), the count
+  stays 2-4.
+- **MAC**: only real Ethernet/Wi-Fi adapters are touched (`shouldSpoofNic` skips VPN, TAP,
+  Bluetooth, Wi-Fi Direct, kernel debug, Npcap, WAN miniport, virtual); the real vendor OUI
+  of a universal NIC is preserved and only the last 3 bytes are randomized (`deriveMacFromOriginal`),
+  so the result no longer looks like a `02:` locally-administered spoof marker.
+- Tests: audit helpers, `chidV5` (RFC 4122 known vector), `validateSmbiosTable`, opt-in CPUID,
+  `parseMac`/`deriveMacFromOriginal`/`shouldSpoofNic`, type 17/11 patching, placeholder skip.
+  Total **1359 checks, 0 failures**.
+
+## Dark modern GUI and elevation fix (1.7)
+
+The Windows dialog (`spectre --gui`) is now a dark, DPI-aware Win32 UI with the nightfall palette
+(`#121214` window, `#1C1D22` surface, `#AD8FE9` accent): dark title bar via DWM, Segoe UI 9/13 pt fonts
+scaled with `MulDiv(px, dpi, 96)`, owner-drawn rounded buttons in four roles (primary, secondary, danger,
+ghost) with hover/pressed/disabled/focus states, an owner-drawn dry-run checkbox and profile combo box,
+status chips (elevated / backup) in the header, a summary card, and a RichEdit log with tone-coloured
+lines (`guiLogTone`: danger, warning, muted, success, text) and a dark scrollbar. The layout sits on an
+8 px grid and is recomputed on `WM_SIZE`/`WM_DPICHANGED` with a 560x600 minimum size (`WM_GETMINMAXINFO`)
+and a centred 880 px content column on wide windows.
+
+Functional fix: the "Download and update" button shared control ID 112 with "Run elevated", so clicking
+**Run elevated** ran update-apply instead of elevation, and the enable/disable logic toggled the wrong
+button. `Preview (dry run)` and `Download and update` now have explicit IDs (`kIdPreview = 115`,
+`kIdUpdateApply = 116`), `WM_COMMAND` only accepts `BN_CLICKED` notifications from real child controls,
+and the elevated button is resolved by its own ID. The summary clears to "no profile selected" when no
+profile is available, the window title comes from `guiTitle()`, and refreshing the profile list
+re-syncs the summary and button states.
+
+Tests: `guiLogTone`, `guiControlIds` (uniqueness), `guiStatusChips` and the existing GUI helpers cover
+this without opening a window (1359 checks total).
+
+## Pattern-preserving serials (1.6)
+
+SMBIOS type 1/2/3 serials and asset tags are now replaced with `randomSerialLike`: the new value keeps
+the original character classes (digits stay digits, uppercase stays uppercase, hex stays hex,
+separators and padding stay) and is guaranteed to differ from the original, so OEM serial shapes still
+look native while the identifier is new. Tests: `randomSerialLike` class/pattern checks are in
+`tests.cpp` (1359 checks total). `--list` can also read volume serials through a read-only handle
+fallback when the read/write handle is denied, so it reports more without elevation.
+
+## Dialog polish (1.5)
+
+The Windows dialog is DPI aware (`SetProcessDPIAware`), shows the version in its title, and adds
+**Copy log** (clipboard), **Save log** (`%ProgramData%\Spectre\spectre-log-<timestamp>.txt`) and
+**Run elevated** (relaunches `spectre --gui` through the Windows UAC prompt; disabled when already
+elevated). `spectre --version` prints the built-in version and exits.
+
+## Doctor preflight + run history (1.25)
+
+- `spectre --doctor` is a read-only preflight: Windows version readable, elevation, data folder
+  writable, backup present and unchanged, SMBIOS key readable, system disk free space. Each line
+  is `[OK]`/`[FAIL]` and the summary prints `ready N/N` or `issues N/M`, so a failed spoof is
+  explained before anything is written.
+- Every real spoof, restore and clean run (CLI **and** GUI) appends one line to
+  `%ProgramData%\Spectre\history.log` (`timestamp action profile=...`). `spectre --history`
+  shows the last 20 runs with the total count; failures are recorded as `spoof-failed`,
+  `restore-failed`. The log is capped at 200 lines. Dry runs are not recorded.
+- The GUI runs land in the same history as the CLI flags, so `--history` covers both.
+- Pure helpers `doctorFormat()`, `doctorVerdict()`, `spoofHistoryLine()` and `parseSpoofHistory()`
+  covered by tests; `appendSpoofHistory()` is the only new real-I/O path.
+
+## Backup integrity checks (1.23)
+
+- `Backup::save()` writes a sidecar `%ProgramData%\Spectre\backup.json.sha256`
+  (SHA-256 of the exact backup bytes, moved atomically) next to `backup.json`.
+- `spectre --backup-status` prints the backup path, digest, created date, how many
+  registry entries and boot sectors it holds, whether a hostname is saved, and warns
+  when it contains plaintext `DigitalProductId` bytes.
+- `Backup::verifyIntegrity()` checks the sidecar before every load and before
+  `--restore`. A backup that changed after Spectre wrote it (checksum mismatch) is
+  reported as `CHANGED` and `--restore` refuses to write it unless `--restore --force`
+  is given, so a hand-edited or corrupted backup cannot silently restore wrong values.
+  Legacy backups without a sidecar still restore normally (shown as `integrity unverified`).
+- Pure helpers `backupHealth()` and `restoreAllowed()` covered by tests
+  (verified, mismatch, legacy, missing, broken JSON, force gate).
+
+## Atomic backup (1.4)
+
+`Backup::save()` now writes `%ProgramData%\Spectre\backup.json.tmp` and then moves it over
+`backup.json` with `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`, so a crash or a full disk
+never leaves a half-written backup behind (the old file stays valid until the new one is complete).
+
+## Safer defaults (1.3)
+
+Following the reference research in `docs/RESEARCH-NOTES.md`:
+
+- **Dry run is side-effect free.** `--dry-run` (and the dialog's **Dry run** checkbox, which now applies to
+  **Spoof now** as well as **Preview**) no longer cleans pre-fetch/temp/DNS/ARP traces; it only reports
+  `traces: would clean ... (dry run)`.
+- **Registry value contracts.** `MachineGuid` and `SusClientId` are written as plain, unbraced GUIDs;
+  `HwProfileGuid` and SQM `MachineId` keep braces; `SusClientIdValidation` is left alone when it is binary.
+  `DigitalProductId` is no longer replaced by default (rewriting the activation blob can break activation; it is
+  reported as `left untouched`).
+- **CHID consistency.** `ComputerHardwareIds` is regenerated only after the SMBIOS patch itself succeeds; a failed
+  SMBIOS write leaves the cached CHID list alone.
+- **Type 4 processor ID.** The 8-byte processor ID in SMBIOS type 4 is still randomized in place (never all
+  `0x00` / all `0xFF`); `tests.cpp` pins the layout and the non-sentinel invariant. Deeper CPUID realism is on the
+  roadmap in `docs/RESEARCH-NOTES.md`.
+
+## Auto update (1.3, hardened in 1.68)
+
+`spectre --check-update` queries `https://api.github.com/repos/ezurinho/spectre-hwid/releases/latest`
+over HTTPS (WinHTTP, 6-8 s timeouts), compares the tag with the version built into the exe and prints
+`current / latest` plus the short release notes. `spectre --update` does the same, then downloads
+`SHA256SUMS.txt`, `SHA256SUMS.txt.sig` and `spectre.exe`. It checks the ECDSA P-256 signature over
+the checksum file, the SHA-256 of the exe, the GitHub asset digest and the asset size. Only GitHub
+hosts over https are allowed and redirects are checked one by one. The verified exe is written next
+to the running exe, hashed again from disk, then swapped in (`spectre.exe` is renamed to
+`spectre.exe.old` first, so a failed swap rolls back and the old file stays available).
+`spectre --rollback-update` puts the old exe back. The dialog does the same check at launch and
+installs a newer release by itself on a worker thread; the button then reads **Restart to use X.Y**.
+Offline or rate-limited, the check fails cleanly and changes nothing. Tests: 2018 checks.
+
+## SMBIOS header hygiene (1.3)
+
+After patching the SMBIOS table, spectre keeps the `RawSMBIOSData` header truthful: when the header
+`Length` is zero or larger than the stored blob it is rewritten to the real table size (the report
+line says `header fixed N`). Field lengths, string indexes and structure offsets are untouched.
+
+## Windows dialog (1.2)
+
+`spectre --gui` opens a native Windows dialog (no terminal) with the same actions as the console menu: pick a built-in or saved profile from the dropdown, tick **Dry run** to preview, then **Spoof now**, **Preview (dry run)**, **Clean traces** or **Restore backup** (enabled only when a backup exists). The header line shows the current profile switches and the backup path (`%ProgramData%\Spectre\backup.json`), and the log box lists every applied, skipped or failed value from the run. **Refresh profiles** reloads the saved custom profiles without closing the window; **Close** exits. Build: `src\gui.cpp` with plain Win32 controls (`comctl32`, `user32`, `gdi32`), no extra runtime dependencies; start it from a shortcut or `spectre.exe --gui`.
+
+## Custom profiles (1.1)
+
+Built-in profiles are `full`, `quick` and `stealth`. You can also save your own:
+`spectre --profile-save mine --only registry,mac --traces` writes `mine` to
+`%ProgramData%\Spectre\profiles.txt` (one line per profile, `name|rsvmht|description`, the
+six flag positions are registry, smbios, volume, mac, hostname, traces). `spectre --profiles`
+lists built-ins and customs with their switches; `spectre --profile-delete NAME` removes a
+custom profile. Built-in names cannot be overwritten or removed, names are limited to 24
+letters, digits, `-` and `_`, and unknown switches are rejected. `--spoof --profile mine`
+uses the saved switches; `--dry-run` still reports what would change without writing.
+
+## What it changes
+
+| Identifier | Where it lives | How spectre changes it |
+|---|---|---|
+| `MachineGuid` | `HKLM\SOFTWARE\Microsoft\Cryptography` | new random v4 GUID |
+| `HwProfileGuid` | `HKLM\SYSTEM\CurrentControlSet\Control\IDConfigDB\Hardware Profiles\0001` | new random v4 GUID |
+| `ProductId` | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` | new value shaped like a retail id (`00330-80000-00000-AA123`) |
+| `Setup\Pid` | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Setup` | new retail-shaped id when the value exists |
+| `ProductId` (32-bit view) | `HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion` | new retail-shaped id when the value exists |
+| `DigitalProductId` | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` | 15 random bytes (backed up), only when the value exists; can affect product activation |
+| `SQMClient\MachineId` | `HKLM\SOFTWARE\Microsoft\SQMClient` | new random GUID |
+| `SusClientId` / `SusClientIdValidation` | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate` | new GUID when the value exists |
+| SMBIOS UUID | `HKLM\SYSTEM\CurrentControlSet\Services\mssmbios\Data\SMBiosData` | 16-byte version-4 UUID in place, SMBIOS byte order |
+| SMBIOS serials | same blob, types 1 / 2 / 3 | system serial, baseboard serial + asset tag, chassis serial + asset tag; same length, printable, same string index |
+| SMBIOS processor ID | same blob, type 4 offset `0x08..0x0F` | opt-in with `--cpu-id`: 8 random bytes (never all 0x00 / all 0xFF); off by default (F5) |
+| SMBIOS memory | same blob, type 17 offsets `0x18/0x19/0x1A` | serial, asset tag and part number (same length, placeholder strings skipped) |
+| SMBIOS OEM strings | same blob, type 11 | printable OEM strings replaced with same-shape values |
+| `ComputerHardwareIds` | `HKLM\SYSTEM\CurrentControlSet\Control\SystemInformation` | written with the SMBIOS spoof: 2-4 deterministic UUID v5 CHIDs derived from the patched serial (`{XXXXXXXX-XXXX-5XXX-YXXX-XXXXXXXXXXXX}`, uppercase, REG_MULTI_SZ), only when the value already exists; backed up |
+| `ComputerHardwareId` (single) | same key | new CHID GUID when the value exists |
+| `BIOSReleaseDate` | same key | random `MM/DD/YYYY` date (2020-2025) when the value exists |
+| `Dhcpv6DUID` | `HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters` | random binary bytes, same length, keeps first byte (DUID type) |
+| `Tcpip\Parameters\Hostname` / `NV Hostname` | `HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters` | mirrors the spoofed hostname when present |
+| Launcher caches | `%LOCALAPPDATA%` / `%APPDATA%`: Ubisoft, Riot Client, Epic WebCache, Fortnite WebCache, Discord, Xbox | files removed (`cleanLauncherCaches`), skipped by `--no-caches` |
+| Volume serial | NTFS boot sector, offset `0x48` | new 32-bit serial, verified by re-reading the sector |
+| MAC address | `NetworkAddress` on real Ethernet/Wi-Fi NIC class entries only | real vendor OUI kept for universal NICs, last 3 bytes randomized; LAA NICs keep the LAA bit; virtual/VPN/Bluetooth/debug adapters skipped |
+| Hostname (opt-in, `--hostname`) | `SetComputerNameExW` | `DESKTOP-XXXXXXX` |
+| Traces (`--traces`) | `%TEMP%`, `%LOCALAPPDATA%\Temp`, `C:\Windows\Temp`, `Prefetch`, `%LOCALAPPDATA%\D3DSCache`, `CrashDumps`, WER report archive/queue, `Recent`, `%LOCALAPPDATA%\Microsoft\Windows\Explorer\thumbcache_*.db` + `iconcache_*.db`, DNS, ARP, RDP MRU | best-effort delete + cache flush |
+| Registry traces | `RunMRU`, `RecentDocs`, `UserAssist`, `MountPoints2`, `bam\State\UserSettings\*` | values / keys removed (backup not needed, they are usage history) |
+| Network history | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkList\Profiles`, `Signatures\Unmanaged`, `Signatures\Managed` | subkeys removed (SSID / gateway MAC / timestamps); the machine reconnects as a new network profile. Not restored by `--restore` |
+| Event logs | Application, System | `ClearEventLog` best effort (Security is skipped; it needs extra rights) |
+
+Options: `--profile full,quick,stealth,security,guard`, `--only registry,smbios,mac,volume,hostname`, `--dry-run`, `--traces`, `--new-identity`, `--tune-bounds`, `--guard`, `--cpu-id`, `--no-caches`, `--silent`.
+Auto-rotate: `--rotate-enable --rotate-hours N`, `--rotate-disable`, `--rotate-status`, `--rotate-run`, `--rotate-task-install`, `--rotate-task-remove`, `--rotate-task-status`.
+Restore preview: `--restore --dry-run` (reads only, writes nothing).
+Read-only: `--list`, `--audit`, `--audit-json`, `--audit-html FILE`, `--doctor`, `--verify`, `--backup-status`, `--rotate-status`.
+
+## Safety
+
+- Before the first write, the original registry value (type + bytes, or "value did not exist"),
+  the original 512-byte boot sector and the original hostname are saved to
+  `C:\ProgramData\Spectre\backup.json`.
+- Repeated spoofs keep the first backup, so `--restore` always returns to the pre-Spectre state.
+- `--dry-run` prints every value it would write and touches nothing.
+- Volume write path: the original boot sector is persisted to `backup.json` before the write, the
+  sector is re-read right before writing (abort if it changed), then the volume is locked and
+  written through it; if the volume is the running system volume and cannot be locked, it writes
+  the same 512-byte sector through `\\.\PhysicalDriveN` at the partition offset. Every write is
+  read back and compared, and the serial is re-read afterwards. The new serial shows up after a
+  reboot/remount. A non-NTFS volume or bad `55 AA` signature is skipped.
+- SMBIOS patching only overwrites bytes inside existing fields. Structure lengths, string lengths
+  and string indices never change, so the table still parses.
+
+## What it does not cover
+
+These come from hardware or kernel-only interfaces and a user-mode tool cannot change them:
+
+- Disk firmware serial / ATA IDENTIFY data (`IOCTL_STORAGE_QUERY_PROPERTY`, SMART, NVMe Identify)
+- TPM identifiers and EK certificate
+- GPU serial / UUID (NVIDIA SMIL, registry-less queries)
+- CPUID / processor ID
+- RAM SPD serials
+- Monitor EDID
+- EFI NVRAM variables
+
+Anti-cheat drivers also read directly from the storage stack and firmware, so do not expect a
+user-mode spoofer to hide a banned machine from a kernel anti-cheat. Treat spectre as an
+identifier randomizer for testing, privacy and tooling, not as a guarantee.
+
+## Notes
+
+- SMBIOS, hostname and volume serial changes show up everywhere after a reboot; MAC overrides
+  apply when the adapter restarts.
+- The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
+- Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
+- Version: **1.69** (auto-rotate Windows task, restore preview, HTML audit report). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Tests: `tests.bat` covers SMBIOS table patching (types 1/2/3/4/11/17), the validator,
+  audit helpers, the HTML report, the auto-rotate task XML, the restore preview, UUID v4/v5 shape
+  and vectors, MAC OUI helpers, CHID derivation, serial/product-id generators and hex encoding.
+  They do not touch the registry or the real `%ProgramData%\Spectre` folder: file-path tests run
+  against a throwaway `SPECTRE_DATA_DIR` under `%TEMP%`.
+- `third_party/json` is nlohmann/json (MIT), used for the backup file.
+- Release assets are built by `.github/workflows/release.yml` on every `v*` tag: `spectre.exe`, `SHA256SUMS.txt` and the signed `SHA256SUMS.txt.sig`. The root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe` and the matching `docs/renders/spectre-1.69-*.png`).
+- Test count: `build\spectre-tests.exe` prints `2075 checks, 0 failures`.
