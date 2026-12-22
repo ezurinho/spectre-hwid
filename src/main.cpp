@@ -78,7 +78,6 @@ void usage()
         "  spectre --audit-trend          score drift over the last 10 runs\n"
         "  spectre --spoof-report FILE  write the spoof report as JSON\n"
         "  spectre --history-streak     current/longest streak and active days over the run history\n"
-        "  spectre --history-streak     current/longest streak and active days over the run history\n"
         "  spectre --audit-save           save the current audit as the baseline --verify compares against\n"
         "  spectre --export FILE          export the identity seed bundle (portable, v1)\n"
         "  spectre --import FILE          import an identity seed bundle written by --export\n"
@@ -297,9 +296,13 @@ bool doSpoof(const SpoofOptions& opt, const std::string& label = "custom",
     printReport(opt.dryRun ? "dry run" : "spoof", report);
     if (!reportFile.empty()) {
         std::string items;
-        for (const std::string& s : report.applied) items += jsonObject({{"op", s}, {"state", "applied"}});
-        for (const std::string& s : report.skipped) items += jsonObject({{"op", s}, {"state", "skipped"}});
-        for (const std::string& s : report.failed) items += jsonObject({{"op", s}, {"state", "failed"}});
+        auto addItem = [&](const std::string& s, const char* state) {
+            if (!items.empty()) items += ",";
+            items += jsonObject({{"op", s}, {"state", state}});
+        };
+        for (const std::string& s : report.applied) addItem(s, "applied");
+        for (const std::string& s : report.skipped) addItem(s, "skipped");
+        for (const std::string& s : report.failed) addItem(s, "failed");
         const std::filesystem::path reportPath = std::filesystem::absolute(widen(reportFile));
         ensureDir(reportPath.parent_path().string());
         std::ofstream out(widen(reportFile), std::ios::binary | std::ios::trunc);
@@ -382,7 +385,7 @@ bool doRestore(bool force)
     appendSpoofHistory(timestamp(), report.ok() ? "restore" : "restore-failed", "backup", "");
     // 1.41: stamp the restore epoch for the GUI chip and future tooling.
     if (report.ok()) {
-        std::ofstream stamp(widen(dataDir() + "\restore-last.txt"), std::ios::binary | std::ios::trunc);
+        std::ofstream stamp(widen(dataDir() + "\\restore-last.txt"), std::ios::binary | std::ios::trunc);
         if (stamp) stamp << std::time(nullptr);
     }
     if (report.ok()) {
@@ -515,16 +518,6 @@ bool doExportCsv(const std::string& path)
     out << historyCsv(entries);
     std::printf("[export] %zu run(s) -> %s\n", entries.size(), path.c_str());
     return true;
-}
-
-// 1.28: when did verify last run? Reads the epoch file doVerify writes.
-long long lastVerifyEpoch()
-{
-    std::ifstream in(widen(dataDir() + "\\verify-last.txt"));
-    if (!in) return 0;
-    long long epoch = 0;
-    in >> epoch;
-    return epoch;
 }
 
 // 1.28: staleness line for the verify schedule, human or JSON.
@@ -865,7 +858,6 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--doctor") == 0) mode = "doctor";
         else if (std::strcmp(arg, "--history") == 0) mode = "history";
         else if (std::strcmp(arg, "--history-streak") == 0) mode = "history-streak"; // 1.66
-        else if (std::strcmp(arg, "--history-streak") == 0) mode = "history-streak"; // 1.66
         else if (std::strcmp(arg, "--status") == 0) mode = "status"; // 1.37
         else if (std::strcmp(arg, "--restore-status") == 0) mode = "restore-status"; // 1.41
         else if (std::strcmp(arg, "--force") == 0) flagForce = true;
@@ -875,7 +867,11 @@ int main(int argc, char** argv)
             spoofReportFile = argv[++i];
         } // 1.65
         else if (std::strncmp(arg, "--watch=", 8) == 0) watchSecs = std::atoi(arg + 8); // 1.45
-        else if (std::strcmp(arg, "--watch") == 0) watchSecs = 30; // 1.45
+        else if (std::strcmp(arg, "--watch") == 0) { // 1.45: status/doctor interval, or verify watch
+            watchSecs = 30;
+            flagWatch = true;
+            if (mode.empty()) mode = "verify";
+        }
         else if (std::strcmp(arg, "--since") == 0 && i + 1 < argc) flagSince = argv[++i]; // 1.32
         else if (std::strcmp(arg, "--csv") == 0) flagCsv = true; // 1.35
         else if (std::strcmp(arg, "--limit") == 0 && i + 1 < argc) flagLimit = static_cast<size_t>(std::strtoul(argv[++i], nullptr, 10)); // 1.36
@@ -887,7 +883,6 @@ int main(int argc, char** argv)
             rotateHours = std::atoi(argv[++i]);
         }
         else if (std::strcmp(arg, "--rotate-status") == 0) mode = "rotate-status";
-        else if (std::strcmp(arg, "--watch") == 0) { flagWatch = true; mode = "verify"; }
         else if (std::strcmp(arg, "--watch-interval") == 0) {
             if (i + 1 >= argc) { std::printf("[!] --watch-interval needs seconds (30-3600)\n"); return 1; }
             watchInterval = std::atoi(argv[++i]);
@@ -1230,53 +1225,8 @@ int main(int argc, char** argv)
         std::stringstream buffer;
         buffer << in.rdbuf();
         const std::string text = buffer.str();
-        std::vector<AuditEntry> before;
-        auto jsonEscape = [](const std::string& s) {
-            std::string o;
-            for (char c : s) {
-                if (c == '"' || c == '\\') { o += '\\'; o += c; }
-                else if (static_cast<unsigned char>(c) >= 0x20) o += c;
-                else o += ' ';
-            }
-            return o;
-        };
-        size_t pos = 0;
-        int parsed = 0;
-        while ((pos = text.find("\"label\"", pos)) != std::string::npos) {
-            auto readString = [&](size_t& cursor, std::string& out) -> bool {
-                size_t quote = text.find('"', cursor);
-                if (quote == std::string::npos) return false;
-                ++quote;
-                out.clear();
-                while (quote < text.size()) {
-                    const char c = text[quote];
-                    if (c == '\\' && quote + 1 < text.size()) { out.push_back(text[quote + 1]); quote += 2; continue; }
-                    if (c == '"') { cursor = quote + 1; return true; }
-                    out.push_back(c);
-                    ++quote;
-                }
-                return false;
-            };
-            size_t cursor = pos + 7;
-            std::string label;
-            if (!readString(cursor, label)) break;
-            const size_t valuePos = text.find("\"value\"", cursor);
-            if (valuePos == std::string::npos) break;
-            size_t vcur = valuePos + 7;
-            std::string value;
-            if (!readString(vcur, value)) break;
-            const size_t presentPos = text.find("\"present\"", vcur);
-            bool present = false;
-            if (presentPos != std::string::npos) {
-                const size_t after = text.find("true", presentPos);
-                const size_t before = text.find("false", presentPos);
-                present = after != std::string::npos && (before == std::string::npos || after < before);
-            }
-            before.push_back(AuditEntry{ label, value, present });
-            ++parsed;
-            pos = vcur;
-        }
-        if (parsed == 0) {
+        const std::vector<AuditEntry> before = parseAuditSnapshotText(text);
+        if (before.empty()) {
             std::printf("[diff] no entries found in %s (expected --audit-json output)\n", diffPath.c_str());
             return 1;
         }
@@ -1308,55 +1258,17 @@ int main(int argc, char** argv)
         return 0;
     }
     if (!auditCompareA.empty() && !auditCompareB.empty()) {
-        auto parseSnapshot = [](const std::string& path, std::vector<AuditEntry>& entries, bool& ok) {
-            ok = false;
+        auto parseSnapshot = [](const std::string& path, std::vector<AuditEntry>& entries) {
             std::ifstream in(widen(path));
             if (!in) return false;
             std::stringstream buffer;
             buffer << in.rdbuf();
-            const std::string text = buffer.str();
-            auto readString = [&](size_t pos, std::string& out) -> size_t {
-                const size_t quote = text.find('"', pos);
-                if (quote == std::string::npos) return std::string::npos;
-                size_t cursor = quote + 1;
-                out.clear();
-                while (cursor < text.size()) {
-                    const char c = text[cursor];
-                    if (c == '\\' && cursor + 1 < text.size()) { out.push_back(text[cursor + 1]); cursor += 2; continue; }
-                    if (c == '"') return cursor + 1;
-                    out.push_back(c);
-                    ++cursor;
-                }
-                return std::string::npos;
-            };
-            size_t pos = 0;
-            while ((pos = text.find("\"label\"", pos)) != std::string::npos) {
-                size_t cursor = pos + 7;
-                std::string label;
-                cursor = readString(cursor, label);
-                if (cursor == std::string::npos) break;
-                const size_t valuePos = text.find("\"value\"", cursor);
-                if (valuePos == std::string::npos) break;
-                std::string value;
-                size_t vcur = readString(valuePos + 7, value);
-                if (vcur == std::string::npos) break;
-                const size_t presentPos = text.find("\"present\"", vcur);
-                bool present = false;
-                if (presentPos != std::string::npos) {
-                    const size_t after = text.find("true", presentPos);
-                    const size_t before = text.find("false", presentPos);
-                    present = after != std::string::npos && (before == std::string::npos || after < before);
-                }
-                entries.push_back(AuditEntry{ label, value, present });
-                pos = vcur;
-            }
-            ok = !entries.empty();
-            return ok;
+            entries = parseAuditSnapshotText(buffer.str());
+            return !entries.empty();
         };
         std::vector<AuditEntry> a, b;
-        bool okA = false, okB = false;
-        parseSnapshot(auditCompareA, a, okA);
-        parseSnapshot(auditCompareB, b, okB);
+        const bool okA = parseSnapshot(auditCompareA, a);
+        const bool okB = parseSnapshot(auditCompareB, b);
         if (!okA || !okB) {
             std::printf("[audit-compare] cannot read entries from %s\n",
                 !okA ? auditCompareA.c_str() : auditCompareB.c_str());
@@ -1458,23 +1370,6 @@ int main(int argc, char** argv)
                     s.current, s.longest, s.active_days, s.last_epoch_day);
         return 0;
     }
-    if (mode == "history-streak") { // 1.66: cadence over the run history
-        std::ifstream in(widen(spoofHistoryPath()));
-        std::vector<SpoofHistoryEntry> entries;
-        if (in) {
-            std::stringstream buffer;
-            buffer << in.rdbuf();
-            entries = parseSpoofHistory(buffer.str());
-        }
-        const HistoryStreak s = historyStreak(entries);
-        if (s.active_days == 0) {
-            std::printf("[history-streak] no runs recorded yet\n");
-            return 0;
-        }
-        std::printf("[history-streak] current %d day(s) | longest %d | active days %d | last run day %lld\n",
-                    s.current, s.longest, s.active_days, s.last_epoch_day);
-        return 0;
-    }
     if (mode == "history") return doHistory(flagJson, flagSince, flagCsv, flagLimit) ? 0 : 1;
     if (!exportCsvPath.empty()) return doExportCsv(exportCsvPath) ? 0 : 1;
     if (mode == "verify-status") return doVerifyStatus(flagJson) ? 0 : 1;
@@ -1491,7 +1386,7 @@ int main(int argc, char** argv)
     }
     if (mode == "restore-status") { // 1.41: epoch chip data for scripts
         long long last = 0;
-        std::ifstream in(widen(dataDir() + "\restore-last.txt"));
+        std::ifstream in(widen(dataDir() + "\\restore-last.txt"));
         if (in) in >> last;
         const long long now = static_cast<long long>(std::time(nullptr));
         if (flagJson) {
@@ -1501,7 +1396,7 @@ int main(int argc, char** argv)
         } else {
             std::printf("[restore] %s\n", restoreAgeLine(now, last).c_str());
         }
-        return true;
+        return 0;
     }
     if (mode == "verify") {
         if (flagWatch) {
