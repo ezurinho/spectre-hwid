@@ -74,6 +74,12 @@ constexpr int kIdSlotStatus = 130;
 
 constexpr UINT_PTR kHoverTimer = 1;
 constexpr UINT kMsgUpdateChecked = WM_APP + 2; // 1.17: background update check finished (lParam = new UpdateInfo*)
+constexpr UINT kMsgUpdateApplied = WM_APP + 3; // 1.68: background update install finished (lParam = new UpdateApplyResult*)
+
+struct UpdateApplyResult {
+    bool ok = false;
+    std::string message;
+};
 constexpr DWORD kWindowStyle = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME | WS_CLIPCHILDREN;
 
 // 1.7: dark palette matching the nightfall theme. 1.67: deeper ink base,
@@ -276,6 +282,7 @@ struct GuiState {
     bool updateAvailable = false;
     bool updateBusy = false;
     bool updateManualCheck = false;
+    bool updateApplied = false; // 1.68: new exe is in place, waiting for a restart
     HWND hover = nullptr;
     RECT logRect{};
     int logLineHeight = 0;
@@ -2030,7 +2037,8 @@ void updateSummaryAndControls(HWND hwnd, GuiState& state)
     show(state.btnRefresh, adv);
     show(state.btnUpdate, adv);
     // 1.17: the update button is only visible while a newer release is known to exist.
-    show(state.btnUpdateApply, state.updateAvailable);
+    // 1.68: it stays visible after the install as "Restart to use X.Y".
+    show(state.btnUpdateApply, state.updateAvailable || state.updateApplied);
     show(state.btnCopyLog, adv);
     show(state.btnReport, adv);
     show(state.btnMasked, adv);
@@ -2065,6 +2073,17 @@ void startUpdateCheckAsync(HWND hwnd)
     std::thread([hwnd]() {
         auto* info = new UpdateInfo(checkForUpdate());
         if (!PostMessageW(hwnd, kMsgUpdateChecked, 0, reinterpret_cast<LPARAM>(info))) delete info;
+    }).detach();
+}
+
+// 1.68: download, verify and swap the new exe on a worker thread. The window
+// stays responsive and gets the result through kMsgUpdateApplied.
+void startUpdateApplyAsync(HWND hwnd, const UpdateInfo& info)
+{
+    std::thread([hwnd, info]() {
+        auto* result = new UpdateApplyResult();
+        result->ok = applyUpdate(info, result->message);
+        if (!PostMessageW(hwnd, kMsgUpdateApplied, 0, reinterpret_cast<LPARAM>(result))) delete result;
     }).detach();
 }
 
@@ -2143,7 +2162,7 @@ void runDoctorNow(HWND hwnd, GuiState& state)
 void runAction(HWND hwnd, GuiState& state, const std::string& kind)
 {
     const ProfileEntry* entry = selectedProfile(state.profile);
-    if (!entry && kind != "restore" && kind != "clean" && kind != "update-check" && kind != "update-apply") {
+    if (!entry && kind != "restore" && kind != "clean") {
         appendLog(state.log, "[!] pick a profile first");
         return;
     }
@@ -2225,24 +2244,6 @@ void runAction(HWND hwnd, GuiState& state, const std::string& kind)
             rc.lastEpoch = static_cast<long long>(std::time(nullptr));
             saveRotateConfigFile(rc);
         }
-    } else if (kind == "update-check") {
-        appendLog(state.log, "[update] checking GitHub releases...");
-        const UpdateInfo info = checkForUpdate();
-        if (!info.checked) {
-            appendLog(state.log, "[update] check failed: " + info.error);
-        } else if (!info.available) {
-            appendLog(state.log, "[update] up to date (" + info.current + ", latest " + info.latest + ")");
-        } else {
-            appendLog(state.log, "[update] " + info.latest + " available (current " + info.current + ")");
-            if (!info.notes.empty()) appendLog(state.log, "[update] notes: " + info.notes);
-            appendLog(state.log, "[update] press Download and update to install it");
-        }
-    } else if (kind == "update-apply") {
-        appendLog(state.log, "[update] downloading...");
-        const UpdateInfo info = state.updateChecked ? state.pendingUpdate : checkForUpdate();
-        std::string message;
-        if (!applyUpdate(info, message)) appendLog(state.log, "[update] " + message);
-        else appendLog(state.log, "[update] " + message + " - restart spectre to use it");
     }
     state.activityTick = GetTickCount64();
     updateSummaryAndControls(hwnd, state);
@@ -2859,7 +2860,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         state->updateAvailable = info->checked && info->available;
         EnableWindow(GetDlgItem(hwnd, kIdUpdate), TRUE);
         if (state->updateAvailable) {
-            const std::wstring label = L"Update to " + toWide(info->latest);
+            const std::wstring label = guiUpdateButtonLabel(false, true, info->latest);
             if (state->btnUpdateApply) SetWindowTextW(state->btnUpdateApply, label.c_str());
             appendLog(state->log, "[update] " + info->latest + " available (current " + info->current + ")");
             const std::wstring note = firstNoteLine(info->notes);
@@ -2871,11 +2872,40 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     utf8Note.data(), need, nullptr, nullptr);
                 appendLog(state->log, "[update] " + utf8Note);
             }
+            // 1.68: install it right away, no click needed.
+            state->updateBusy = true;
+            EnableWindow(GetDlgItem(hwnd, kIdUpdate), FALSE);
+            if (state->btnUpdateApply) EnableWindow(state->btnUpdateApply, FALSE);
+            appendLog(state->log, "[update] downloading " + info->latest + "...");
+            startUpdateApplyAsync(hwnd, *info);
         } else if (state->updateManualCheck) {
             if (!info->checked) appendLog(state->log, "[update] check failed: " + info->error);
+            else if (!info->error.empty()) appendLog(state->log, "[update] " + info->error);
             else appendLog(state->log, "[update] up to date (" + info->current + ", latest " + info->latest + ")");
         }
         state->updateManualCheck = false;
+        updateSummaryAndControls(hwnd, *state);
+        return 0;
+    }
+    case kMsgUpdateApplied: {
+        GuiState* state = stateOf(hwnd);
+        std::unique_ptr<UpdateApplyResult> result(reinterpret_cast<UpdateApplyResult*>(lp));
+        if (!state || !result) return 0;
+        state->updateBusy = false;
+        EnableWindow(GetDlgItem(hwnd, kIdUpdate), TRUE);
+        if (result->ok) {
+            state->updateApplied = true;
+            state->updateAvailable = false;
+            const std::wstring label = guiUpdateButtonLabel(true, false, state->pendingUpdate.latest);
+            if (state->btnUpdateApply) {
+                SetWindowTextW(state->btnUpdateApply, label.c_str());
+                EnableWindow(state->btnUpdateApply, TRUE);
+            }
+            appendLog(state->log, "[update] " + result->message + " - restart spectre to use it");
+        } else {
+            if (state->btnUpdateApply) EnableWindow(state->btnUpdateApply, TRUE);
+            appendLog(state->log, "[update] " + result->message);
+        }
         updateSummaryAndControls(hwnd, *state);
         return 0;
     }
@@ -3187,7 +3217,24 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             startUpdateCheckAsync(hwnd);
             return 0;
         }
-        if (id == kIdUpdateApply) { runAction(hwnd, *state, "update-apply"); return 0; }
+        if (id == kIdUpdateApply) {
+            if (state->updateApplied) {
+                wchar_t module[MAX_PATH]{};
+                if (GetModuleFileNameW(nullptr, module, MAX_PATH)) {
+                    ShellExecuteW(nullptr, L"open", module, L"--gui", nullptr, SW_SHOWNORMAL);
+                }
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                return 0;
+            }
+            if (state->updateBusy) return 0;
+            if (state->updateChecked && state->updateAvailable) {
+                state->updateBusy = true;
+                if (state->btnUpdateApply) EnableWindow(state->btnUpdateApply, FALSE);
+                appendLog(state->log, "[update] downloading " + state->pendingUpdate.latest + "...");
+                startUpdateApplyAsync(hwnd, state->pendingUpdate);
+            }
+            return 0;
+        }
         if (id == kIdCopyLog) {
             const int length = GetWindowTextLengthW(state->log);
             std::wstring text(static_cast<size_t>(length) + 1, L'\0');
@@ -3551,7 +3598,7 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
             extra.push_back(state.btnRefresh);
             extra.push_back(state.btnUpdate);
             if (!state.adminFlag) extra.push_back(state.btnElevate);
-            if (state.updateAvailable) extra.push_back(state.btnUpdateApply);
+            if (state.updateAvailable || state.updateApplied) extra.push_back(state.btnUpdateApply);
             const int n = static_cast<int>(extra.size());
             const int bw = (innerW - gap * (n - 1)) / n;
             for (int i = 0; i < n; ++i) {
@@ -3577,7 +3624,7 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         extra.push_back(state.btnRefresh);
         extra.push_back(state.btnUpdate);
         if (!state.adminFlag) extra.push_back(state.btnElevate);
-        if (state.updateAvailable) extra.push_back(state.btnUpdateApply);
+        if (state.updateAvailable || state.updateApplied) extra.push_back(state.btnUpdateApply);
         const int rowH = S(scale, 30);
         for (size_t i = 0; i < extra.size(); i += 2) {
             if (i + 1 < extra.size()) {
@@ -3875,7 +3922,7 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         hide(state.btnSlotDelete);
         hide(state.slotStatus);
     }
-    if (!state.updateAvailable) hide(state.btnUpdateApply);
+    if (!state.updateAvailable && !state.updateApplied) hide(state.btnUpdateApply);
     if (state.adminFlag) hide(state.btnElevate);
     hide(state.profileLabel);
     hide(state.title);
@@ -4194,6 +4241,13 @@ std::string guiMaskedIdsText(const std::string& version, const std::vector<Audit
 std::string guiStreamLabel(bool on)
 {
     return on ? "Stream: hidden" : "Stream: visible";
+}
+
+std::wstring guiUpdateButtonLabel(bool applied, bool available, const std::string& version)
+{
+    if (applied) return L"Restart to use " + toWide(version);
+    if (available) return L"Update to " + toWide(version);
+    return {};
 }
 
 bool guiParseStream(const std::string& text)
@@ -4616,7 +4670,6 @@ int renderGui(const std::string& dir)
 
 int runGui()
 {
-    spectre::recoverInterruptedUpdate(); // 1.64: heal an interrupted update swap
     SetProcessDPIAware();
     enableProcessDarkMode();
     for (int i = 0; i < BrCount; ++i) gBrush[i] = CreateSolidBrush(gColor[i]);

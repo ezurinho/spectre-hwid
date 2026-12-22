@@ -142,4 +142,8 @@ std::string guiConfirmLabel(const std::string& label, bool armed);
 // (600..999), 2 wide (>=1000).
 int guiLayoutMode(int contentWidth);
 
+// 1.68: label for the update button. "Restart to use X.Y" after an update is
+// installed, "Update to X.Y" when a newer release is ready, empty otherwise.
+std::wstring guiUpdateButtonLabel(bool applied, bool available, const std::string& version);
+
 } // namespace spectre

@@ -1,8 +1,31 @@
 # spectre
 
-[![Download spectre 1.67](https://img.shields.io/badge/Download-v1.67-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.68](https://img.shields.io/badge/Download-v1.68-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
-[Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [docs/renders](docs/renders)
+[Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.68 changes
+
+- **Auto-update works with real releases again.** Every release now ships `spectre.exe`,
+  `SHA256SUMS.txt` and `SHA256SUMS.txt.sig`. The old releases only had the exe, so the updater
+  stopped at the missing checksum file.
+- **Signed checksums.** The updater checks an ECDSA P-256 signature over `SHA256SUMS.txt` with a
+  public key built into the exe. A missing or bad signature stops the update (fail closed).
+- **Three checks on the new exe.** The download must match the signed SHA-256, the GitHub asset
+  digest and the asset size. The staged `.new` file is hashed again from disk right before the swap.
+- **Safe network path.** Only GitHub hosts over https are allowed. Redirects are followed by hand
+  and each hop is checked, so a bad `Location` cannot send the updater to another host or to http.
+- **No manual update clicks.** The GUI checks at launch and installs a newer release by itself on a
+  worker thread. When the swap is done the button becomes **Restart to use X.Y** and relaunches the
+  app. The manual check button still works.
+- **Rollback and crash recovery.** `spectre --rollback-update` puts `spectre.exe.old` back. A crash
+  between the two renames is healed at startup for the CLI and the GUI; a stale `.new` file is
+  removed.
+- **Release workflow.** `.github/workflows/release.yml` runs on a `v*` tag push: tests, build,
+  version check against the tag, signed checksums, then a GitHub release with all three assets.
+- **Offline tests.** A fake HTTP getter runs the whole update path with no network: good and bad
+  signatures, checksum, digest and size mismatches, bad MZ header, rollback and recovery.
+  2018 checks, 0 failures. Renders at docs/renders/spectre-1.68-*.png.
 
 ## What 1.67 changes
 
@@ -236,7 +259,8 @@ spectre --profile-import FILE  merge custom profiles from a --profile-export fil
 spectre --gui                  open the Windows dialog (profile picker, dry run, clean, restore)
 spectre --version              print the version and exit
 spectre --check-update         ask GitHub for the latest release and compare versions
-spectre --update               download the latest spectre.exe, verify SHA256, replace this exe
+spectre --update               download the latest spectre.exe, verify the signed SHA256, replace this exe
+spectre --rollback-update      put the previous spectre.exe.old back
 spectre --list                 show the identifiers a fingerprinter reads
 spectre --profiles             list built-in profiles and saved custom profiles
 spectre --profile-save mine --only registry,mac --traces   save a custom profile
@@ -572,16 +596,19 @@ Following the reference research in `docs/RESEARCH-NOTES.md`:
   `0x00` / all `0xFF`); `tests.cpp` pins the layout and the non-sentinel invariant. Deeper CPUID realism is on the
   roadmap in `docs/RESEARCH-NOTES.md`.
 
-## Auto update (1.3)
+## Auto update (1.3, hardened in 1.68)
 
 `spectre --check-update` queries `https://api.github.com/repos/ezurinho/spectre-hwid/releases/latest`
 over HTTPS (WinHTTP, 6-8 s timeouts), compares the tag with the version built into the exe and prints
-`current / latest` plus the short release notes. `spectre --update` does the same, then downloads the
-`spectre.exe` asset and `SHA256SUMS.txt`, verifies the SHA-256 of the download with BCrypt, writes it
-next to the running exe and swaps it in (`spectre.exe` is renamed to `spectre.exe.old` first, so a
-failed swap rolls back and the old file stays available). The dialog has the same two buttons
-(**Check for updates**, **Download and update**); the log box reports the result and reminds you to restart
-spectre. Offline or rate-limited, the check fails cleanly and changes nothing. Tests: 1359 checks.
+`current / latest` plus the short release notes. `spectre --update` does the same, then downloads
+`SHA256SUMS.txt`, `SHA256SUMS.txt.sig` and `spectre.exe`. It checks the ECDSA P-256 signature over
+the checksum file, the SHA-256 of the exe, the GitHub asset digest and the asset size. Only GitHub
+hosts over https are allowed and redirects are checked one by one. The verified exe is written next
+to the running exe, hashed again from disk, then swapped in (`spectre.exe` is renamed to
+`spectre.exe.old` first, so a failed swap rolls back and the old file stays available).
+`spectre --rollback-update` puts the old exe back. The dialog does the same check at launch and
+installs a newer release by itself on a worker thread; the button then reads **Restart to use X.Y**.
+Offline or rate-limited, the check fails cleanly and changes nothing. Tests: 2018 checks.
 
 ## SMBIOS header hygiene (1.3)
 
@@ -676,11 +703,11 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.67** (GUI redesign: two-column cards, segmented presets, recent runs, output card, clearer states). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.68** (auto-update: signed checksums, GitHub digest, host allowlist, auto install in the GUI, `--rollback-update`, release workflow). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 1/2/3/4/11/17), the validator,
   audit helpers, UUID v4/v5 shape and vectors, MAC OUI helpers, CHID derivation, serial/product-id
   generators and hex encoding. They do not touch the registry or the real `%ProgramData%\Spectre`
   folder: file-path tests run against a throwaway `SPECTRE_DATA_DIR` under `%TEMP%`.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
-- Release asset checksums are generated at release time; the root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe` and the matching `docs/renders/spectre-1.63-*.png`).
-- Test count: `build\spectre-tests.exe` prints `1913 checks, 0 failures`.
+- Release assets are built by `.github/workflows/release.yml` on every `v*` tag: `spectre.exe`, `SHA256SUMS.txt` and the signed `SHA256SUMS.txt.sig`. The root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe` and the matching `docs/renders/spectre-1.68-*.png`).
+- Test count: `build\spectre-tests.exe` prints `2018 checks, 0 failures`.
