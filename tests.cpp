@@ -1297,6 +1297,49 @@ int main()
         CHECK(saved.find("version 1.57") != std::string::npos);
         CHECK(saved.find("last log (1 of 1)") != std::string::npos);
     }
+    // 1.67: GUI redesign helpers (summary toggles, hint, run rows, confirm labels, breakpoints).
+    {
+        SpoofOptions summaryOpt;
+        summaryOpt.hostname = false;
+        summaryOpt.traces = true;
+        summaryOpt.cleanCaches = false;
+        const std::vector<GuiToggle> toggles = guiSummaryToggles(summaryOpt);
+        CHECK(toggles.size() == 7);
+        CHECK(toggles[0].label == "Registry" && toggles[0].on);
+        CHECK(toggles[1].label == "SMBIOS" && toggles[1].on);
+        CHECK(toggles[2].label == "Volume" && toggles[2].on);
+        CHECK(toggles[3].label == "MAC" && toggles[3].on);
+        CHECK(toggles[4].label == "Hostname" && !toggles[4].on);
+        CHECK(toggles[5].label == "Traces" && toggles[5].on);
+        CHECK(toggles[6].label == "Caches" && !toggles[6].on);
+        CHECK(guiHintText(true, false, true, true) == "Ready. Spoof now writes a backup first.");
+        CHECK(guiHintText(true, true, true, true) == "Dry run is on. Nothing will be written.");
+        CHECK(guiHintText(false, false, true, true) == "Not elevated. Some changes need admin.");
+        CHECK(guiHintText(true, false, false, true) == "No backup yet. One is written before the first spoof.");
+        CHECK(guiHintText(true, false, true, false) == "Pick a profile first.");
+        CHECK(guiHintText(false, true, false, false) == "Pick a profile first.");
+        CHECK(guiRunTimeLabel("20261222-140512") == "2026-12-22 14:05");
+        CHECK(guiRunTimeLabel("bad") == "bad");
+        CHECK(guiRunTimeLabel("") == "");
+        CHECK(guiRunTimeLabel("2026122-140512") == "2026122-140512");
+        CHECK(guiRunTone("spoof") == GuiToneAccent);
+        CHECK(guiRunTone("restore") == GuiToneSuccess);
+        CHECK(guiRunTone("clean") == GuiToneWarning);
+        CHECK(guiRunTone("spoof-failed") == GuiToneDanger);
+        CHECK(guiRunTone("restore-failed") == GuiToneDanger);
+        CHECK(guiRunTone("other") == GuiToneMuted);
+        CHECK(guiConfirmLabel("Restore backup", false) == "Restore backup");
+        CHECK(guiConfirmLabel("Restore backup", true) == "Click again to restore");
+        CHECK(guiConfirmLabel("Clean traces", false) == "Clean traces");
+        CHECK(guiConfirmLabel("Clean traces", true) == "Click again to clean");
+        CHECK(guiConfirmLabel("Spoof now", true) == "Click again to confirm");
+        CHECK(guiLayoutMode(358) == 0);
+        CHECK(guiLayoutMode(599) == 0);
+        CHECK(guiLayoutMode(600) == 1);
+        CHECK(guiLayoutMode(999) == 1);
+        CHECK(guiLayoutMode(1000) == 2);
+        CHECK(guiLayoutMode(1280) == 2);
+    }
     {
         int r = 0, g = 0, b = 0;
         guiHueToRgb(0.0, r, g, b);
@@ -1407,7 +1450,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.66");
+    CHECK(std::string(versionString()) == "1.67");
 
     // 1.23: backup integrity (pure helpers).
     {

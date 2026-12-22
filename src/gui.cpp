@@ -76,7 +76,8 @@ constexpr UINT_PTR kHoverTimer = 1;
 constexpr UINT kMsgUpdateChecked = WM_APP + 2; // 1.17: background update check finished (lParam = new UpdateInfo*)
 constexpr DWORD kWindowStyle = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME | WS_CLIPCHILDREN;
 
-// 1.7: dark palette matching the nightfall theme.
+// 1.7: dark palette matching the nightfall theme. 1.67: deeper ink base,
+// raised surfaces for cards and buttons, and a faint tone for off switches.
 enum BrushId {
     BrWindow = 0,
     BrSurface,
@@ -97,16 +98,19 @@ enum BrushId {
     BrAccentDisabled,
     BrMutedDisabled,
     BrBorderHover,
+    BrSurfaceRaised,
+    BrHairlineStrong,
+    BrFaint,
     BrCount
 };
 
 COLORREF gColor[BrCount] = {
-    RGB(0x08, 0x0B, 0x10), // window        #080B10 obsidian
-    RGB(0x11, 0x17, 0x20), // surface       #111720
-    RGB(0x0A, 0x0E, 0x15), // input         #0A0E15
-    RGB(0x21, 0x2C, 0x3A), // hairline      #212C3A
-    RGB(0xE9, 0xEE, 0xF4), // text          #E9EEF4
-    RGB(0x85, 0x93, 0xA6), // muted         #8593A6
+    RGB(0x07, 0x0A, 0x0F), // window        #070A0F ink
+    RGB(0x0F, 0x15, 0x1E), // surface       #0F151E card
+    RGB(0x0A, 0x0F, 0x16), // input         #0A0F16
+    RGB(0x1E, 0x2A, 0x38), // hairline      #1E2A38
+    RGB(0xEA, 0xF0, 0xF7), // text          #EAF0F7
+    RGB(0x8B, 0x99, 0xAC), // muted         #8B99AC
     RGB(0x3D, 0xDC, 0x97), // accent        #3DDC97 mint
     RGB(0x6B, 0xF0, 0xB8), // accent hover  #6BF0B8
     RGB(0x4A, 0xDE, 0x80), // success       #4ADE80
@@ -115,11 +119,14 @@ COLORREF gColor[BrCount] = {
     RGB(0x04, 0x14, 0x0D), // on accent
     RGB(0x12, 0x2C, 0x25), // accent subtle
     RGB(0x2E, 0x1A, 0x1C), // danger subtle
-    RGB(0x1A, 0x21, 0x30), // surface hover
-    RGB(0x16, 0x1C, 0x26), // disabled fill
+    RGB(0x18, 0x21, 0x2D), // surface hover
+    RGB(0x12, 0x19, 0x23), // disabled fill
     RGB(0x22, 0x4A, 0x3B), // accent disabled
-    RGB(0x5A, 0x66, 0x78), // muted disabled
-    RGB(0x33, 0x41, 0x55), // border hover
+    RGB(0x56, 0x62, 0x74), // muted disabled
+    RGB(0x33, 0x44, 0x5A), // border hover
+    RGB(0x14, 0x1C, 0x27), // surface raised
+    RGB(0x2A, 0x3A, 0x4D), // hairline strong
+    RGB(0x5D, 0x6B, 0x7E), // faint
 };
 
 HBRUSH gBrush[BrCount]{};
@@ -243,6 +250,10 @@ struct GuiState {
     std::vector<ProfileEntry> entries;
     HFONT bodyFont = nullptr;
     HFONT titleFont = nullptr;
+    HFONT strongFont = nullptr; // 1.67: card titles and primary buttons
+    HFONT smallFont = nullptr;  // 1.67: chips, captions, meta
+    HFONT logFont = nullptr;    // 1.67: monospace log
+    HFONT wordFont = nullptr;   // 1.67: monogram in the brand mark
     int dpi = 96;
     bool adminFlag = false;
     bool backupExists = false;
@@ -279,9 +290,57 @@ struct GuiState {
     std::vector<std::pair<RECT, std::wstring>> captions;
     std::wstring hint;
     RECT hintRect{};
+    int hintTone = GuiToneMuted;
     double pillBarX = -1.0, pillBarFrom = -1.0, pillBarTo = -1.0;
+    double pillBarW = -1.0, pillBarFromW = -1.0, pillBarToW = -1.0;
     unsigned long long pillBarStart = 0;
     bool allowAnim = true;
+
+    // 1.67: card layout, header/footer bands, scrolling and summary state.
+    struct CardPaint {
+        RECT rc{};
+        std::wstring title;
+        std::wstring meta;
+        int metaTone = GuiToneMuted;
+    };
+    std::vector<CardPaint> cards;
+    std::vector<RECT> cardDividers;
+    RECT versionChipRect{};
+    RECT chipArea{};
+    bool chipsWrapped = false;
+    int headerBottom = 0;
+    int footerTop = 0;
+    int bodyTop = 0;
+    int bodyBottom = 0;
+    int contentHeight = 0;
+    int scrollY = 0;
+    int maxScroll = 0;
+    bool scrollDragging = false;
+    int scrollDragOffset = 0;
+    bool hoverScroll = false;
+    RECT scrollTrack{};
+    RECT scrollThumb{};
+    RECT footerNoteRect{};
+    RECT footerLineRect{};
+    int clientHeight = 0;
+    RECT logStatusRect{};
+    RECT outputCardRect{};
+    RECT recentEmptyRect{};
+    std::vector<RECT> recentRowRects;
+    SpoofOptions summaryOptions;
+    bool summaryHasProfile = false;
+    bool summaryDry = false;
+    bool summaryBackup = false;
+    std::string summaryBackupPath;
+    std::vector<SpoofHistoryEntry> recentRuns;
+    bool demoRuns = false;
+    std::vector<SpoofHistoryEntry> demoRunEntries;
+    int slotCount = 0;
+    bool logEmpty = true;
+    int logLineCount = 0;
+    bool restoreArmedShown = false;
+    bool cleanArmedShown = false;
+    unsigned long long activityTick = 0;
 };
 
 int S(int dpi, int px)
@@ -302,24 +361,60 @@ void adjustWindowRect(RECT& rc, DWORD style, int dpi)
     }
 }
 
+int CALLBACK fontEnumProc(const LOGFONTW*, const TEXTMETRICW*, DWORD, LPARAM lp)
+{
+    if (lp) *reinterpret_cast<bool*>(lp) = true;
+    return 0;
+}
+
+bool fontFamilyExists(const wchar_t* face)
+{
+    bool found = false;
+    HDC dc = GetDC(nullptr);
+    if (!dc) return false;
+    LOGFONTW lf{};
+    lf.lfCharSet = DEFAULT_CHARSET;
+    lstrcpynW(lf.lfFaceName, face, LF_FACESIZE);
+    EnumFontFamiliesExW(dc, &lf, fontEnumProc, reinterpret_cast<LPARAM>(&found), 0);
+    ReleaseDC(nullptr, dc);
+    return found;
+}
+
+const wchar_t* logFaceName()
+{
+    static const bool cascadia = fontFamilyExists(L"Cascadia Mono");
+    return cascadia ? L"Cascadia Mono" : L"Consolas";
+}
+
 void createFonts(GuiState& state)
 {
-    if (state.bodyFont) {
-        DeleteObject(state.bodyFont);
-        state.bodyFont = nullptr;
-    }
-    if (state.titleFont) {
-        DeleteObject(state.titleFont);
-        state.titleFont = nullptr;
-    }
-    const int bodyHeight = -MulDiv(9, state.dpi, 72);
-    const int titleHeight = -MulDiv(13, state.dpi, 72);
-    state.bodyFont = CreateFontW(bodyHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-        DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    state.titleFont = CreateFontW(titleHeight, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
-        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-        DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+    auto destroy = [](HFONT& font) {
+        if (font) {
+            DeleteObject(font);
+            font = nullptr;
+        }
+    };
+    destroy(state.bodyFont);
+    destroy(state.titleFont);
+    destroy(state.strongFont);
+    destroy(state.smallFont);
+    destroy(state.logFont);
+    destroy(state.wordFont);
+    static const bool hasVarText = fontFamilyExists(L"Segoe UI Variable Text");
+    static const bool hasVarDisplay = fontFamilyExists(L"Segoe UI Variable Display");
+    const wchar_t* bodyFace = hasVarText ? L"Segoe UI Variable Text" : L"Segoe UI";
+    const wchar_t* displayFace = hasVarDisplay ? L"Segoe UI Variable Display" : L"Segoe UI";
+    auto make = [&](int px, int weight, const wchar_t* face) {
+        return CreateFontW(-MulDiv(px, state.dpi, 96), 0, 0, 0, weight, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_PITCH | FF_DONTCARE, face);
+    };
+    state.bodyFont = make(13, FW_NORMAL, bodyFace);
+    state.strongFont = make(13, FW_SEMIBOLD, bodyFace);
+    state.smallFont = make(11, FW_NORMAL, bodyFace);
+    state.titleFont = make(22, FW_SEMIBOLD, displayFace);
+    state.wordFont = make(17, FW_BOLD, displayFace);
+    state.logFont = make(12, FW_NORMAL, logFaceName());
 }
 
 void applyFonts(HWND hwnd, GuiState& state)
@@ -330,11 +425,17 @@ void applyFonts(HWND hwnd, GuiState& state)
         state.btnRefresh, state.btnUpdate, state.btnUpdateApply,
         state.btnCopyLog, state.btnReport, state.btnMasked, state.btnSaveLog, state.btnSaveReport, state.btnElevate, state.btnExit,
         state.rotateToggle, state.rotateHours, state.btnRotateNow, state.rotateStatus,
-        state.slotCombo, state.btnSlotSave, state.btnSlotRestore, state.btnSlotDelete, state.slotStatus
+        state.slotCombo, state.btnSlotSave, state.btnSlotRestore, state.btnSlotDelete, state.slotStatus,
+        state.btnMode, state.btnRgb, state.btnTheme, state.btnAccent, state.btnStream,
+        state.btnVerifyNow, state.btnExportCsv, state.btnDoctor, state.verifyStatus
     };
     for (HWND control : controls) {
         if (!control) continue;
-        HFONT font = (GetDlgCtrlID(control) == kIdTitle) ? state.titleFont : state.bodyFont;
+        const int id = GetDlgCtrlID(control);
+        HFONT font = state.bodyFont;
+        if (id == kIdTitle) font = state.titleFont;
+        else if (id == kIdLog) font = state.logFont;
+        else if (id == kIdRotateStatus || id == kIdVerifyStatus || id == kIdSlotStatus) font = state.smallFont;
         SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     }
     (void)hwnd;
@@ -411,6 +512,16 @@ void toneColor(int tone, COLORREF& fg, bool& bold)
 void appendLog(HWND log, const std::string& line)
 {
     if (!log) return;
+    HWND parent = GetParent(log);
+    GuiState* parentState = parent ? stateOf(parent) : nullptr;
+    if (parentState) {
+        ++parentState->logLineCount;
+        if (parentState->logEmpty) {
+            parentState->logEmpty = false;
+            ShowWindow(log, SW_SHOW);
+            InvalidateRect(parent, nullptr, FALSE);
+        }
+    }
     wchar_t className[32]{};
     GetClassNameW(log, className, static_cast<int>(sizeof(className) / sizeof(className[0])));
     const bool rich = std::wcscmp(className, MSFTEDIT_CLASS) == 0;
@@ -442,6 +553,9 @@ void appendLog(HWND log, const std::string& line)
         SendMessageW(log, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(wide.c_str()));
     }
     SendMessageW(log, EM_SCROLLCARET, 0, 0);
+    if (parentState && parentState->logStatusRect.right > parentState->logStatusRect.left) {
+        InvalidateRect(parent, &parentState->logStatusRect, FALSE);
+    }
 }
 
 void fillProfiles(GuiState& state)
@@ -511,7 +625,12 @@ void refreshRotateStatus(GuiState& state)
     if (!state.rotateStatus) return;
     RotateConfig c;
     loadRotateConfigFile(c);
-    const std::string text = rotateStatusLine(c, static_cast<long long>(std::time(nullptr)));
+    std::string text = rotateStatusLine(c, static_cast<long long>(std::time(nullptr)));
+    if (!c.enabled || c.intervalHours <= 0) {
+        text = "Auto-rotate is off.";
+    } else if (!text.empty()) {
+        text[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(text[0])));
+    }
     SetWindowTextW(state.rotateStatus, toWide(text).c_str());
     InvalidateRect(state.rotateStatus, nullptr, FALSE);
 }
@@ -585,6 +704,7 @@ void fillSlots(GuiState& state, const std::string& select)
     }
     SendMessageW(state.slotCombo, CB_SETCURSEL,
         static_cast<WPARAM>(selectIndex >= 0 ? selectIndex : (names.empty() ? -1 : 0)), 0);
+    state.slotCount = static_cast<int>(names.size());
     InvalidateRect(state.slotCombo, nullptr, TRUE);
     refreshSlotStatus(state);
 }
@@ -707,17 +827,17 @@ void paintComboArrow(HWND hwnd, HDC dc)
     const int w = rc.right - rc.left;
     if (h <= 0 || w <= 0) return;
     int box = h;
-    if (box > 22) box = 22;
+    if (box > 24) box = 24;
     if (box > w / 2) box = w / 2;
     if (box < 8) return;
-    RECT arrow{ rc.right - box, rc.top + 1, rc.right - 1, rc.bottom - 1 };
+    RECT arrow{ rc.right - box, rc.top, rc.right, rc.bottom };
     HBRUSH fill = CreateSolidBrush(gColor[BrInput]);
     FillRect(dc, &arrow, fill);
     DeleteObject(fill);
     HPEN sep = CreatePen(PS_SOLID, 1, gColor[BrHairline]);
     HGDIOBJ oldPen = SelectObject(dc, sep);
-    MoveToEx(dc, arrow.left, arrow.top + 3, nullptr);
-    LineTo(dc, arrow.left, arrow.bottom - 3);
+    MoveToEx(dc, arrow.left, arrow.top + 4, nullptr);
+    LineTo(dc, arrow.left, arrow.bottom - 4);
     SelectObject(dc, oldPen);
     DeleteObject(sep);
     const int cx = (arrow.left + arrow.right) / 2;
@@ -732,8 +852,48 @@ void paintComboArrow(HWND hwnd, HDC dc)
     DeleteObject(pen);
 }
 
+void paintComboFrame(HWND hwnd)
+{
+    HDC dc = GetWindowDC(hwnd);
+    if (!dc) return;
+    RECT wr{};
+    GetWindowRect(hwnd, &wr);
+    const int w = wr.right - wr.left;
+    const int h = wr.bottom - wr.top;
+    if (w > 0 && h > 0) {
+        const bool focused = GetFocus() == hwnd;
+        const COLORREF border = focused ? gColor[BrAccent] : gColor[BrHairline];
+        HBRUSH b = CreateSolidBrush(border);
+        RECT top{ 0, 0, w, 1 }, bottom{ 0, h - 1, w, h }, left{ 0, 0, 1, h }, right{ w - 1, 0, w, h };
+        FillRect(dc, &top, b);
+        FillRect(dc, &bottom, b);
+        FillRect(dc, &left, b);
+        FillRect(dc, &right, b);
+        DeleteObject(b);
+        // The native combo border is 2 px: cover the inner pixel with the input fill.
+        HBRUSH in = CreateSolidBrush(gColor[BrInput]);
+        RECT itop{ 1, 1, w - 1, 2 }, ibottom{ 1, h - 2, w - 1, h - 1 }, ileft{ 1, 1, 2, h - 1 }, iright{ w - 2, 1, w - 1, h - 1 };
+        FillRect(dc, &itop, in);
+        FillRect(dc, &ibottom, in);
+        FillRect(dc, &ileft, in);
+        FillRect(dc, &iright, in);
+        DeleteObject(in);
+    }
+    ReleaseDC(hwnd, dc);
+}
+
 LRESULT CALLBACK comboArrowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR)
 {
+    if (msg == WM_NCPAINT) {
+        const LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
+        paintComboFrame(hwnd);
+        return result;
+    }
+    if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
+        const LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
+        RedrawWindow(hwnd, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW);
+        return result;
+    }
     const LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
     if (msg == WM_PAINT) {
         HDC dc = GetDC(hwnd);
@@ -741,6 +901,7 @@ LRESULT CALLBACK comboArrowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_
             paintComboArrow(hwnd, dc);
             ReleaseDC(hwnd, dc);
         }
+        paintComboFrame(hwnd);
     } else if (msg == WM_PRINTCLIENT) {
         paintComboArrow(hwnd, reinterpret_cast<HDC>(wp));
     }
@@ -821,7 +982,7 @@ int chipWidth(HDC dc, HFONT font, const std::string& text, int dpi)
     SIZE size{};
     GetTextExtentPoint32W(dc, wide.c_str(), static_cast<int>(wide.size()), &size);
     if (oldFont) SelectObject(dc, oldFont);
-    return S(dpi, 10) + S(dpi, 6) + S(dpi, 6) + size.cx + S(dpi, 10);
+    return S(dpi, 11) + S(dpi, 7) + S(dpi, 7) + size.cx + S(dpi, 11);
 }
 
 struct ChipLayout {
@@ -845,9 +1006,9 @@ ChipLayout measureChips(HDC dc, HFONT font, const std::vector<GuiChip>& chips, i
 
 void contentMetrics(int width, int dpi, int& left, int& contentWidth)
 {
-    const int margin = S(dpi, 16);
+    const int margin = S(dpi, 20);
     int w = width - margin * 2;
-    const int maxW = S(dpi, 880);
+    const int maxW = S(dpi, 1280);
     if (w > maxW) w = maxW;
     if (w < 0) w = 0;
     contentWidth = w;
@@ -907,6 +1068,9 @@ std::vector<GuiChip> restoreStatusChip()
 std::vector<GuiChip> statusChipsFor(const GuiState& state)
 {
     std::vector<GuiChip> chips = guiStatusChips(state.adminFlag, state.backupExists);
+    if (state.demoRuns && chips.size() >= 3) {
+        chips[2] = GuiChip{ historySummaryLine(state.demoRunEntries), GuiToneMuted };
+    }
     const std::vector<GuiChip> verifyChip = verifyStatusChip(); // 1.30
     chips.insert(chips.end(), verifyChip.begin(), verifyChip.end());
     const std::vector<GuiChip> restoreChip = restoreStatusChip(); // 1.42
@@ -929,8 +1093,8 @@ int chipsReservedWidth(HWND hwnd, const GuiState& state)
     return layout.total;
 }
 
-// 1.21: animated glass backdrop. One vertical gradient fill with horizontally
-// varying light; cheap enough to run every frame (8 px bands, ~80 GDI calls).
+// 1.21: animated glass backdrop. 1.67: computed at low resolution into a DIB
+// and stretched once, so the gradient is smooth and cheap enough to animate.
 void paintGlassBackdrop(HWND hwnd, HDC dc)
 {
     RECT rc{};
@@ -939,49 +1103,128 @@ void paintGlassBackdrop(HWND hwnd, HDC dc)
     const int h = rc.bottom - rc.top;
     if (w <= 0 || h <= 0 || !dc) return;
     const double phase = static_cast<double>(GetTickCount64() % 12000ULL) / 12000.0;
-    const int step = 4;
-    const double y = 0.5; // single light band per row is enough with x gradient
-    for (int row = 0; row < h; row += 8) {
-        const double yn = static_cast<double>(row) / static_cast<double>(h);
-        int prevR = 0, prevG = 0, prevB = 0;
-        for (int x = 0; x <= w; x += step) {
-            const double xn = static_cast<double>(x) / static_cast<double>(w);
+    const int cols = 240;
+    int rows = static_cast<int>(240.0 * static_cast<double>(h) / static_cast<double>(w));
+    if (rows < 1) rows = 1;
+    if (rows > 240) rows = 240;
+    static std::vector<uint32_t> pixels;
+    pixels.resize(static_cast<size_t>(cols) * static_cast<size_t>(rows));
+    for (int y = 0; y < rows; ++y) {
+        const double yn = (static_cast<double>(y) + 0.5) / static_cast<double>(rows);
+        for (int x = 0; x < cols; ++x) {
+            const double xn = (static_cast<double>(x) + 0.5) / static_cast<double>(cols);
             int r = 0, g = 0, b = 0;
             guiBackdropAt(xn, yn, phase, r, g, b);
-            if (x > 0) {
-                const int midR = (prevR + r) / 2, midG = (prevG + g) / 2, midB = (prevB + b) / 2;
-                HBRUSH brush = CreateSolidBrush(RGB(midR, midG, midB));
-                RECT band{ x - step, row, x, row + 8 > h ? h : row + 8 };
-                FillRect(dc, &band, brush);
-                DeleteObject(brush);
-            }
-            prevR = r; prevG = g; prevB = b;
+            pixels[static_cast<size_t>(y) * static_cast<size_t>(cols) + static_cast<size_t>(x)] =
+                (static_cast<uint32_t>(r) << 16) | (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(b);
         }
-        (void)y;
     }
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = cols;
+    bi.bmiHeader.biHeight = -rows;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    SetStretchBltMode(dc, HALFTONE);
+    SetBrushOrgEx(dc, 0, 0, nullptr);
+    StretchDIBits(dc, 0, 0, w, h, 0, 0, cols, rows, pixels.data(), &bi, DIB_RGB_COLORS, SRCCOPY);
 }
 
-void notePillTarget(GuiState& state, int targetX)
+void notePillTarget(GuiState& state, int targetX, int targetW)
 {
-    const double target = static_cast<double>(targetX);
+    const double tx = static_cast<double>(targetX);
+    const double tw = static_cast<double>(targetW);
     const unsigned long long nowMs = GetTickCount64();
     if (state.pillBarTo < 0.0) {
-        state.pillBarFrom = state.pillBarTo = state.pillBarX = target;
+        state.pillBarFrom = state.pillBarTo = state.pillBarX = tx;
+        state.pillBarFromW = state.pillBarToW = state.pillBarW = tw;
         state.pillBarStart = nowMs;
         return;
     }
-    if (std::fabs(state.pillBarTo - target) > 0.5) {
+    if (std::fabs(state.pillBarTo - tx) > 0.5 || std::fabs(state.pillBarToW - tw) > 0.5) {
         const double t = state.allowAnim ? guiAnimProgress(state.pillBarStart, nowMs, 160) : 1.0;
         state.pillBarFrom = state.pillBarFrom + (state.pillBarTo - state.pillBarFrom) * t;
-        state.pillBarTo = target;
+        state.pillBarFromW = state.pillBarFromW + (state.pillBarToW - state.pillBarFromW) * t;
+        state.pillBarTo = tx;
+        state.pillBarToW = tw;
         state.pillBarStart = nowMs;
     }
     const double t = state.allowAnim ? guiAnimProgress(state.pillBarStart, nowMs, 160) : 1.0;
     state.pillBarX = state.pillBarFrom + (state.pillBarTo - state.pillBarFrom) * t;
+    state.pillBarW = state.pillBarFromW + (state.pillBarToW - state.pillBarFromW) * t;
+}
+
+void drawTrackedText(HDC dc, HFONT font, const wchar_t* text, int x, int centerY, COLORREF color, int tracking)
+{
+    if (!font || !text) return;
+    HGDIOBJ oldFont = SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, color);
+    TEXTMETRICW tm{};
+    GetTextMetricsW(dc, &tm);
+    const int y = centerY - tm.tmHeight / 2;
+    int cx = x;
+    for (const wchar_t* p = text; *p; ++p) {
+        wchar_t ch = *p;
+        SIZE sz{};
+        GetTextExtentPoint32W(dc, &ch, 1, &sz);
+        TextOutW(dc, cx, y, &ch, 1);
+        cx += sz.cx + tracking;
+    }
+    SelectObject(dc, oldFont);
+}
+
+void drawBrand(HDC dc, const GuiState& state)
+{
+    const RECT tr = state.titleRect;
+    if (tr.right <= tr.left) return;
+    const int dpi = state.dpi;
+    const int mark = S(dpi, 30);
+    const int markY = tr.top + (tr.bottom - tr.top - mark) / 2;
+    RECT box{ tr.left, markY, tr.left + mark, markY + mark };
+    drawRoundRect(dc, box, S(dpi, 8), BrAccent, false, BrHairline, 1);
+    drawLabel(dc, state.wordFont, L"S", box, gColor[BrOnAccent], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    const int wordX = box.right + S(dpi, 10);
+    drawTrackedText(dc, state.titleFont, L"SPECTRE", wordX, (tr.top + tr.bottom) / 2, gColor[BrText], S(dpi, 2));
+    const RECT vc = state.versionChipRect;
+    if (vc.right > vc.left) {
+        drawRoundRect(dc, vc, S(dpi, 11), BrAccentSubtle, true, BrHairline, 1);
+        const std::wstring vt = L"v" + toWide(versionString());
+        drawLabel(dc, state.smallFont, vt.c_str(), vc, gColor[BrAccent], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+}
+
+void drawCard(HDC dc, const GuiState& state, const GuiState::CardPaint& card)
+{
+    const int dpi = state.dpi;
+    drawRoundRect(dc, card.rc, S(dpi, 12), BrSurface, true, BrHairline, 1);
+    if (state.glassTheme) {
+        RECT hi{ card.rc.left + S(dpi, 14), card.rc.top + 1, card.rc.right - S(dpi, 14), card.rc.top + 2 };
+        HBRUSH brush = CreateSolidBrush(gColor[BrHairlineStrong]);
+        FillRect(dc, &hi, brush);
+        DeleteObject(brush);
+    }
+    RECT tr{ card.rc.left + S(dpi, 16), card.rc.top + S(dpi, 11), card.rc.right - S(dpi, 16), card.rc.top + S(dpi, 29) };
+    drawLabel(dc, state.strongFont, card.title.c_str(), tr, gColor[BrText], DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    if (!card.meta.empty()) {
+        SIZE tsz{};
+        HGDIOBJ old = state.strongFont ? SelectObject(dc, state.strongFont) : nullptr;
+        GetTextExtentPoint32W(dc, card.title.c_str(), static_cast<int>(card.title.size()), &tsz);
+        if (old) SelectObject(dc, old);
+        RECT mr = tr;
+        mr.left = tr.left + tsz.cx + S(dpi, 10);
+        if (mr.left < mr.right) {
+            const COLORREF color = card.metaTone == GuiToneWarning ? gColor[BrWarning]
+                : (card.metaTone == GuiToneDanger ? gColor[BrDanger] : gColor[BrMuted]);
+            drawLabel(dc, state.smallFont, card.meta.c_str(), mr, color, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+    }
 }
 
 void drawChips(HWND hwnd, GuiState& state, HDC dc)
 {
+    (void)hwnd;
     // 1.48: seed the doctor chip from the persisted stamp (silent, once).
     static bool doctorSeeded = false;
     if (!doctorSeeded) {
@@ -991,56 +1234,27 @@ void drawChips(HWND hwnd, GuiState& state, HDC dc)
         if (loadDoctorStamp(passed, total, epoch) && state.doctorChip.empty())
             state.doctorChip = doctorChipLine(passed, total);
     }
-    RECT client{};
-    GetClientRect(hwnd, &client);
-    int left = 0, contentWidth = 0;
-    contentMetrics(client.right - client.left, state.dpi, left, contentWidth);
     const std::vector<GuiChip> chips = statusChipsFor(state);
-    const ChipLayout cl = measureChips(dc, state.bodyFont, chips, state.dpi);
-    const int height = S(state.dpi, 24);
-    // 1.52: the version is shown in one place only: a small chip beside the status.
-    // Wide: right-aligned row. Narrow (< 600 px): wrapped rows under the wordmark,
-    // version chip first, so nothing runs off the left edge or covers the title.
-    // 1.52: wrap mode is decided by layout (chipRowRect set when the row does not
-    // fit beside the wordmark); it no longer depends on a fixed width.
-    const bool narrow = state.chipRowRect.bottom > state.chipRowRect.top;
-    const std::wstring vtext = L"v" + toWide(versionString());
-    int vw = 0;
-    {
-        HGDIOBJ oldFont = state.bodyFont ? SelectObject(dc, state.bodyFont) : nullptr;
-        SIZE sz{};
-        GetTextExtentPoint32W(dc, vtext.c_str(), static_cast<int>(vtext.size()), &sz);
-        if (oldFont) SelectObject(dc, oldFont);
-        vw = sz.cx + S(state.dpi, 18);
-    }
-    int x = 0;
-    int top = S(state.dpi, 16);
-    if (narrow) {
-        x = left;
-        top = state.chipRowRect.bottom > state.chipRowRect.top ? state.chipRowRect.top : S(state.dpi, 52);
-        const RECT vpill{ x, top, x + vw, top + height };
-        drawRoundRect(dc, vpill, S(state.dpi, 12), BrAccentSubtle, true, BrHairline, 1);
-        drawLabel(dc, state.bodyFont, vtext.c_str(), vpill, gColor[BrAccent], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        x += vw + cl.gap;
-    } else {
-        x = left + contentWidth - cl.total;
-        const RECT vpill{ x - cl.gap - vw, top, x - cl.gap, top + height };
-        drawRoundRect(dc, vpill, S(state.dpi, 12), BrAccentSubtle, true, BrHairline, 1);
-        drawLabel(dc, state.bodyFont, vtext.c_str(), vpill, gColor[BrAccent], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    }
-    state.chipRects.clear(); // 1.43: click-to-act on chips
+    const ChipLayout cl = measureChips(dc, state.smallFont, chips, state.dpi);
+    const int height = S(state.dpi, 28);
+    const int gap = cl.gap;
+    int x = state.chipArea.left;
+    int top = state.chipArea.top;
+    const int right = state.chipArea.right;
+    state.chipRects.clear();
     for (size_t i = 0; i < chips.size(); ++i) {
         const int w = cl.widths[i];
-        if (narrow && x > left && x + w > left + contentWidth) {
-            x = left;
+        if (state.chipsWrapped && x > state.chipArea.left && x + w > right) {
+            x = state.chipArea.left;
             top += height + S(state.dpi, 6);
         }
         const RECT pill{ x, top, x + w, top + height };
         state.chipRects.push_back({ pill, chips[i].text });
-        drawRoundRect(dc, pill, S(state.dpi, 12), BrSurface, true, BrHairline, 1);
+        const bool hover = state.hoverChip == static_cast<int>(i);
+        drawRoundRect(dc, pill, height / 2, hover ? BrSurfaceHover : BrSurface, true, hover ? BrBorderHover : BrHairline, 1);
         const BrushId tone = brushForTone(chips[i].tone);
-        const int dot = S(state.dpi, 6);
-        const int dotLeft = pill.left + S(state.dpi, 10);
+        const int dot = S(state.dpi, 7);
+        const int dotLeft = pill.left + S(state.dpi, 11);
         const int dotTop = top + (height - dot) / 2;
         HGDIOBJ oldBrush = SelectObject(dc, gBrush[tone]);
         HGDIOBJ oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
@@ -1048,122 +1262,133 @@ void drawChips(HWND hwnd, GuiState& state, HDC dc)
         SelectObject(dc, oldPen);
         SelectObject(dc, oldBrush);
         const std::wstring text = toWide(chips[i].text);
-        RECT tr{ dotLeft + dot + S(state.dpi, 6), pill.top, pill.right - S(state.dpi, 10), pill.bottom };
-        drawLabel(dc, state.bodyFont, text.c_str(), tr, gColor[tone], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        x += w + cl.gap;
+        RECT tr{ dotLeft + dot + S(state.dpi, 7), pill.top, pill.right - S(state.dpi, 11), pill.bottom };
+        drawLabel(dc, state.smallFont, text.c_str(), tr, gColor[tone], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        x += w + gap;
     }
 
-    // 1.44: hover hint under the chip.
-    if (state.hoverChip >= 0 && state.hoverChip < static_cast<int>(state.chipRects.size())) {
-        const std::string tip = chipTipFor(state.chipRects[static_cast<size_t>(state.hoverChip)].text);
-        // 1.58: the score chip rides a sparkline of the last 8 realism scores.
-        const std::string& hoverText = state.chipRects[static_cast<size_t>(state.hoverChip)].text;
-        const bool isScore = hoverText.rfind("score:", 0) == 0;
-        if (isScore && !state.scoreSparkLoaded) {
-            state.scoreSparkLoaded = true;
-            std::ifstream in(widen(dataDir() + "\\audit-history.txt"));
-            std::vector<AuditHistoryEntry> history;
-            if (in) {
-                std::string line;
-                while (std::getline(in, line) && history.size() < 100) {
-                    AuditHistoryEntry e;
-                    if (auditHistoryParse(line, &e)) history.push_back(e);
-                }
-            }
-            state.scoreSpark = scoreSparkBars(history);
-        }
-        const std::vector<int>& bars = state.scoreSpark;
-        const std::string stats = isScore ? scoreSparkStats(bars) : std::string();
-        if (!tip.empty() || (isScore && !bars.empty())) {
-            const RECT& rc = state.chipRects[static_cast<size_t>(state.hoverChip)].rc;
-            SIZE tsz{};
-            HGDIOBJ oldFont = state.bodyFont ? SelectObject(dc, state.bodyFont) : nullptr;
-            const std::string tipText = !tip.empty() ? tip : "last 8 realism scores";
-            GetTextExtentPoint32A(dc, tipText.c_str(), static_cast<int>(tipText.size()), &tsz);
-            if (oldFont) SelectObject(dc, oldFont);
-            int panelH = S(state.dpi, 20);
-            int barH = 0;
-            SIZE ssz{};
-            if (!stats.empty() && !bars.empty()) {
-                // Bars share the panel's height with the stats line below.
-                barH = S(state.dpi, 26);
-                panelH += barH + S(state.dpi, 4);
-                if (oldFont) SelectObject(dc, state.bodyFont);
-                GetTextExtentPoint32A(dc, stats.c_str(), static_cast<int>(stats.size()), &ssz);
-                if (ssz.cx > tsz.cx) tsz.cx = ssz.cx;
-            }
-            RECT tipRc{ rc.left, rc.bottom + S(state.dpi, 4),
-                        rc.left + tsz.cx + S(state.dpi, 16), rc.bottom + S(state.dpi, 4) + panelH };
-            drawRoundRect(dc, tipRc, S(state.dpi, 8), BrSurface, true, BrHairline, 1);
-            RECT textRc = tipRc; textRc.left += S(state.dpi, 8); textRc.right -= S(state.dpi, 8);
-            textRc.bottom = textRc.top + S(state.dpi, 20);
-            const std::wstring wtip(tipText.begin(), tipText.end());
-            drawLabel(dc, state.bodyFont, wtip.c_str(), textRc, gColor[BrMuted], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            // 1.58: the bars themselves, baseline above the stats line.
-            if (!bars.empty()) {
-                const int count = static_cast<int>(bars.size());
-                const int barW = S(state.dpi, 6);
-                const int gap = S(state.dpi, 3);
-                const int slot = barW + gap;
-                const int totalW = count * slot - gap;
-                const int barLeft = tipRc.left + ((tipRc.right - tipRc.left) - totalW) / 2;
-                const int base = tipRc.bottom - S(state.dpi, 24);
-                const int track = barH > 0 ? barH : S(state.dpi, 26);
-                int barX = barLeft;
-                for (const int v : bars) {
-                    const int clamped = v < 0 ? 0 : (v > 100 ? 100 : v);
-                    const int h = track * clamped / 100;
-                    if (h > 0) {
-                        RECT bar{ barX, base - h, barX + barW, base };
-                        HBRUSH brush = CreateSolidBrush(gColor[GuiToneAccent]);
-                        FillRect(dc, &bar, brush);
-                        DeleteObject(brush);
-                    }
-                    barX += slot;
-                }
-            }
-            if (!stats.empty()) {
-                RECT statsRc = tipRc;
-                statsRc.top = tipRc.bottom - S(state.dpi, 24);
-                statsRc.bottom = tipRc.bottom - S(state.dpi, 4);
-                const std::wstring wstats(stats.begin(), stats.end());
-                drawLabel(dc, state.bodyFont, wstats.c_str(), statsRc, gColor[BrMuted], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            }
-        }
-    }
+}
 
-    // 1.22: preset pills under the profile row (one click selects a built-in profile).
-    std::vector<GuiPill> pills;
-    {
-        const ProfileEntry* current = selectedProfile(state.profile);
-        pills = guiPresetPills(state.entries, current ? current->name : std::string());
+void drawChipTooltip(HWND hwnd, GuiState& state, HDC dc)
+{
+    if (state.hoverChip < 0 || state.hoverChip >= static_cast<int>(state.chipRects.size())) return;
+    const std::string tip = chipTipFor(state.chipRects[static_cast<size_t>(state.hoverChip)].text);
+    // 1.58: the score chip rides a sparkline of the last 8 realism scores.
+    const std::string& hoverText = state.chipRects[static_cast<size_t>(state.hoverChip)].text;
+    const bool isScore = hoverText.rfind("score:", 0) == 0;
+    if (isScore && !state.scoreSparkLoaded) {
+        state.scoreSparkLoaded = true;
+        std::ifstream in(widen(dataDir() + "\audit-history.txt"));
+        std::vector<AuditHistoryEntry> history;
+        if (in) {
+            std::string line;
+            while (std::getline(in, line) && history.size() < 100) {
+                AuditHistoryEntry e;
+                if (auditHistoryParse(line, &e)) history.push_back(e);
+            }
+        }
+        state.scoreSpark = scoreSparkBars(history);
     }
-    const int pillH = S(state.dpi, 26);
-    const int pillY = state.pillRowRect.bottom > state.pillRowRect.top ? state.pillRowRect.top : S(state.dpi, 82);
-    const int pillGap = S(state.dpi, 6);
-    int px = left;
+    const std::vector<int>& bars = state.scoreSpark;
+    const std::string stats = isScore ? scoreSparkStats(bars) : std::string();
+    if (tip.empty() && !(isScore && !bars.empty())) return;
+    const RECT& rc = state.chipRects[static_cast<size_t>(state.hoverChip)].rc;
+    SIZE tsz{};
+    HGDIOBJ oldFont = state.smallFont ? SelectObject(dc, state.smallFont) : nullptr;
+    const std::string tipText = !tip.empty() ? tip : "last 8 realism scores";
+    GetTextExtentPoint32A(dc, tipText.c_str(), static_cast<int>(tipText.size()), &tsz);
+    if (oldFont) SelectObject(dc, oldFont);
+    int panelH = S(state.dpi, 22);
+    int barH = 0;
+    SIZE ssz{};
+    if (!stats.empty() && !bars.empty()) {
+        barH = S(state.dpi, 26);
+        panelH += barH + S(state.dpi, 4);
+        if (oldFont) SelectObject(dc, state.smallFont);
+        GetTextExtentPoint32A(dc, stats.c_str(), static_cast<int>(stats.size()), &ssz);
+        if (ssz.cx > tsz.cx) tsz.cx = ssz.cx;
+    }
+    RECT tipRc{ rc.left, rc.bottom + S(state.dpi, 6),
+                rc.left + tsz.cx + S(state.dpi, 18), rc.bottom + S(state.dpi, 6) + panelH };
+    RECT client{};
+    GetClientRect(hwnd, &client);
+    if (tipRc.right > client.right - S(state.dpi, 8)) OffsetRect(&tipRc, client.right - S(state.dpi, 8) - tipRc.right, 0);
+    drawRoundRect(dc, tipRc, S(state.dpi, 8), BrSurfaceRaised, true, BrHairlineStrong, 1);
+    RECT textRc = tipRc;
+    textRc.left += S(state.dpi, 9);
+    textRc.right -= S(state.dpi, 9);
+    textRc.bottom = textRc.top + S(state.dpi, 22);
+    const std::wstring wtip(tipText.begin(), tipText.end());
+    drawLabel(dc, state.smallFont, wtip.c_str(), textRc, gColor[BrMuted], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    if (!bars.empty()) {
+        const int count = static_cast<int>(bars.size());
+        const int barW = S(state.dpi, 6);
+        const int barGap = S(state.dpi, 3);
+        const int slot = barW + barGap;
+        const int totalW = count * slot - barGap;
+        const int barLeft = tipRc.left + ((tipRc.right - tipRc.left) - totalW) / 2;
+        const int base = tipRc.bottom - S(state.dpi, 24);
+        const int track = barH > 0 ? barH : S(state.dpi, 26);
+        int barX = barLeft;
+        for (const int v : bars) {
+            const int clamped = v < 0 ? 0 : (v > 100 ? 100 : v);
+            const int h = track * clamped / 100;
+            if (h > 0) {
+                RECT bar{ barX, base - h, barX + barW, base };
+                HBRUSH brush = CreateSolidBrush(gColor[BrAccent]);
+                FillRect(dc, &bar, brush);
+                DeleteObject(brush);
+            }
+            barX += slot;
+        }
+    }
+    if (!stats.empty()) {
+        RECT statsRc = tipRc;
+        statsRc.top = tipRc.bottom - S(state.dpi, 24);
+        statsRc.bottom = tipRc.bottom - S(state.dpi, 4);
+        const std::wstring wstats(stats.begin(), stats.end());
+        drawLabel(dc, state.smallFont, wstats.c_str(), statsRc, gColor[BrMuted], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+}
+
+void drawPresets(HWND hwnd, GuiState& state, HDC dc)
+{
+    (void)hwnd;
+    const RECT track = state.pillRowRect;
+    if (track.right <= track.left) return;
+    const ProfileEntry* current = selectedProfile(state.profile);
+    const std::vector<GuiPill> pills = guiPresetPills(state.entries, current ? current->name : std::string());
+    if (pills.empty()) return;
+    const int dpi = state.dpi;
+    drawRoundRect(dc, track, S(dpi, 9), BrInput, true, BrHairline, 1);
+    const int inset = S(dpi, 3);
+    const int n = static_cast<int>(pills.size());
+    const int segW = (track.right - track.left - inset * 2) / n;
     state.pillRects.assign(pills.size(), RECT{ 0, 0, 0, 0 });
-    int activeCenter = -1;
-    for (size_t i = 0; i < pills.size(); ++i) {
-        SIZE sz{};
-        const std::wstring wtext = toWide(pills[i].label);
-        HGDIOBJ oldFont = state.bodyFont ? SelectObject(dc, state.bodyFont) : nullptr;
-        GetTextExtentPoint32W(dc, wtext.c_str(), static_cast<int>(wtext.size()), &sz);
-        if (oldFont) SelectObject(dc, oldFont);
-        const int pw = sz.cx + S(state.dpi, 24);
-        if (px + pw > left + contentWidth) break;
-        RECT pill{ px, pillY, px + pw, pillY + pillH };
-        const bool active = pills[i].active;
-        const bool hover = static_cast<int>(i) == state.hoverPill;
-        drawRoundRect(dc, pill, S(state.dpi, 12), active ? BrAccent : (hover ? BrSurfaceHover : BrSurface),
-            true, active ? BrAccent : BrHairline, 1);
-        drawLabel(dc, state.bodyFont, wtext.c_str(), pill,
-            active ? gColor[BrWindow] : gColor[BrText], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        if (i < state.pillRects.size()) state.pillRects[i] = pill;
-        if (active) activeCenter = (pill.left + pill.right) / 2;
-        px += pw + pillGap;
+    int activeIndex = -1;
+    for (int i = 0; i < n; ++i) {
+        RECT seg{ track.left + inset + i * segW, track.top + inset, track.left + inset + (i + 1) * segW, track.bottom - inset };
+        if (i == n - 1) seg.right = track.right - inset;
+        state.pillRects[static_cast<size_t>(i)] = seg;
+        if (pills[static_cast<size_t>(i)].active) activeIndex = i;
     }
-    if (activeCenter >= 0) notePillTarget(state, activeCenter);
+    if (activeIndex >= 0) {
+        const RECT& target = state.pillRects[static_cast<size_t>(activeIndex)];
+        notePillTarget(state, target.left, target.right - target.left);
+        const int ax = static_cast<int>(state.pillBarX + 0.5);
+        const int aw = static_cast<int>(state.pillBarW + 0.5);
+        RECT active{ ax, track.top + inset, ax + aw, track.bottom - inset };
+        drawRoundRect(dc, active, S(dpi, 7), BrAccent, false, BrHairline, 1);
+    }
+    for (int i = 0; i < n; ++i) {
+        const bool active = pills[static_cast<size_t>(i)].active;
+        const bool hover = i == state.hoverPill;
+        if (hover && !active) drawRoundRect(dc, state.pillRects[static_cast<size_t>(i)], S(dpi, 7), BrSurfaceHover, false, BrHairline, 1);
+        const std::wstring wtext = toWide(pills[static_cast<size_t>(i)].label);
+        drawLabel(dc, state.smallFont, wtext.c_str(), state.pillRects[static_cast<size_t>(i)],
+            active ? gColor[BrOnAccent] : (hover ? gColor[BrText] : gColor[BrMuted]),
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
 }
 
 enum ButtonRole {
@@ -1180,6 +1405,7 @@ ButtonRole roleFor(int id)
     case kIdUpdateApply:
         return RolePrimary;
     case kIdClean:
+    case kIdRestore:
         return RoleDanger;
     case kIdExit:
         return RoleGhost;
@@ -1199,15 +1425,19 @@ void drawButton(const DRAWITEMSTRUCT* item, const GuiState& state)
 {
     HDC dc = item->hDC;
     const RECT full = item->rcItem;
-    FillRect(dc, &full, gBrush[BrWindow]);
     const int dpi = state.dpi;
-    const ButtonRole role = roleFor(static_cast<int>(item->CtlID));
+    const int id = static_cast<int>(item->CtlID);
+    const ButtonRole role = roleFor(id);
+    FillRect(dc, &full, gBrush[role == RoleGhost ? BrWindow : BrSurface]);
     const bool disabled = (item->itemState & ODS_DISABLED) != 0;
     const bool pressed = (item->itemState & ODS_SELECTED) != 0;
     const bool focused = (item->itemState & ODS_FOCUS) != 0;
     const bool hover = !disabled && cursorOver(item->hwndItem);
+    const unsigned long long now = GetTickCount64();
+    const bool armed = !disabled && ((id == kIdRestore && confirmWindowOpen(state.restoreArmTick, now, kConfirmWindowMs))
+        || (id == kIdClean && confirmWindowOpen(state.cleanArmTick, now, kConfirmWindowMs)));
 
-    BrushId fill = BrSurface;
+    BrushId fill = BrSurfaceRaised;
     BrushId border = BrHairline;
     BrushId text = BrText;
     if (role == RolePrimary) {
@@ -1222,46 +1452,27 @@ void drawButton(const DRAWITEMSTRUCT* item, const GuiState& state)
         }
     } else if (role == RoleSecondary) {
         if (disabled) {
-            fill = BrDisabled;
+            fill = BrInput;
             border = BrHairline;
             text = BrMutedDisabled;
         } else {
-            fill = hover ? BrSurfaceHover : BrSurface;
+            fill = hover ? BrSurfaceHover : BrSurfaceRaised;
             border = hover ? BrBorderHover : BrHairline;
             text = BrText;
         }
     } else if (role == RoleDanger) {
         if (disabled) {
-            fill = BrWindow;
+            fill = BrInput;
             border = BrHairline;
             text = BrMutedDisabled;
+        } else if (armed) {
+            fill = BrDanger;
+            border = BrDanger;
+            text = BrWindow;
         } else {
-            // 1.60: an armed destructive button paints filled danger until the
-            // second click or the window closes.
-            const bool armedRestore = roleFor(static_cast<int>(item->CtlID)) == RoleDanger &&
-                                      confirmWindowOpen(state.restoreArmTick, GetTickCount64(), kConfirmWindowMs);
-            const bool armedClean = roleFor(static_cast<int>(item->CtlID)) == RoleDanger &&
-                                    confirmWindowOpen(state.cleanArmTick, GetTickCount64(), kConfirmWindowMs);
-            const bool armed = (state.restoreArmTick != 0 || state.cleanArmTick != 0) &&
-                               (armedRestore || armedClean) &&
-                               (item->CtlID == kIdRestore || item->CtlID == kIdClean);
-            if (armed) {
-                const bool whichRestore = item->CtlID == kIdRestore;
-                const unsigned long long armTick = whichRestore ? state.restoreArmTick : state.cleanArmTick;
-                if (confirmWindowOpen(armTick, GetTickCount64(), kConfirmWindowMs)) {
-                    fill = BrDanger;
-                    border = BrDanger;
-                    text = BrWindow;
-                } else {
-                    fill = hover ? BrDangerSubtle : BrWindow;
-                    border = hover ? BrDanger : BrHairline;
-                    text = BrDanger;
-                }
-            } else {
-                fill = hover ? BrDangerSubtle : BrWindow;
-                border = hover ? BrDanger : BrHairline;
-                text = BrDanger;
-            }
+            fill = hover ? BrDangerSubtle : BrSurfaceRaised;
+            border = hover ? BrDanger : BrHairline;
+            text = BrDanger;
         }
     } else {
         if (disabled) {
@@ -1269,7 +1480,7 @@ void drawButton(const DRAWITEMSTRUCT* item, const GuiState& state)
             border = BrWindow;
             text = BrMutedDisabled;
         } else {
-            fill = hover ? BrSurface : BrWindow;
+            fill = hover ? BrSurfaceHover : BrWindow;
             border = hover ? BrHairline : BrWindow;
             text = hover ? BrText : BrMuted;
         }
@@ -1280,51 +1491,34 @@ void drawButton(const DRAWITEMSTRUCT* item, const GuiState& state)
         body.top += S(dpi, 1);
         if (body.bottom > full.bottom) body.bottom = full.bottom;
     }
-    if (state.glassTheme) {
-        drawRoundRect(dc, body, S(dpi, 8), fill, true, border, 1);
-        if (role == RolePrimary && !disabled) {
-            RECT bar = body;
-            bar.left += S(dpi, 1); bar.right -= S(dpi, 1); bar.top += 1;
-            bar.bottom = body.top + S(dpi, 3);
-            HBRUSH hi = CreateSolidBrush(RGB(std::min(255, static_cast<int>(GetRValue(gColor[fill])) + 40),
-                std::min(255, static_cast<int>(GetGValue(gColor[fill])) + 40),
-                std::min(255, static_cast<int>(GetBValue(gColor[fill])) + 40)));
-            FillRect(dc, &bar, hi);
-            DeleteObject(hi);
-        }
-        wchar_t textBuffer[128]{};
-        GetWindowTextW(item->hwndItem, textBuffer, static_cast<int>(sizeof(textBuffer) / sizeof(textBuffer[0])));
-        RECT tr = body;
-        if (pressed && !disabled) OffsetRect(&tr, 0, S(dpi, 1));
-        const COLORREF labelColor = (role == RolePrimary && !disabled) ? gColor[BrOnAccent] : gColor[text];
-        drawLabel(dc, state.bodyFont, textBuffer, tr, labelColor, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        if (focused && !disabled) {
-            RECT ring = full;
-            InflateRect(&ring, -S(dpi, 3), -S(dpi, 3));
-            HPEN pen = CreatePen(PS_SOLID, std::max(1, S(dpi, 2)), gColor[BrAccent]);
-            HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-            HGDIOBJ oldPen = SelectObject(dc, pen);
-            RoundRect(dc, ring.left, ring.top, ring.right, ring.bottom, S(dpi, 6) * 2, S(dpi, 6) * 2);
-            SelectObject(dc, oldPen); SelectObject(dc, oldBrush);
-            DeleteObject(pen);
-        }
-        return;
+    drawRoundRect(dc, body, S(dpi, 9), fill, true, border, 1);
+    if (state.glassTheme && role == RolePrimary && !disabled) {
+        RECT bar = body;
+        bar.left += S(dpi, 1);
+        bar.right -= S(dpi, 1);
+        bar.top += 1;
+        bar.bottom = body.top + S(dpi, 3);
+        HBRUSH hi = CreateSolidBrush(RGB(std::min(255, static_cast<int>(GetRValue(gColor[fill])) + 40),
+            std::min(255, static_cast<int>(GetGValue(gColor[fill])) + 40),
+            std::min(255, static_cast<int>(GetBValue(gColor[fill])) + 40)));
+        FillRect(dc, &bar, hi);
+        DeleteObject(hi);
     }
-    drawRoundRect(dc, body, S(dpi, 6), fill, true, border, 1);
-
     wchar_t textBuffer[128]{};
     GetWindowTextW(item->hwndItem, textBuffer, static_cast<int>(sizeof(textBuffer) / sizeof(textBuffer[0])));
     RECT tr = body;
     if (pressed && !disabled) OffsetRect(&tr, 0, S(dpi, 1));
-    drawLabel(dc, state.bodyFont, textBuffer, tr, gColor[text], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
+    const COLORREF labelColor = (role == RolePrimary && !disabled) ? gColor[BrOnAccent]
+        : (role == RoleDanger && armed ? gColor[BrWindow] : gColor[text]);
+    HFONT font = (role == RolePrimary) ? state.strongFont : state.bodyFont;
+    drawLabel(dc, font, textBuffer, tr, labelColor, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     if (focused && !disabled) {
         RECT ring = full;
-        InflateRect(&ring, -S(dpi, 3), -S(dpi, 3));
+        InflateRect(&ring, -S(dpi, 2), -S(dpi, 2));
         HPEN pen = CreatePen(PS_SOLID, std::max(1, S(dpi, 2)), gColor[BrAccent]);
         HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
         HGDIOBJ oldPen = SelectObject(dc, pen);
-        RoundRect(dc, ring.left, ring.top, ring.right, ring.bottom, S(dpi, 4) * 2, S(dpi, 4) * 2);
+        RoundRect(dc, ring.left, ring.top, ring.right, ring.bottom, S(dpi, 7) * 2, S(dpi, 7) * 2);
         SelectObject(dc, oldPen);
         SelectObject(dc, oldBrush);
         DeleteObject(pen);
@@ -1335,7 +1529,7 @@ void drawCheckbox(const DRAWITEMSTRUCT* item, const GuiState& state)
 {
     HDC dc = item->hDC;
     const RECT full = item->rcItem;
-    FillRect(dc, &full, gBrush[BrWindow]);
+    FillRect(dc, &full, gBrush[BrSurface]);
     const int dpi = state.dpi;
     const bool disabled = (item->itemState & ODS_DISABLED) != 0;
     const bool focused = (item->itemState & ODS_FOCUS) != 0;
@@ -1348,7 +1542,7 @@ void drawCheckbox(const DRAWITEMSTRUCT* item, const GuiState& state)
 
     BrushId fill = checked ? (disabled ? BrAccentDisabled : BrAccent) : BrInput;
     BrushId border = checked ? (disabled ? BrAccentDisabled : BrAccent) : (hover ? BrAccent : BrHairline);
-    drawRoundRect(dc, box, S(dpi, 4), fill, true, border, 1);
+    drawRoundRect(dc, box, S(dpi, 5), fill, true, border, 1);
 
     if (checked) {
         HPEN pen = CreatePen(PS_SOLID, std::max(2, S(dpi, 2)), gColor[BrOnAccent]);
@@ -1379,35 +1573,110 @@ void drawCheckbox(const DRAWITEMSTRUCT* item, const GuiState& state)
     GetWindowTextW(item->hwndItem, label, static_cast<int>(sizeof(label) / sizeof(label[0])));
     RECT tr{ box.right + S(dpi, 10), full.top, full.right, full.bottom };
     drawLabel(dc, state.bodyFont, label, tr, gColor[disabled ? BrMutedDisabled : BrText],
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+}
+
+int summaryChipWidth(HDC dc, HFONT font, const std::wstring& text, int dpi)
+{
+    HGDIOBJ old = font ? SelectObject(dc, font) : nullptr;
+    SIZE sz{};
+    GetTextExtentPoint32W(dc, text.c_str(), static_cast<int>(text.size()), &sz);
+    if (old) SelectObject(dc, old);
+    return S(dpi, 7) + S(dpi, 6) + S(dpi, 5) + sz.cx + S(dpi, 7);
+}
+
+int summaryHeightFor(HDC dc, const GuiState& state, int width)
+{
+    const int dpi = state.dpi;
+    int h = S(dpi, 22);
+    if (!state.summaryHasProfile) {
+        h += S(dpi, 24) + S(dpi, 8);
+    } else {
+        const std::vector<GuiToggle> toggles = guiSummaryToggles(state.summaryOptions);
+        std::vector<int> widths;
+        for (const GuiToggle& t : toggles) widths.push_back(summaryChipWidth(dc, state.smallFont, toWide(t.label), dpi));
+        const int rows = guiChipRows(widths, S(dpi, 4), width);
+        h += rows * S(dpi, 22) + (rows > 0 ? rows - 1 : 0) * S(dpi, 4) + S(dpi, 8);
+    }
+    h += S(dpi, 16);
+    return h;
 }
 
 void drawSummary(const DRAWITEMSTRUCT* item, const GuiState& state)
 {
     HDC dc = item->hDC;
     const RECT r = item->rcItem;
-    FillRect(dc, &r, gBrush[BrWindow]);
-    RECT card = r;
-    InflateRect(&card, -1, -1);
-    drawRoundRect(dc, card, S(state.dpi, 10), BrSurface, true, BrHairline, 1);
-    // 1.29: accent stripe + two-line hierarchy (what runs in bright text, where the backup goes in muted).
-    const int stripeW = S(state.dpi, 3);
-    RECT stripe{ card.left + S(state.dpi, 10), card.top + S(state.dpi, 9), card.left + S(state.dpi, 10) + stripeW, card.bottom - S(state.dpi, 9) };
-    drawRoundRect(dc, stripe, S(state.dpi, 2), BrAccent, false, BrHairline, 1);
-    wchar_t text[1024]{};
-    GetWindowTextW(item->hwndItem, text, static_cast<int>(sizeof(text) / sizeof(text[0])));
-    const std::wstring all(text);
-    const size_t nl = all.find(L"\r\n");
-    const std::wstring first = nl == std::wstring::npos ? all : all.substr(0, nl);
-    const std::wstring second = nl == std::wstring::npos ? std::wstring() : all.substr(nl + 2);
-    RECT tr = card;
-    tr.left += S(state.dpi, 22);
-    tr.right -= S(state.dpi, 10);
-    tr.top += S(state.dpi, 9);
-    drawLabel(dc, state.bodyFont, first.c_str(), tr, gColor[BrText], DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
-    RECT tr2 = tr;
-    tr2.top += S(state.dpi, 21);
-    drawLabel(dc, state.bodyFont, second.c_str(), tr2, gColor[BrMuted], DT_LEFT | DT_TOP | DT_SINGLELINE | DT_PATH_ELLIPSIS);
+    FillRect(dc, &r, gBrush[BrSurface]);
+    const int dpi = state.dpi;
+    RECT labelRc{ r.left, r.top, r.left + S(dpi, 120), r.top + S(dpi, 18) };
+    drawLabel(dc, state.smallFont, L"This run", labelRc, gColor[BrMuted], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    if (state.summaryDry) {
+        const std::wstring dryText = L"dry run";
+        SIZE sz{};
+        HGDIOBJ old = state.smallFont ? SelectObject(dc, state.smallFont) : nullptr;
+        GetTextExtentPoint32W(dc, dryText.c_str(), static_cast<int>(dryText.size()), &sz);
+        if (old) SelectObject(dc, old);
+        const int pw = sz.cx + S(dpi, 14);
+        RECT pill{ r.right - pw, r.top, r.right, r.top + S(dpi, 18) };
+        drawRoundRect(dc, pill, S(dpi, 9), BrSurfaceRaised, true, BrWarning, 1);
+        drawLabel(dc, state.smallFont, dryText.c_str(), pill, gColor[BrWarning], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+    int y = r.top + S(dpi, 22);
+    if (!state.summaryHasProfile) {
+        RECT msg{ r.left, y, r.right, y + S(dpi, 24) };
+        drawLabel(dc, state.bodyFont, L"Pick a profile to see what changes.", msg, gColor[BrMuted], DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        y += S(dpi, 24);
+    } else {
+        const std::vector<GuiToggle> toggles = guiSummaryToggles(state.summaryOptions);
+        const int chipH = S(dpi, 22);
+        const int gap = S(dpi, 4);
+        const int dot = S(dpi, 6);
+        int x = r.left;
+        for (const GuiToggle& t : toggles) {
+            const std::wstring wtext = toWide(t.label);
+            const int cw = summaryChipWidth(dc, state.smallFont, wtext, dpi);
+            if (x > r.left && x + cw > r.right) {
+                x = r.left;
+                y += chipH + gap;
+            }
+            RECT chip{ x, y, x + cw, y + chipH };
+            if (t.on) drawRoundRect(dc, chip, S(dpi, 7), BrAccentSubtle, true, BrAccent, 1);
+            else drawRoundRect(dc, chip, S(dpi, 7), BrInput, true, BrHairline, 1);
+            const int dx = chip.left + S(dpi, 7);
+            const int dy = chip.top + (chipH - dot) / 2;
+            if (t.on) {
+                HGDIOBJ ob = SelectObject(dc, gBrush[BrAccent]);
+                HGDIOBJ op = SelectObject(dc, GetStockObject(NULL_PEN));
+                Ellipse(dc, dx, dy, dx + dot, dy + dot);
+                SelectObject(dc, op);
+                SelectObject(dc, ob);
+            } else {
+                HPEN pen = CreatePen(PS_SOLID, 1, gColor[BrFaint]);
+                HGDIOBJ op = SelectObject(dc, pen);
+                HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+                Ellipse(dc, dx, dy, dx + dot, dy + dot);
+                SelectObject(dc, ob);
+                SelectObject(dc, op);
+                DeleteObject(pen);
+            }
+            RECT tr{ dx + dot + S(dpi, 5), chip.top, chip.right - S(dpi, 7), chip.bottom };
+            drawLabel(dc, state.smallFont, wtext.c_str(), tr, gColor[t.on ? BrAccent : BrFaint], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            x += cw + gap;
+        }
+        y += chipH + S(dpi, 8);
+    }
+    const int dot = S(dpi, 6);
+    const int dy = y + (S(dpi, 16) - dot) / 2;
+    HGDIOBJ ob = SelectObject(dc, gBrush[state.summaryBackup ? BrSuccess : BrMuted]);
+    HGDIOBJ op = SelectObject(dc, GetStockObject(NULL_PEN));
+    Ellipse(dc, r.left, dy, r.left + dot, dy + dot);
+    SelectObject(dc, op);
+    SelectObject(dc, ob);
+    const std::wstring backupText = state.summaryBackup
+        ? L"Backup present  " + toWide(state.summaryBackupPath)
+        : std::wstring(L"No backup yet  one is written before the first spoof");
+    RECT br{ r.left + dot + S(dpi, 7), y, r.right, y + S(dpi, 16) };
+    drawLabel(dc, state.smallFont, backupText.c_str(), br, gColor[BrMuted], DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS);
 }
 
 void drawComboItem(const DRAWITEMSTRUCT* item, const GuiState& state)
@@ -1441,8 +1710,150 @@ void drawComboItem(const DRAWITEMSTRUCT* item, const GuiState& state)
     }
     FillRect(dc, &r, gBrush[bg]);
     RECT tr = r;
-    InflateRect(&tr, -S(state.dpi, 8), 0);
+    InflateRect(&tr, -S(state.dpi, 10), 0);
     drawLabel(dc, state.bodyFont, text, tr, gColor[fg], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+}
+
+void drawRecentRuns(HDC dc, const GuiState& state)
+{
+    const int dpi = state.dpi;
+    if (state.recentEmptyRect.right > state.recentEmptyRect.left) {
+        const RECT r = state.recentEmptyRect;
+        RECT t1{ r.left, r.top, r.right, r.top + S(dpi, 20) };
+        drawLabel(dc, state.bodyFont, L"No runs yet", t1, gColor[BrText], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        RECT t2{ r.left, r.top + S(dpi, 20), r.right, r.bottom };
+        drawLabel(dc, state.smallFont, L"Spoof, restore and clean runs show up here.", t2, gColor[BrMuted], DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        return;
+    }
+    const int count = static_cast<int>(state.recentRowRects.size());
+    for (int i = 0; i < count; ++i) {
+        const RECT& row = state.recentRowRects[static_cast<size_t>(i)];
+        if (state.recentRuns.empty()) break;
+        const size_t idx = state.recentRuns.size() - 1 - static_cast<size_t>(i);
+        if (idx >= state.recentRuns.size()) break;
+        const SpoofHistoryEntry& e = state.recentRuns[idx];
+        const int tone = guiRunTone(e.action);
+        const BrushId b = brushForTone(tone);
+        const int dot = S(dpi, 7);
+        const int dy = row.top + (row.bottom - row.top - dot) / 2;
+        HGDIOBJ ob = SelectObject(dc, gBrush[b]);
+        HGDIOBJ op = SelectObject(dc, GetStockObject(NULL_PEN));
+        Ellipse(dc, row.left, dy, row.left + dot, dy + dot);
+        SelectObject(dc, op);
+        SelectObject(dc, ob);
+        const std::wstring action = toWide(historyActionLabel(e.action));
+        const std::wstring profile = e.profile.empty() ? std::wstring() : L"  " + toWide(e.profile);
+        const std::wstring time = toWide(guiRunTimeLabel(e.timestamp));
+        SIZE tsz{};
+        HGDIOBJ old = state.smallFont ? SelectObject(dc, state.smallFont) : nullptr;
+        GetTextExtentPoint32W(dc, time.c_str(), static_cast<int>(time.size()), &tsz);
+        if (old) SelectObject(dc, old);
+        RECT tr{ row.left + dot + S(dpi, 8), row.top, row.right - tsz.cx - S(dpi, 10), row.bottom };
+        drawLabel(dc, state.bodyFont, action.c_str(), tr, gColor[BrText], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        SIZE asz{};
+        old = state.bodyFont ? SelectObject(dc, state.bodyFont) : nullptr;
+        GetTextExtentPoint32W(dc, action.c_str(), static_cast<int>(action.size()), &asz);
+        if (old) SelectObject(dc, old);
+        if (!profile.empty()) {
+            RECT pr{ tr.left + asz.cx + S(dpi, 8), row.top, row.right - tsz.cx - S(dpi, 10), row.bottom };
+            if (pr.right > pr.left) drawLabel(dc, state.smallFont, profile.c_str(), pr, gColor[BrMuted], DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+        RECT timeRc{ row.right - tsz.cx, row.top, row.right, row.bottom };
+        drawLabel(dc, state.smallFont, time.c_str(), timeRc, gColor[BrMuted], DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        if (i + 1 < count) {
+            RECT sep{ row.left, row.bottom - 1, row.right, row.bottom };
+            FillRect(dc, &sep, gBrush[BrHairline]);
+        }
+    }
+}
+
+void drawLogArea(HDC dc, const GuiState& state)
+{
+    const int dpi = state.dpi;
+    if (state.logRect.right > state.logRect.left) {
+        drawRoundRect(dc, state.logRect, S(dpi, 8), BrInput, true, BrHairline, 1);
+        if (state.logEmpty) {
+            const RECT r = state.logRect;
+            const int cx = (r.left + r.right) / 2;
+            const int cy = (r.top + r.bottom) / 2;
+            const int gw = S(dpi, 34), gh = S(dpi, 24);
+            RECT g{ cx - gw / 2, cy - S(dpi, 44), cx + gw / 2, cy - S(dpi, 44) + gh };
+            drawRoundRect(dc, g, S(dpi, 6), BrSurface, true, BrHairline, 1);
+            drawLabel(dc, state.smallFont, L">_", g, gColor[BrAccent], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            RECT t1{ r.left + S(dpi, 12), cy - S(dpi, 12), r.right - S(dpi, 12), cy + S(dpi, 8) };
+            drawLabel(dc, state.strongFont, L"No output yet", t1, gColor[BrText], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            RECT t2{ r.left + S(dpi, 12), cy + S(dpi, 8), r.right - S(dpi, 12), cy + S(dpi, 28) };
+            drawLabel(dc, state.smallFont, L"Run Preview or Spoof now to see each change here.", t2, gColor[BrMuted], DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+    }
+    if (state.logStatusRect.right > state.logStatusRect.left) {
+        const std::wstring left = toWide(std::to_string(state.logLineCount) + (state.logLineCount == 1 ? " line" : " lines"));
+        drawLabel(dc, state.smallFont, left.c_str(), state.logStatusRect, gColor[BrMuted], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        const std::wstring right = L"auto-scroll";
+        SIZE sz{};
+        HGDIOBJ old = state.smallFont ? SelectObject(dc, state.smallFont) : nullptr;
+        GetTextExtentPoint32W(dc, right.c_str(), static_cast<int>(right.size()), &sz);
+        if (old) SelectObject(dc, old);
+        RECT rr{ state.logStatusRect.right - sz.cx, state.logStatusRect.top, state.logStatusRect.right, state.logStatusRect.bottom };
+        drawLabel(dc, state.smallFont, right.c_str(), rr, gColor[BrMuted], DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        const int dot = S(dpi, 6);
+        const int dx = rr.left - S(dpi, 8) - dot;
+        const int dy = state.logStatusRect.top + (state.logStatusRect.bottom - state.logStatusRect.top - dot) / 2;
+        HGDIOBJ ob = SelectObject(dc, gBrush[BrAccent]);
+        HGDIOBJ op = SelectObject(dc, GetStockObject(NULL_PEN));
+        Ellipse(dc, dx, dy, dx + dot, dy + dot);
+        SelectObject(dc, op);
+        SelectObject(dc, ob);
+    }
+}
+
+void drawScrollbar(HDC dc, const GuiState& state)
+{
+    if (state.maxScroll <= 0 || state.scrollTrack.bottom <= state.scrollTrack.top) return;
+    const int dpi = state.dpi;
+    drawRoundRect(dc, state.scrollTrack, S(dpi, 3), BrInput, false, BrHairline, 1);
+    const bool hot = state.hoverScroll || state.scrollDragging;
+    drawRoundRect(dc, state.scrollThumb, S(dpi, 3), hot ? BrAccent : BrHairlineStrong, false, BrHairline, 1);
+}
+
+void drawFooter(HDC dc, const GuiState& state)
+{
+    if (state.footerTop <= 0) return;
+    RECT band{ 0, state.footerTop, 10000, state.clientHeight > state.footerTop ? state.clientHeight : state.footerTop + 1 };
+    FillRect(dc, &band, gBrush[BrWindow]);
+    if (state.footerLineRect.right > state.footerLineRect.left) {
+        FillRect(dc, &state.footerLineRect, gBrush[BrHairline]);
+    }
+    if (state.footerNoteRect.right > state.footerNoteRect.left) {
+        drawLabel(dc, state.smallFont, L"Some changes take effect after a reboot.", state.footerNoteRect, gColor[BrMuted],
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+}
+
+void drawOutputActivity(HDC dc, const GuiState& state)
+{
+    if (!state.activityTick || state.outputCardRect.right <= state.outputCardRect.left) return;
+    const unsigned long long elapsed = GetTickCount64() - state.activityTick;
+    if (elapsed >= 900) return;
+    const int dpi = state.dpi;
+    SIZE tsz{};
+    HGDIOBJ old = state.strongFont ? SelectObject(dc, state.strongFont) : nullptr;
+    GetTextExtentPoint32W(dc, L"Output", 6, &tsz);
+    if (old) SelectObject(dc, old);
+    const int dot = S(dpi, 7);
+    const int x = state.outputCardRect.left + S(dpi, 16) + tsz.cx + S(dpi, 10);
+    const int y = state.outputCardRect.top + S(dpi, 20) - dot / 2;
+    const double t = static_cast<double>(elapsed) / 900.0;
+    const int r = static_cast<int>(GetRValue(gColor[BrAccent]) * (1.0 - t) + GetRValue(gColor[BrMuted]) * t);
+    const int g = static_cast<int>(GetGValue(gColor[BrAccent]) * (1.0 - t) + GetGValue(gColor[BrMuted]) * t);
+    const int b = static_cast<int>(GetBValue(gColor[BrAccent]) * (1.0 - t) + GetBValue(gColor[BrMuted]) * t);
+    HBRUSH brush = CreateSolidBrush(RGB(r, g, b));
+    HGDIOBJ ob = SelectObject(dc, brush);
+    HGDIOBJ op = SelectObject(dc, GetStockObject(NULL_PEN));
+    Ellipse(dc, x, y, x + dot, y + dot);
+    SelectObject(dc, op);
+    SelectObject(dc, ob);
+    DeleteObject(brush);
 }
 
 void layout(HWND hwnd, GuiState& state, int width, int height, int scale);
@@ -1554,6 +1965,22 @@ void saveUiSettings(bool advanced, bool rgb)
     if (out) out << (advanced ? "advanced" : "simple") << "\n" << (rgb ? "rgb" : "norgb") << "\n" << (gGlassTheme ? "glass" : "classic") << "\n" << (gStreamProof ? "stream" : "nostream") << "\n" << guiAccentName(gAccentIndex) << "\n";
 }
 
+void refreshRecentRuns(GuiState& state)
+{
+    if (state.demoRuns) {
+        state.recentRuns = state.demoRunEntries;
+        return;
+    }
+    std::ifstream in(widen(spoofHistoryPath()));
+    std::vector<SpoofHistoryEntry> entries;
+    if (in) {
+        std::stringstream buffer;
+        buffer << in.rdbuf();
+        entries = parseSpoofHistory(buffer.str());
+    }
+    state.recentRuns = entries;
+}
+
 void updateSummaryAndControls(HWND hwnd, GuiState& state)
 {
     const ProfileEntry* entry = selectedProfile(state.profile);
@@ -1563,6 +1990,13 @@ void updateSummaryAndControls(HWND hwnd, GuiState& state)
     const std::string backupPath = defaultBackupPath();
     state.backupExists = backupExists;
     state.adminFlag = isAdmin();
+    state.summaryHasProfile = entry != nullptr;
+    state.summaryDry = dry;
+    state.summaryOptions = entry ? entry->options : SpoofOptions{};
+    state.summaryOptions.dryRun = dry;
+    state.summaryBackup = backupExists;
+    state.summaryBackupPath = backupPath;
+    refreshRecentRuns(state);
     if (state.summary) {
         std::string summary;
         if (entry) {
@@ -1602,7 +2036,7 @@ void updateSummaryAndControls(HWND hwnd, GuiState& state)
     show(state.btnMasked, adv);
     show(state.btnSaveLog, adv);
     show(state.btnSaveReport, adv);
-    show(state.btnElevate, adv);
+    show(state.btnElevate, adv && !state.adminFlag);
     // 1.27: panels live in Advanced view; Simple stays exactly as 1.24-1.26 had it.
     show(state.rotateToggle, adv);
     show(state.rotateHours, adv);
@@ -1612,6 +2046,7 @@ void updateSummaryAndControls(HWND hwnd, GuiState& state)
     show(state.verifyStatus, adv); // 1.28
     show(state.btnExportCsv, adv); // 1.29
     show(state.btnDoctor, adv); // 1.38
+    show(state.btnStream, adv); // 1.53
     show(state.slotCombo, adv);
     show(state.btnSlotSave, adv);
     show(state.btnSlotRestore, adv);
@@ -1684,6 +2119,7 @@ void runVerifyNow(HWND hwnd, GuiState& state)
         for (const VerifyDrift& d : drift) appendLog(state.log, "  " + verifyLine(d));
     }
     refreshVerifyStatus(state);
+    state.activityTick = GetTickCount64();
 }
 
 // 1.46: shared doctor run used by the button and the doctor chip click.
@@ -1701,6 +2137,7 @@ void runDoctorNow(HWND hwnd, GuiState& state)
     appendLog(state.log, "  => " + doctorVerdict(passed, static_cast<int>(checks.size())));
     state.doctorChip = doctorChipLine(passed, static_cast<int>(checks.size())); // 1.46
     saveDoctorStamp(passed, static_cast<int>(checks.size())); // 1.48
+    state.activityTick = GetTickCount64();
 }
 
 void runAction(HWND hwnd, GuiState& state, const std::string& kind)
@@ -1807,6 +2244,7 @@ void runAction(HWND hwnd, GuiState& state, const std::string& kind)
         if (!applyUpdate(info, message)) appendLog(state.log, "[update] " + message);
         else appendLog(state.log, "[update] " + message + " - restart spectre to use it");
     }
+    state.activityTick = GetTickCount64();
     updateSummaryAndControls(hwnd, state);
 }
 
@@ -1849,13 +2287,23 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (FAILED(DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark)))) {
             DwmSetWindowAttribute(hwnd, 19, &dark, sizeof(dark));
         }
+        // 1.67: blend the title bar with the ink window and round the corners on Win11.
+        const COLORREF captionColor = gColor[BrWindow];
+        DwmSetWindowAttribute(hwnd, 35, &captionColor, sizeof(captionColor));
+        const COLORREF captionText = gColor[BrText];
+        DwmSetWindowAttribute(hwnd, 36, &captionText, sizeof(captionText));
+        const DWORD cornerPref = 2; // DWMWCP_ROUND
+        DwmSetWindowAttribute(hwnd, 33, &cornerPref, sizeof(cornerPref));
         allowDarkWindow(hwnd);
 
         auto make = [&](const wchar_t* cls, const wchar_t* text, DWORD style, int id) {
             HWND child = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0, hwnd,
                 reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
             if (child) {
-                HFONT font = (id == kIdTitle) ? state->titleFont : state->bodyFont;
+                HFONT font = state->bodyFont;
+                if (id == kIdTitle) font = state->titleFont;
+                else if (id == kIdLog) font = state->logFont;
+                else if (id == kIdRotateStatus || id == kIdVerifyStatus || id == kIdSlotStatus) font = state->smallFont;
                 SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
             }
             return child;
@@ -1927,7 +2375,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         // 1.28: verify panel.
         state->btnVerifyNow = make(L"BUTTON", L"Verify now",
             BS_OWNERDRAW | WS_TABSTOP, kIdVerifyNow);
-        state->verifyStatus = make(L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE | SS_ENDELLIPSIS, kIdVerifyStatus);
+        state->verifyStatus = make(L"STATIC", L"", SS_RIGHT | SS_CENTERIMAGE | SS_ENDELLIPSIS, kIdVerifyStatus);
         state->btnExportCsv = make(L"BUTTON", L"Export history CSV",
             BS_OWNERDRAW | WS_TABSTOP, kIdExportCsv); // 1.29
         state->btnDoctor = make(L"BUTTON", L"Run doctor",
@@ -1955,7 +2403,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 cf.dwMask = CFM_COLOR | CFM_FACE | CFM_SIZE;
                 cf.crTextColor = gColor[BrText];
                 cf.yHeight = MulDiv(9, state->dpi, 1) * 20 / 72;
-                for (size_t i = 0; i < 9; ++i) cf.szFaceName[i] = L"Segoe UI"[i];
+                lstrcpynW(cf.szFaceName, logFaceName(), LF_FACESIZE);
                 SendMessageW(state->log, EM_SETCHARFORMAT, SCF_ALL, reinterpret_cast<LPARAM>(&cf));
                 SendMessageW(state->log, EM_SETCHARFORMAT, SCF_DEFAULT, reinterpret_cast<LPARAM>(&cf));
                 SendMessageW(state->log, EM_SETEDITSTYLE, SES_EXTENDBACKCOLOR, SES_EXTENDBACKCOLOR);
@@ -1976,8 +2424,23 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (state->profile) {
             SendMessageW(state->profile, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1),
-                static_cast<LPARAM>(S(state->dpi, 26)));
-            SendMessageW(state->profile, CB_SETITEMHEIGHT, 0, static_cast<LPARAM>(S(state->dpi, 26)));
+                static_cast<LPARAM>(S(state->dpi, 30)));
+            SendMessageW(state->profile, CB_SETITEMHEIGHT, 0, static_cast<LPARAM>(S(state->dpi, 30)));
+        }
+        if (state->rotateHours) {
+            SendMessageW(state->rotateHours, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1),
+                static_cast<LPARAM>(S(state->dpi, 30)));
+            SendMessageW(state->rotateHours, CB_SETITEMHEIGHT, 0, static_cast<LPARAM>(S(state->dpi, 30)));
+        }
+        if (state->slotCombo) {
+            SendMessageW(state->slotCombo, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1),
+                static_cast<LPARAM>(S(state->dpi, 30)));
+            SendMessageW(state->slotCombo, CB_SETITEMHEIGHT, 0, static_cast<LPARAM>(S(state->dpi, 30)));
+        }
+        if (state->log) {
+            ShowWindow(state->log, SW_HIDE);
+            state->logEmpty = true;
+            state->logLineCount = 0;
         }
         if (state->log && !richLog) {
             SendMessageW(state->log, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
@@ -2041,12 +2504,29 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         applyFonts(hwnd, *state);
         if (state->profile) {
             SendMessageW(state->profile, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1),
-                static_cast<LPARAM>(S(state->dpi, 26)));
-            SendMessageW(state->profile, CB_SETITEMHEIGHT, 0, static_cast<LPARAM>(S(state->dpi, 26)));
+                static_cast<LPARAM>(S(state->dpi, 30)));
+            SendMessageW(state->profile, CB_SETITEMHEIGHT, 0, static_cast<LPARAM>(S(state->dpi, 30)));
+        }
+        if (state->rotateHours) {
+            SendMessageW(state->rotateHours, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1),
+                static_cast<LPARAM>(S(state->dpi, 30)));
+            SendMessageW(state->rotateHours, CB_SETITEMHEIGHT, 0, static_cast<LPARAM>(S(state->dpi, 30)));
+        }
+        if (state->slotCombo) {
+            SendMessageW(state->slotCombo, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1),
+                static_cast<LPARAM>(S(state->dpi, 30)));
+            SendMessageW(state->slotCombo, CB_SETITEMHEIGHT, 0, static_cast<LPARAM>(S(state->dpi, 30)));
         }
         if (state->log) {
             SendMessageW(state->log, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
                 MAKELPARAM(S(state->dpi, 8), S(state->dpi, 8)));
+            CHARFORMAT2W cf{};
+            cf.cbSize = sizeof(cf);
+            cf.dwMask = CFM_FACE | CFM_SIZE;
+            cf.yHeight = MulDiv(9, state->dpi, 1) * 20 / 72;
+            lstrcpynW(cf.szFaceName, logFaceName(), LF_FACESIZE);
+            SendMessageW(state->log, EM_SETCHARFORMAT, SCF_ALL, reinterpret_cast<LPARAM>(&cf));
+            SendMessageW(state->log, EM_SETCHARFORMAT, SCF_DEFAULT, reinterpret_cast<LPARAM>(&cf));
         }
         const RECT* suggested = reinterpret_cast<const RECT*>(lp);
         if (suggested) {
@@ -2060,10 +2540,27 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_MOUSEMOVE: {
-        // 1.44: track chip hover for the click hints.
         GuiState* state = stateOf(hwnd);
         if (state) {
             const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+            if (state->scrollDragging && state->maxScroll > 0) {
+                const int trackH = state->scrollTrack.bottom - state->scrollTrack.top;
+                const int thumbH = state->scrollThumb.bottom - state->scrollThumb.top;
+                const int travel = trackH - thumbH;
+                if (travel > 0) {
+                    const int pos = y - state->scrollDragOffset - state->scrollTrack.top;
+                    int sy = (pos * state->maxScroll) / travel;
+                    if (sy < 0) sy = 0;
+                    if (sy > state->maxScroll) sy = state->maxScroll;
+                    if (sy != state->scrollY) {
+                        state->scrollY = sy;
+                        RECT client{};
+                        GetClientRect(hwnd, &client);
+                        layout(hwnd, *state, client.right - client.left, client.bottom - client.top, state->dpi);
+                    }
+                }
+                return 0;
+            }
             int hover = -1;
             for (size_t i = 0; i < state->chipRects.size(); ++i) {
                 const RECT& r = state->chipRects[i].rc;
@@ -2071,7 +2568,57 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             if (hover != state->hoverChip) {
                 state->hoverChip = hover;
-                InvalidateRect(hwnd, nullptr, TRUE);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+        }
+        break;
+    }
+    case WM_LBUTTONUP: {
+        GuiState* state = stateOf(hwnd);
+        if (state && state->scrollDragging) {
+            state->scrollDragging = false;
+            ReleaseCapture();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        break;
+    }
+    case WM_MOUSEWHEEL: {
+        GuiState* state = stateOf(hwnd);
+        if (state && state->maxScroll > 0) {
+            const int delta = GET_WHEEL_DELTA_WPARAM(wp);
+            const int step = S(state->dpi, 64);
+            state->scrollY -= (delta / WHEEL_DELTA) * step;
+            if (state->scrollY < 0) state->scrollY = 0;
+            if (state->scrollY > state->maxScroll) state->scrollY = state->maxScroll;
+            RECT client{};
+            GetClientRect(hwnd, &client);
+            layout(hwnd, *state, client.right - client.left, client.bottom - client.top, state->dpi);
+            return 0;
+        }
+        break;
+    }
+    case WM_SETCURSOR: {
+        if (LOWORD(lp) == HTCLIENT) {
+            GuiState* state = stateOf(hwnd);
+            if (state) {
+                POINT pt{};
+                if (GetCursorPos(&pt)) {
+                    ScreenToClient(hwnd, &pt);
+                    bool hand = PtInRect(&state->scrollThumb, pt) || PtInRect(&state->scrollTrack, pt);
+                    for (const GuiState::ChipHit& hit : state->chipRects) {
+                        if (PtInRect(&hit.rc, pt)) { hand = true; break; }
+                    }
+                    if (!hand) {
+                        for (const RECT& r : state->pillRects) {
+                            if (PtInRect(&r, pt)) { hand = true; break; }
+                        }
+                    }
+                    if (hand) {
+                        SetCursor(LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_HAND)));
+                        return TRUE;
+                    }
+                }
             }
         }
         break;
@@ -2081,6 +2628,25 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         GuiState* state = stateOf(hwnd);
         if (state) {
             const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+            POINT pt{ x, y };
+            if (PtInRect(&state->scrollThumb, pt)) {
+                state->scrollDragging = true;
+                state->scrollDragOffset = y - state->scrollThumb.top;
+                SetCapture(hwnd);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (PtInRect(&state->scrollTrack, pt)) {
+                const int dir = y < state->scrollThumb.top ? -1 : 1;
+                const int page = std::max(1, (state->bodyBottom - state->bodyTop) - S(state->dpi, 80));
+                state->scrollY += dir * page;
+                if (state->scrollY < 0) state->scrollY = 0;
+                if (state->scrollY > state->maxScroll) state->scrollY = state->maxScroll;
+                RECT client{};
+                GetClientRect(hwnd, &client);
+                layout(hwnd, *state, client.right - client.left, client.bottom - client.top, state->dpi);
+                return 0;
+            }
             // 1.43: click-to-act on the status chips. Verify chip -> drift
             // check; history chip -> CSV export like the button.
             for (const GuiState::ChipHit& hit : state->chipRects) {
@@ -2141,13 +2707,41 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (wp == kHoverTimer) {
             GuiState* state = stateOf(hwnd);
             if (!state) return 0;
+            const unsigned long long now = GetTickCount64();
             // 1.18: advance the accent hue and repaint the window + owner-draw controls.
-            if (state->rgbCycle && applyAccentCycle(GetTickCount64())) {
+            // 1.67: reduce-motion (allowAnim off) keeps the accent still.
+            if (state->rgbCycle && state->allowAnim && applyAccentCycle(now)) {
                 RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
             }
-            // 1.21: glass backdrop animates on the same tick.
+            // 1.21: glass backdrop animates on the same tick (1.67: 160 ms cadence,
+            // parent only, so children are not repainted every frame).
             if (state->glassTheme) {
-                RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+                static unsigned long long lastBackdrop = 0;
+                if (now - lastBackdrop >= 160) {
+                    lastBackdrop = now;
+                    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE);
+                }
+            }
+            // 1.67: drop the armed label when the confirm window closes.
+            if (state->restoreArmTick && !confirmWindowOpen(state->restoreArmTick, now, kConfirmWindowMs)) {
+                state->restoreArmTick = 0;
+                if (state->restoreArmedShown) {
+                    state->restoreArmedShown = false;
+                    if (state->btnRestore) {
+                        SetWindowTextW(state->btnRestore, L"Restore backup");
+                        InvalidateRect(state->btnRestore, nullptr, FALSE);
+                    }
+                }
+            }
+            if (state->cleanArmTick && !confirmWindowOpen(state->cleanArmTick, now, kConfirmWindowMs)) {
+                state->cleanArmTick = 0;
+                if (state->cleanArmedShown) {
+                    state->cleanArmedShown = false;
+                    if (state->btnClean) {
+                        SetWindowTextW(state->btnClean, L"Clean traces");
+                        InvalidateRect(state->btnClean, nullptr, FALSE);
+                    }
+                }
             }
             POINT pt{};
             HWND over = GetCursorPos(&pt) ? WindowFromPoint(pt) : nullptr;
@@ -2157,10 +2751,12 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 if (old && IsChild(hwnd, old)) InvalidateRect(old, nullptr, FALSE);
                 if (over && IsChild(hwnd, over)) InvalidateRect(over, nullptr, FALSE);
             }
-            // 1.22: hover highlight for the preset pills.
+            bool overScroll = false;
             if (over == hwnd && GetCursorPos(&pt)) {
                 POINT cp = pt;
                 ScreenToClient(hwnd, &cp);
+                overScroll = PtInRect(&state->scrollThumb, cp) || PtInRect(&state->scrollTrack, cp);
+                // 1.22: hover highlight for the preset segments.
                 int hovered = -1;
                 for (size_t i = 0; i < state->pillRects.size(); ++i) {
                     const RECT& r = state->pillRects[i];
@@ -2174,9 +2770,21 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 state->hoverPill = -1;
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
-            // 1.29: repaint while the accent bar slides under the new preset pill.
-            if (state->allowAnim && state->pillBarFrom >= 0.0 && guiAnimProgress(state->pillBarStart, GetTickCount64(), 160) < 1.0) {
+            if (overScroll != state->hoverScroll) {
+                state->hoverScroll = overScroll;
                 InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            // 1.29: repaint while the accent segment slides to the new preset.
+            if (state->allowAnim && state->pillBarFrom >= 0.0 && guiAnimProgress(state->pillBarStart, now, 160) < 1.0) {
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            // 1.67: fade the activity dot next to the Output title.
+            if (state->activityTick) {
+                if (now - state->activityTick < 900) InvalidateRect(hwnd, nullptr, FALSE);
+                else {
+                    state->activityTick = 0;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
             }
             return 0;
         }
@@ -2186,7 +2794,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         GuiState* state = stateOf(hwnd);
         MEASUREITEMSTRUCT* mis = reinterpret_cast<MEASUREITEMSTRUCT*>(lp);
         if (state && mis && mis->CtlType == ODT_COMBOBOX) {
-            mis->itemHeight = static_cast<UINT>(S(state->dpi, 26));
+            mis->itemHeight = static_cast<UINT>(S(state->dpi, 30));
             return TRUE;
         }
         break;
@@ -2299,91 +2907,38 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         HDC dc = BeginPaint(hwnd, &ps);
         GuiState* state = stateOf(hwnd);
         if (state && dc) {
-            const bool glass = state->glassTheme;
-            if (!glass) {
+            if (state->glassTheme) {
+                paintGlassBackdrop(hwnd, dc);
+            } else {
                 RECT rc{};
                 GetClientRect(hwnd, &rc);
                 FillRect(dc, &rc, gBrush[BrWindow]);
             }
-            if (state->logEdit && glass) {
-                RECT lr{};
-                GetWindowRect(state->logEdit, &lr);
-                POINT origin{ lr.left, lr.top };
-                ScreenToClient(hwnd, &origin);
-                const int ew = lr.right - lr.left;
-                const int eh = lr.bottom - lr.top;
-                RECT rc{};
-                GetClientRect(hwnd, &rc);
-                const int w = rc.right - rc.left;
-                const int h = rc.bottom - rc.top;
-                if (w > 0 && h > 0 && ew > 0 && eh > 0) {
-                    const double phase = static_cast<double>(GetTickCount64() % 12000ULL) / 12000.0;
-                    const int step = 6;
-                    for (int row = 0; row < eh; row += 6) {
-                        const double yn = static_cast<double>(origin.y + row) / static_cast<double>(h);
-                        int prevR = 0, prevG = 0, prevB = 0;
-                        for (int x = 0; x <= ew; x += step) {
-                            const double xn = static_cast<double>(origin.x + x) / static_cast<double>(w);
-                            int r = 0, g = 0, b = 0;
-                            guiBackdropAt(xn, yn, phase, r, g, b);
-                            if (x > 0) {
-                                const int midR = (prevR + r) / 2, midG = (prevG + g) / 2, midB = (prevB + b) / 2;
-                                HBRUSH brush = CreateSolidBrush(RGB(midR, midG, midB));
-                                RECT band{ origin.x + x - step, origin.y + row, origin.x + x, origin.y + row + 6 };
-                                FillRect(dc, &band, brush);
-                                DeleteObject(brush);
-                            }
-                            prevR = r; prevG = g; prevB = b;
-                        }
-                    }
-                }
-            }
-            // 1.30: brand mark (one accent bar) + the single wordmark, painted directly.
-            if (state->titleRect.right > state->titleRect.left) {
-                const int barW = S(state->dpi, 4);
-                const int barH = S(state->dpi, 22);
-                const int barY = state->titleRect.top + (state->titleRect.bottom - state->titleRect.top - barH) / 2;
-                RECT bar{ state->titleRect.left, barY, state->titleRect.left + barW, barY + barH };
-                drawRoundRect(dc, bar, S(state->dpi, 2), BrAccent, false, BrHairline, 1);
-                if (state->titleFont) {
-                    RECT tr{ state->titleRect.left + S(state->dpi, 14), state->titleRect.top,
-                             state->titleRect.right, state->titleRect.bottom };
-                    drawLabel(dc, state->titleFont, L"SPECTRE", tr, gColor[BrText],
-                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-                }
-            }
+            drawBrand(dc, *state);
             drawChips(hwnd, *state, dc);
-            // 1.29: sliding accent bar under the active preset pill (160 ms ease-out).
-            if (state->pillBarX >= 0.0 && state->pillRowRect.right > state->pillRowRect.left) {
-                const int half = S(state->dpi, 14);
-                const int by = state->pillRowRect.bottom + S(state->dpi, 4);
-                RECT bar{ static_cast<int>(state->pillBarX) - half, by, static_cast<int>(state->pillBarX) + half, by + S(state->dpi, 2) };
-                drawRoundRect(dc, bar, S(state->dpi, 1), BrAccent, false, BrHairline, 1);
+            const int savedClip = SaveDC(dc);
+            RECT client{};
+            GetClientRect(hwnd, &client);
+            IntersectClipRect(dc, 0, state->bodyTop, client.right, state->bodyBottom);
+            for (const GuiState::CardPaint& card : state->cards) {
+                drawCard(dc, *state, card);
             }
-            // 1.29: section captions (Advanced) and the Output caption.
-            for (const auto& cap : state->captions) {
-                RECT r = cap.first;
-                drawLabel(dc, state->bodyFont, cap.second.c_str(), r, gColor[BrMuted], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            for (const RECT& divider : state->cardDividers) {
+                FillRect(dc, &divider, gBrush[BrHairline]);
             }
-            // 1.52: the Profile caption is painted directly (no child STATIC box).
-            if (state->profileLabelRect.right > state->profileLabelRect.left) {
-                drawLabel(dc, state->bodyFont, L"Profile", state->profileLabelRect, gColor[BrMuted],
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            }
-            if (state->logCaptionRect.right > state->logCaptionRect.left) {
-                const int ty = state->logCaptionRect.bottom - S(state->dpi, 2);
-                RECT tick{ state->logCaptionRect.left, ty, state->logCaptionRect.left + S(state->dpi, 18), ty + S(state->dpi, 2) };
-                drawRoundRect(dc, tick, S(state->dpi, 1), BrAccent, false, BrHairline, 1);
-            }
-            // 1.29: muted helper text next to Close in Simple.
+            drawPresets(hwnd, *state, dc);
+            drawRecentRuns(dc, *state);
+            drawLogArea(dc, *state);
+            drawOutputActivity(dc, *state);
             if (!state->hint.empty() && state->hintRect.right > state->hintRect.left) {
-                drawLabel(dc, state->bodyFont, state->hint.c_str(), state->hintRect, gColor[BrMuted], DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                const COLORREF hintColor = state->hintTone == GuiToneWarning ? gColor[BrWarning] : gColor[BrMuted];
+                drawLabel(dc, state->smallFont, state->hint.c_str(), state->hintRect, hintColor,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             }
-            if (state->logRect.right > state->logRect.left) {
-                RECT border = state->logRect;
-                InflateRect(&border, 1, 1);
-                FrameRect(dc, &border, gBrush[BrHairline]);
-            }
+            RestoreDC(dc, savedClip);
+            drawChipTooltip(hwnd, *state, dc);
+            drawFooter(dc, *state);
+            drawScrollbar(dc, *state);
         }
         EndPaint(hwnd, &ps);
         return 0;
@@ -2453,6 +3008,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (id == kIdMode) {
             state->advanced = !state->advanced;
+            state->scrollY = 0;
             if (state->btnMode)
                 SetWindowTextW(state->btnMode, toWide(guiModeLabel(state->advanced)).c_str());
             saveUiMode(state->advanced);
@@ -2542,6 +3098,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             else
                 appendLog(state->log, "[!] " + error);
             fillSlots(*state, name);
+            updateSummaryAndControls(hwnd, *state);
             return 0;
         }
         if (id == kIdSlotRestore) {
@@ -2574,6 +3131,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             DeleteFileW(widen(target + ".sha256").c_str());
             appendLog(state->log, "[slots] slot " + name + " deleted");
             fillSlots(*state, "");
+            updateSummaryAndControls(hwnd, *state);
             return 0;
         }
         if (id == kIdPreview) { runAction(hwnd, *state, "dry"); return 0; }
@@ -2581,10 +3139,20 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             const unsigned long long now = GetTickCount64();
             if (!confirmWindowOpen(state->cleanArmTick, now, kConfirmWindowMs)) {
                 state->cleanArmTick = now;
+                state->cleanArmedShown = true;
+                if (state->btnClean) {
+                    SetWindowTextW(state->btnClean, toWide(guiConfirmLabel("Clean traces", true)).c_str());
+                    InvalidateRect(state->btnClean, nullptr, FALSE);
+                }
                 appendLog(state->log, "[i] " + confirmArmLine("clean traces", kConfirmWindowMs));
                 return 0;
             }
             state->cleanArmTick = 0;
+            state->cleanArmedShown = false;
+            if (state->btnClean) {
+                SetWindowTextW(state->btnClean, L"Clean traces");
+                InvalidateRect(state->btnClean, nullptr, FALSE);
+            }
             runAction(hwnd, *state, "clean");
             return 0;
         }
@@ -2592,10 +3160,20 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             const unsigned long long now = GetTickCount64();
             if (!confirmWindowOpen(state->restoreArmTick, now, kConfirmWindowMs)) {
                 state->restoreArmTick = now;
+                state->restoreArmedShown = true;
+                if (state->btnRestore) {
+                    SetWindowTextW(state->btnRestore, toWide(guiConfirmLabel("Restore backup", true)).c_str());
+                    InvalidateRect(state->btnRestore, nullptr, FALSE);
+                }
                 appendLog(state->log, "[i] " + confirmArmLine("restore", kConfirmWindowMs));
                 return 0;
             }
             state->restoreArmTick = 0;
+            state->restoreArmedShown = false;
+            if (state->btnRestore) {
+                SetWindowTextW(state->btnRestore, L"Restore backup");
+                InvalidateRect(state->btnRestore, nullptr, FALSE);
+            }
             runAction(hwnd, *state, "restore");
             return 0;
         }
@@ -2756,6 +3334,10 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             unstyleCombo(state->slotCombo);
             if (state->bodyFont) DeleteObject(state->bodyFont);
             if (state->titleFont) DeleteObject(state->titleFont);
+            if (state->strongFont) DeleteObject(state->strongFont);
+            if (state->smallFont) DeleteObject(state->smallFont);
+            if (state->logFont) DeleteObject(state->logFont);
+            if (state->wordFont) DeleteObject(state->wordFont);
             delete state;
         }
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -2772,307 +3354,535 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
 {
     int left = 0, contentWidth = 0;
     contentMetrics(width, scale, left, contentWidth);
+    const int mode = guiLayoutMode(contentWidth);
+    const bool narrow = mode == 0;
+    const bool wide = mode == 2;
+    const bool adv = state.advanced;
     const int gap = S(scale, 8);
+    const int cardGap = S(scale, 12);
+    const int innerPad = narrow ? S(scale, 14) : S(scale, 16);
+    const int cardHeader = S(scale, 38);
+    const int cardBottom = S(scale, 12);
+
+    state.cards.clear();
+    state.cardDividers.clear();
     state.captions.clear();
     state.hint.clear();
     state.hintRect = RECT{ 0, 0, 0, 0 };
     state.logCaptionRect = RECT{ 0, 0, 0, 0 };
     state.pillRowRect = RECT{ 0, 0, 0, 0 };
+    state.footerNoteRect = RECT{ 0, 0, 0, 0 };
+    state.footerLineRect = RECT{ 0, 0, 0, 0 };
+    state.scrollTrack = RECT{ 0, 0, 0, 0 };
+    state.scrollThumb = RECT{ 0, 0, 0, 0 };
+    state.chipRects.clear();
+    state.recentEmptyRect = RECT{ 0, 0, 0, 0 };
+    state.recentRowRects.clear();
+    state.logStatusRect = RECT{ 0, 0, 0, 0 };
+    state.outputCardRect = RECT{ 0, 0, 0, 0 };
+    state.versionChipRect = RECT{ 0, 0, 0, 0 };
+    state.chipArea = RECT{ 0, 0, 0, 0 };
+    state.chipsWrapped = false;
 
-    auto place = [&](HWND child, int x, int y, int w, int h) {
+    auto placeAbs = [&](HWND child, int x, int y, int w, int h) {
         if (!child) return;
         if (w < 0) w = 0;
         if (h < 0) h = 0;
         MoveWindow(child, x, y, w, h, TRUE);
     };
-    auto hide = [&](HWND child) { place(child, 0, 0, 0, 0); };
-    auto caption = [&](const wchar_t* text, int& y) {
-        state.captions.push_back({ RECT{ left, y, left + contentWidth, y + S(scale, 16) }, std::wstring(text) });
-        y += S(scale, 20);
-    };
-    auto row = [&](const std::vector<HWND>& items, int& y, int h) {
-        if (items.empty()) return;
-        const int n = static_cast<int>(items.size());
-        const int w = (contentWidth - gap * (n - 1)) / n;
-        for (int i = 0; i < n; ++i) {
-            const int x = left + i * (w + gap);
-            const int cw = (i == n - 1) ? contentWidth - i * (w + gap) : w;
-            place(items[static_cast<size_t>(i)], x, y, cw, h);
-        }
-        y += h + gap;
-    };
 
-    // 1.52: measure the wordmark plus the version chip + status chips. When the
-    // chip row does not fit beside the wordmark, it wraps into rows under it
-    // (all widths), so the title is never covered and nothing runs off the left.
-    const bool adv = state.advanced;
-    const bool narrow = contentWidth < S(scale, 600);
-    const int rowH = S(scale, 30);
-
-    int y = S(scale, 12);
-    state.chipRowRect = RECT{ 0, 0, 0, 0 };
-    int titleFull = S(scale, 160);
-    int versionChip = 0;
-    std::vector<int> chipWidths; // version chip first, then the status chips
-    int chipGap = gap;
+    // ---- header (fixed) ----
+    const int brandH = S(scale, 34);
+    const int brandY = S(scale, 18);
+    const int markSize = S(scale, 30);
+    int wordW = 0, versionW = 0;
     {
         HDC dc = GetDC(hwnd);
         if (dc) {
-            HGDIOBJ oldTitle = state.titleFont ? SelectObject(dc, state.titleFont) : nullptr;
-            SIZE ts{};
-            GetTextExtentPoint32W(dc, L"SPECTRE", 7, &ts);
-            if (oldTitle) SelectObject(dc, oldTitle);
-            titleFull = ts.cx + S(scale, 14) + S(scale, 14);
-            HGDIOBJ oldFont = state.bodyFont ? SelectObject(dc, state.bodyFont) : nullptr;
-            SIZE vs{};
+            HGDIOBJ old = state.titleFont ? SelectObject(dc, state.titleFont) : nullptr;
+            SIZE sz{};
+            GetTextExtentPoint32W(dc, L"SPECTRE", 7, &sz);
+            wordW = sz.cx + S(scale, 2) * 6;
+            if (old) SelectObject(dc, old);
+            old = state.smallFont ? SelectObject(dc, state.smallFont) : nullptr;
             const std::wstring vt = L"v" + toWide(versionString());
-            GetTextExtentPoint32W(dc, vt.c_str(), static_cast<int>(vt.size()), &vs);
-            if (oldFont) SelectObject(dc, oldFont);
-            versionChip = vs.cx + S(scale, 18);
-            const ChipLayout cl = measureChips(dc, state.bodyFont, statusChipsFor(state), scale);
-            chipGap = cl.gap;
-            chipWidths.push_back(versionChip);
-            chipWidths.insert(chipWidths.end(), cl.widths.begin(), cl.widths.end());
+            GetTextExtentPoint32W(dc, vt.c_str(), static_cast<int>(vt.size()), &sz);
+            versionW = sz.cx + S(scale, 16);
+            if (old) SelectObject(dc, old);
             ReleaseDC(hwnd, dc);
         }
     }
-    int chipsTotal = 0;
-    for (size_t i = 0; i < chipWidths.size(); ++i) {
-        chipsTotal += chipWidths[i];
-        if (i + 1 < chipWidths.size()) chipsTotal += chipGap;
+    const int brandW = markSize + S(scale, 10) + wordW + S(scale, 10) + versionW;
+    state.titleRect = RECT{ left, brandY, left + brandW, brandY + brandH };
+    state.versionChipRect = RECT{ left + markSize + S(scale, 10) + wordW + S(scale, 10),
+                                  brandY + (brandH - S(scale, 22)) / 2,
+                                  left + brandW, brandY + (brandH - S(scale, 22)) / 2 + S(scale, 22) };
+    const std::vector<GuiChip> chips = statusChipsFor(state);
+    ChipLayout cl{};
+    {
+        HDC dc = GetDC(hwnd);
+        if (dc) {
+            cl = measureChips(dc, state.smallFont, chips, scale);
+            ReleaseDC(hwnd, dc);
+        }
     }
-    const bool wrapChips = chipsTotal > contentWidth - titleFull - S(scale, 20);
-    if (!wrapChips) {
-        const int titleWidth = contentWidth - chipsTotal - S(scale, 14) - S(scale, 12);
-        state.titleRect = RECT{ left, y, left + titleWidth + S(scale, 14), y + S(scale, 34) };
-        place(state.title, left + S(scale, 14), y, titleWidth, S(scale, 34));
-        y += S(scale, 40);
+    const int chipH = S(scale, 28);
+    const bool inlineChips = !narrow && (brandW + S(scale, 24) + cl.total <= contentWidth);
+    if (inlineChips) {
+        state.chipsWrapped = false;
+        state.chipArea = RECT{ left + contentWidth - cl.total, brandY + (brandH - chipH) / 2,
+                               left + contentWidth, brandY + (brandH - chipH) / 2 + chipH };
+        state.headerBottom = brandY + brandH + S(scale, 14);
     } else {
-        state.titleRect = RECT{ left, y, left + contentWidth, y + S(scale, 34) };
-        place(state.title, left + S(scale, 14), y, contentWidth - S(scale, 14), S(scale, 34));
-        y += S(scale, 40);
-        const int rows = guiChipRows(chipWidths, chipGap, contentWidth);
-        const int chipH = S(scale, 24);
+        state.chipsWrapped = true;
+        const int chipTop = brandY + brandH + S(scale, 8);
+        const int rows = guiChipRows(cl.widths, cl.gap, contentWidth);
         const int rowGap = S(scale, 6);
         const int chipsH = rows * chipH + (rows > 0 ? rows - 1 : 0) * rowGap;
-        state.chipRowRect = RECT{ left, y, left + contentWidth, y + chipsH };
-        y += chipsH + S(scale, 10);
+        state.chipArea = RECT{ left, chipTop, left + contentWidth, chipTop + chipsH };
+        state.headerBottom = chipTop + chipsH + S(scale, 14);
     }
 
-    // profile row + display pills (wrap on narrow widths so nothing overlaps)
-    if (narrow) {
-        state.profileLabelRect = RECT{ left, y, left + S(scale, 56), y + rowH };
-        place(state.profileLabel, left, y + S(scale, 2), S(scale, 56), rowH);
-        place(state.profile, left + S(scale, 60), y, contentWidth - S(scale, 60), S(scale, 26));
-        y += S(scale, 40);
-        // 1.55: four display pills in two rows of two (Accent + RGB, Theme + Mode)
-        // so none of them is squeezed at 390 px.
-        const int w2 = (contentWidth - gap) / 2;
-        place(state.btnAccent, left, y, w2, S(scale, 28));
-        place(state.btnRgb, left + w2 + gap, y, contentWidth - w2 - gap, S(scale, 28));
-        y += S(scale, 28) + S(scale, 6);
-        place(state.btnTheme, left, y, w2, S(scale, 28));
-        place(state.btnMode, left + w2 + gap, y, contentWidth - w2 - gap, S(scale, 28));
-        y += S(scale, 28) + S(scale, 8);
-    } else {
-        const int modeW = S(scale, 158);
-        const int rgbW = S(scale, 92);
-        const int themeW = S(scale, 118);
-        const int accentW = S(scale, 140);
-        state.profileLabelRect = RECT{ left, y, left + S(scale, 56), y + rowH };
-        place(state.profileLabel, left, y + S(scale, 2), S(scale, 56), rowH);
-        place(state.profile, left + S(scale, 60), y,
-            contentWidth - S(scale, 60) - modeW - rgbW - themeW - accentW - gap * 4, S(scale, 26));
-        place(state.btnAccent, left + contentWidth - modeW - gap - rgbW - gap - themeW - gap - accentW, y + S(scale, 1), accentW, S(scale, 28));
-        place(state.btnRgb, left + contentWidth - modeW - gap - rgbW - gap - themeW, y + S(scale, 1), rgbW, S(scale, 28));
-        place(state.btnTheme, left + contentWidth - modeW - gap - themeW, y + S(scale, 1), themeW, S(scale, 28));
-        place(state.btnMode, left + contentWidth - modeW, y + S(scale, 1), modeW, S(scale, 28));
-        y += S(scale, 40);
-    }
-    // preset pills row is painted in drawChips; keep 8 px below for the sliding bar
-    state.pillRowRect = RECT{ left, y, left + contentWidth, y + S(scale, 26) };
-    y += S(scale, 36);
+    // ---- footer (fixed) ----
+    const int footerH = S(scale, 44);
+    state.clientHeight = height;
+    state.footerTop = height - footerH;
+    if (state.footerTop < state.headerBottom + S(scale, 40)) state.footerTop = state.headerBottom + S(scale, 40);
+    state.bodyTop = state.headerBottom;
+    state.bodyBottom = state.footerTop;
+    const int viewportH = std::max(0, state.bodyBottom - state.bodyTop);
+    const int closeW = S(scale, 92);
+    const int closeH = S(scale, 30);
+    placeAbs(state.btnExit, left + contentWidth - closeW, state.footerTop + (footerH - closeH) / 2, closeW, closeH);
+    state.footerNoteRect = RECT{ left, state.footerTop + (footerH - S(scale, 18)) / 2,
+                                 left + contentWidth - closeW - S(scale, 12), state.footerTop + (footerH + S(scale, 18)) / 2 };
+    state.footerLineRect = RECT{ left, state.footerTop, left + contentWidth, state.footerTop + 1 };
 
-    if (!adv) {
-        hide(state.dryRun); hide(state.btnRefresh); hide(state.btnUpdate); hide(state.btnCopyLog); hide(state.btnReport);
-        hide(state.btnMasked);
-        hide(state.btnSaveLog); hide(state.btnSaveReport); hide(state.btnElevate);
-        hide(state.rotateToggle); hide(state.rotateHours); hide(state.btnRotateNow); hide(state.rotateStatus);
-        hide(state.btnVerifyNow); hide(state.verifyStatus); hide(state.btnExportCsv); hide(state.btnDoctor); hide(state.btnStream);
-        hide(state.slotCombo); hide(state.btnSlotSave); hide(state.btnSlotRestore); hide(state.btnSlotDelete); hide(state.slotStatus);
-
-        place(state.summary, left, y, contentWidth, S(scale, 64));
-        y += S(scale, 64) + S(scale, 12);
-
-        if (narrow) {
-            place(state.btnSpoof, left, y, contentWidth, S(scale, 42));
-            y += S(scale, 42) + gap;
-            row({ state.btnPreview, state.btnRestore }, y, S(scale, 34));
-            row({ state.btnClean, state.btnExit }, y, S(scale, 32));
-            if (state.updateAvailable) {
-                place(state.btnUpdateApply, left, y, contentWidth, S(scale, 32));
-                y += S(scale, 32) + gap;
-            } else {
-                place(state.btnUpdateApply, 0, 0, 0, 0);
-            }
+    // ---- body content ----
+    if (state.scrollY > state.maxScroll) state.scrollY = state.maxScroll;
+    if (state.scrollY < 0) state.scrollY = 0;
+    const int baseY = state.bodyTop - state.scrollY;
+    auto clipChild = [&](HWND child, int vy, int w, int h) {
+        if (!child) return;
+        const int top = baseY + vy;
+        const int bottom = top + h;
+        const int visTop = std::max(top, state.bodyTop);
+        const int visBottom = std::min(bottom, state.bodyBottom);
+        if (w <= 0 || h <= 0 || visBottom <= visTop) {
+            HRGN empty = CreateRectRgn(0, 0, 0, 0);
+            if (empty) SetWindowRgn(child, empty, TRUE);
+        } else if (visTop > top || visBottom < bottom) {
+            HRGN rgn = CreateRectRgn(0, visTop - top, w, visBottom - top);
+            if (rgn) SetWindowRgn(child, rgn, TRUE);
         } else {
-            const int w4 = (contentWidth - gap * 3) / 4;
-            place(state.btnSpoof, left, y, w4, S(scale, 40));
-            place(state.btnPreview, left + (w4 + gap), y, w4, S(scale, 40));
-            place(state.btnRestore, left + (w4 + gap) * 2, y, w4, S(scale, 40));
-            place(state.btnClean, left + (w4 + gap) * 3, y, contentWidth - (w4 + gap) * 3, S(scale, 40));
-            y += S(scale, 40) + S(scale, 12);
-            const int closeW = S(scale, 110);
-            place(state.btnExit, left + contentWidth - closeW, y, closeW, S(scale, 28));
-            int hintRight = left + contentWidth - closeW - gap;
-            if (state.updateAvailable) {
-                const int updW = S(scale, 180);
-                place(state.btnUpdateApply, hintRight - updW, y, updW, S(scale, 28));
-                hintRight -= updW + gap;
-            } else {
-                place(state.btnUpdateApply, 0, 0, 0, 0);
-            }
-            state.hint = L"ready - pick a profile, then Spoof now";
-            state.hintRect = RECT{ left, y, hintRight, y + S(scale, 28) };
-            y += S(scale, 28) + S(scale, 12);
+            SetWindowRgn(child, nullptr, TRUE);
         }
-    } else {
-        place(state.dryRun, left, y, contentWidth, S(scale, 26));
-        y += S(scale, 30);
-        place(state.summary, left, y, contentWidth, S(scale, 64));
-        y += S(scale, 64) + S(scale, 10);
+    };
+    auto placeBody = [&](HWND child, int x, int vy, int w, int h) {
+        if (!child) return;
+        if (w < 0) w = 0;
+        if (h < 0) h = 0;
+        MoveWindow(child, x, baseY + vy, w, h, TRUE);
+        clipChild(child, vy, w, h);
+    };
+    auto hide = [&](HWND child) { placeBody(child, 0, 0, 0, 0); };
+    auto addCard = [&](int x, int vy, int w, int h, const wchar_t* title, const std::wstring& meta, int metaTone = GuiToneMuted) {
+        state.cards.push_back({ RECT{ x, baseY + vy, x + w, baseY + vy + h }, title, meta, metaTone });
+    };
 
-        caption(L"Actions", y);
-        if (narrow) {
-            place(state.btnSpoof, left, y, contentWidth, S(scale, 38));
-            y += S(scale, 38) + gap;
-            row({ state.btnPreview, state.btnRestore }, y, S(scale, 32));
-            row({ state.btnClean, state.btnRefresh }, y, S(scale, 32));
-            place(state.btnUpdate, left, y, contentWidth, S(scale, 32));
-            y += S(scale, 32) + gap;
-            if (state.updateAvailable) {
-                place(state.btnUpdateApply, left, y, contentWidth, S(scale, 32));
-                y += S(scale, 32) + gap;
-            } else {
-                place(state.btnUpdateApply, 0, 0, 0, 0);
-            }
-            place(state.btnElevate, left, y, contentWidth, S(scale, 32));
-            y += S(scale, 32) + gap;
-            // 1.57: log/copy/save buttons in rows of two, Close next to Save report.
-            row({ state.btnCopyLog, state.btnReport }, y, S(scale, 30));
-            row({ state.btnMasked, state.btnSaveLog }, y, S(scale, 30));
-            row({ state.btnSaveReport, state.btnExit }, y, S(scale, 30));
-            y += S(scale, 30) + gap;
-        } else {
-            const int w4 = (contentWidth - gap * 3) / 4;
-            place(state.btnSpoof, left, y, w4, S(scale, 34));
-            place(state.btnPreview, left + (w4 + gap), y, w4, S(scale, 34));
-            place(state.btnRestore, left + (w4 + gap) * 2, y, w4, S(scale, 34));
-            place(state.btnClean, left + (w4 + gap) * 3, y, contentWidth - (w4 + gap) * 3, S(scale, 34));
-            y += S(scale, 34) + gap;
-            if (state.updateAvailable) row({ state.btnRefresh, state.btnUpdate, state.btnUpdateApply, state.btnElevate }, y, S(scale, 30));
-            else row({ state.btnRefresh, state.btnUpdate, state.btnElevate }, y, S(scale, 30));
-            row({ state.btnCopyLog, state.btnReport, state.btnMasked, state.btnSaveLog, state.btnSaveReport, state.btnExit }, y, S(scale, 28));
-        }
-        y += S(scale, 2);
-
-        caption(L"Auto-rotate identity", y);
-        if (narrow) {
-            place(state.rotateToggle, left, y, contentWidth, S(scale, 26));
-            y += S(scale, 40);
-            place(state.rotateHours, left, y, S(scale, 120), S(scale, 26));
-            place(state.btnRotateNow, left + S(scale, 128), y, contentWidth - S(scale, 128), S(scale, 26));
-            y += S(scale, 40);
-        } else {
-            place(state.rotateToggle, left, y, S(scale, 180), S(scale, 26));
-            place(state.rotateHours, left + S(scale, 188), y, S(scale, 104), S(scale, 26));
-            place(state.btnRotateNow, left + S(scale, 300), y, contentWidth - S(scale, 300), S(scale, 26));
-            y += S(scale, 40);
-        }
-        place(state.rotateStatus, left, y, contentWidth, S(scale, 18));
-        y += S(scale, 26);
-
-        caption(L"Drift check", y);
-        if (narrow) {
-            place(state.btnVerifyNow, left, y, S(scale, 150), S(scale, 26));
-            place(state.btnExportCsv, left + S(scale, 158), y, contentWidth - S(scale, 158), S(scale, 26));
-            y += S(scale, 30);
-            place(state.btnDoctor, left, y, S(scale, 150), S(scale, 26));
-            y += S(scale, 30);
-            place(state.btnStream, left, y, contentWidth, S(scale, 26));
-            y += S(scale, 30);
-            place(state.verifyStatus, left, y, contentWidth, S(scale, 22));
-            y += S(scale, 28);
-        } else {
-            const int exportW = S(scale, 170);
-            const int doctorW = S(scale, 150);
-            place(state.btnVerifyNow, left, y, S(scale, 150), S(scale, 26));
-            place(state.btnExportCsv, left + contentWidth - exportW, y, exportW, S(scale, 26));
-            place(state.verifyStatus, left + S(scale, 158), y, contentWidth - S(scale, 158) - exportW - gap, S(scale, 26));
-            y += S(scale, 32);
-            place(state.btnDoctor, left, y, doctorW, S(scale, 26));
-            {
-                const int streamW = contentWidth - doctorW - gap;
-                place(state.btnStream, left + doctorW + gap, y, streamW > S(scale, 300) ? S(scale, 300) : streamW, S(scale, 26));
-            }
-            y += S(scale, 30);
-        }
-
-        caption(L"Backup slots", y);
-        if (narrow) {
-            place(state.slotCombo, left, y, contentWidth, S(scale, 26));
-            y += S(scale, 40);
-            row({ state.btnSlotSave, state.btnSlotRestore, state.btnSlotDelete }, y, S(scale, 26));
-            y += S(scale, 6);
-        } else {
-            place(state.slotCombo, left, y, S(scale, 170), S(scale, 26));
-            const int slotX = left + S(scale, 178);
-            const int slotW = (contentWidth - S(scale, 178) - gap * 2) / 3;
-            place(state.btnSlotSave, slotX, y, slotW, S(scale, 26));
-            place(state.btnSlotRestore, slotX + slotW + gap, y, slotW, S(scale, 26));
-            place(state.btnSlotDelete, slotX + (slotW + gap) * 2, y, contentWidth - S(scale, 178) - (slotW + gap) * 2, S(scale, 26));
-            y += S(scale, 40);
-        }
-        place(state.slotStatus, left, y, contentWidth, S(scale, 18));
-        y += S(scale, 26);
-    }
-
-    // Output caption + log box
-    state.logCaptionRect = RECT{ left, y, left + contentWidth, y + S(scale, 16) };
-    state.captions.push_back({ state.logCaptionRect, L"Output" });
-    y += S(scale, 22);
-    const int logY = y;
-    int logH = height - logY - S(scale, 14);
-    if (logH < S(scale, 80)) logH = S(scale, 80);
-    {
-        int lineH = state.logLineHeight;
-        if (lineH <= 0) {
-            HDC dc = GetDC(nullptr);
+    auto buildProfileCard = [&](int x, int vy, int w) -> int {
+        const int innerX = x + innerPad;
+        const int innerW = w - innerPad * 2;
+        int cy = vy + cardHeader;
+        const int comboH = S(scale, 30);
+        placeBody(state.profile, innerX, cy, innerW, comboH);
+        cy += comboH + S(scale, 8);
+        const int segH = S(scale, 32);
+        state.pillRowRect = RECT{ innerX, baseY + cy, innerX + innerW, baseY + cy + segH };
+        cy += segH + S(scale, 10);
+        state.cardDividers.push_back(RECT{ innerX, baseY + cy, innerX + innerW, baseY + cy + 1 });
+        cy += S(scale, 11);
+        int summaryH = S(scale, 70);
+        {
+            HDC dc = GetDC(hwnd);
             if (dc) {
-                HGDIOBJ oldFont = state.bodyFont ? SelectObject(dc, state.bodyFont) : nullptr;
-                TEXTMETRICW tm{};
-                if (GetTextMetricsW(dc, &tm)) lineH = static_cast<int>(tm.tmHeight + tm.tmExternalLeading);
-                if (oldFont) SelectObject(dc, oldFont);
-                ReleaseDC(nullptr, dc);
+                summaryH = summaryHeightFor(dc, state, innerW);
+                ReleaseDC(hwnd, dc);
             }
         }
-        if (lineH > 0 && logH > lineH) logH -= logH % lineH;
-    }
-    state.logRect = RECT{ left, logY, left + contentWidth, logY + logH };
-    place(state.log, left, logY, contentWidth, logH);
-    if (state.log) {
-        wchar_t className[32]{};
-        GetClassNameW(state.log, className, static_cast<int>(sizeof(className) / sizeof(className[0])));
-        if (std::wcscmp(className, MSFTEDIT_CLASS) == 0) {
-            RECT textRect{ S(scale, 8), 0, contentWidth - S(scale, 8), logH };
-            if (textRect.right > textRect.left && textRect.bottom > textRect.top) {
-                SendMessageW(state.log, EM_SETRECT, 0, reinterpret_cast<LPARAM>(&textRect));
-            }
-            scrollLogToEnd(state.log);
+        placeBody(state.summary, innerX, cy, innerW, summaryH);
+        cy += summaryH + cardBottom;
+        const ProfileEntry* entry = selectedProfile(state.profile);
+        const std::wstring meta = entry ? toWide(entry->description) : L"no profile selected";
+        addCard(x, vy, w, cy - vy, L"Profile", meta);
+        return cy - vy;
+    };
+
+    auto buildActionsCard = [&](int x, int vy, int w) -> int {
+        const int innerX = x + innerPad;
+        const int innerW = w - innerPad * 2;
+        int cy = vy + cardHeader;
+        if (adv) {
+            placeBody(state.dryRun, innerX, cy, innerW, S(scale, 26));
+            cy += S(scale, 26) + gap;
         }
+        const int primaryH = S(scale, 42);
+        const int secondaryH = S(scale, 34);
+        if (narrow) {
+            placeBody(state.btnSpoof, innerX, cy, innerW, primaryH);
+            cy += primaryH + gap;
+            const int half = (innerW - gap) / 2;
+            placeBody(state.btnPreview, innerX, cy, half, secondaryH);
+            placeBody(state.btnRestore, innerX + half + gap, cy, innerW - half - gap, secondaryH);
+            cy += secondaryH + gap;
+            placeBody(state.btnClean, innerX, cy, innerW, secondaryH);
+            cy += secondaryH + gap;
+        } else {
+            const int half = (innerW - gap) / 2;
+            placeBody(state.btnSpoof, innerX, cy, half, primaryH);
+            placeBody(state.btnPreview, innerX + half + gap, cy, innerW - half - gap, primaryH);
+            cy += primaryH + gap;
+            placeBody(state.btnRestore, innerX, cy, half, secondaryH);
+            placeBody(state.btnClean, innerX + half + gap, cy, innerW - half - gap, secondaryH);
+            cy += secondaryH + gap;
+        }
+        if (adv && !narrow) {
+            std::vector<HWND> extra;
+            extra.push_back(state.btnRefresh);
+            extra.push_back(state.btnUpdate);
+            if (!state.adminFlag) extra.push_back(state.btnElevate);
+            if (state.updateAvailable) extra.push_back(state.btnUpdateApply);
+            const int n = static_cast<int>(extra.size());
+            const int bw = (innerW - gap * (n - 1)) / n;
+            for (int i = 0; i < n; ++i) {
+                const int cw = (i == n - 1) ? innerW - i * (bw + gap) : bw;
+                placeBody(extra[static_cast<size_t>(i)], innerX + i * (bw + gap), cy, cw, S(scale, 30));
+            }
+            cy += S(scale, 30) + gap;
+        }
+        state.hint = toWide(guiHintText(state.adminFlag, state.summaryDry, state.backupExists, state.summaryHasProfile));
+        state.hintTone = (state.summaryDry || !state.adminFlag) ? GuiToneWarning : GuiToneMuted;
+        const int hintH = narrow ? S(scale, 32) : S(scale, 18);
+        state.hintRect = RECT{ innerX, baseY + cy, innerX + innerW, baseY + cy + hintH };
+        cy += hintH + cardBottom;
+        addCard(x, vy, w, cy - vy, L"Actions", L"");
+        return cy - vy;
+    };
+
+    auto buildMaintenanceCard = [&](int x, int vy, int w) -> int {
+        const int innerX = x + innerPad;
+        const int innerW = w - innerPad * 2;
+        int cy = vy + cardHeader;
+        std::vector<HWND> extra;
+        extra.push_back(state.btnRefresh);
+        extra.push_back(state.btnUpdate);
+        if (!state.adminFlag) extra.push_back(state.btnElevate);
+        if (state.updateAvailable) extra.push_back(state.btnUpdateApply);
+        const int rowH = S(scale, 30);
+        for (size_t i = 0; i < extra.size(); i += 2) {
+            if (i + 1 < extra.size()) {
+                const int half = (innerW - gap) / 2;
+                placeBody(extra[i], innerX, cy, half, rowH);
+                placeBody(extra[i + 1], innerX + half + gap, cy, innerW - half - gap, rowH);
+            } else {
+                placeBody(extra[i], innerX, cy, innerW, rowH);
+            }
+            cy += rowH + gap;
+        }
+        cy += cardBottom - gap;
+        addCard(x, vy, w, cy - vy, L"Maintenance", L"");
+        return cy - vy;
+    };
+
+    auto buildRecentCard = [&](int x, int vy, int w) -> int {
+        const int innerX = x + innerPad;
+        const int innerW = w - innerPad * 2;
+        int cy = vy + cardHeader;
+        const int maxRows = narrow ? 3 : 4;
+        const auto& runs = state.recentRuns;
+        if (runs.empty()) {
+            state.recentEmptyRect = RECT{ innerX, baseY + cy, innerX + innerW, baseY + cy + S(scale, 44) };
+            cy += S(scale, 44) + S(scale, 10);
+        } else {
+            const int count = std::min<int>(maxRows, static_cast<int>(runs.size()));
+            for (int i = 0; i < count; ++i) {
+                state.recentRowRects.push_back(RECT{ innerX, baseY + cy, innerX + innerW, baseY + cy + S(scale, 26) });
+                cy += S(scale, 26);
+            }
+            cy += S(scale, 8);
+        }
+        cy += cardBottom - S(scale, 8);
+        const std::wstring meta = runs.empty() ? L"no runs yet"
+            : toWide(std::to_string(runs.size()) + (runs.size() == 1 ? " run" : " runs"));
+        addCard(x, vy, w, cy - vy, L"Recent runs", meta);
+        return cy - vy;
+    };
+
+    auto buildRotateCard = [&](int x, int vy, int w) -> int {
+        const int innerX = x + innerPad;
+        const int innerW = w - innerPad * 2;
+        int cy = vy + cardHeader;
+        const int rowH = S(scale, 30);
+        if (narrow) {
+            placeBody(state.rotateToggle, innerX, cy, innerW, S(scale, 26));
+            cy += S(scale, 26) + gap;
+            const int comboW = S(scale, 104);
+            placeBody(state.rotateHours, innerX, cy, comboW, rowH);
+            placeBody(state.btnRotateNow, innerX + comboW + gap, cy, innerW - comboW - gap, rowH);
+            cy += rowH + S(scale, 8);
+        } else {
+            const int comboW = S(scale, 104);
+            const int btnW = S(scale, 120);
+            placeBody(state.rotateToggle, innerX, cy + S(scale, 2), innerW - comboW - btnW - gap * 2, S(scale, 26));
+            placeBody(state.rotateHours, innerX + innerW - btnW - gap - comboW, cy, comboW, rowH);
+            placeBody(state.btnRotateNow, innerX + innerW - btnW, cy, btnW, rowH);
+            cy += rowH + S(scale, 8);
+        }
+        placeBody(state.rotateStatus, innerX, cy, innerW, S(scale, 16));
+        cy += S(scale, 16) + cardBottom;
+        addCard(x, vy, w, cy - vy, L"Auto-rotate", L"");
+        return cy - vy;
+    };
+
+    auto buildDriftCard = [&](int x, int vy, int w) -> int {
+        const int innerX = x + innerPad;
+        const int innerW = w - innerPad * 2;
+        int cy = vy + cardHeader;
+        const int rowH = S(scale, 30);
+        if (narrow) {
+            const int half = (innerW - gap) / 2;
+            placeBody(state.btnVerifyNow, innerX, cy, half, rowH);
+            placeBody(state.btnDoctor, innerX + half + gap, cy, innerW - half - gap, rowH);
+            cy += rowH + gap;
+            placeBody(state.btnExportCsv, innerX, cy, innerW, rowH);
+            cy += rowH + gap;
+            placeBody(state.btnStream, innerX, cy, innerW, S(scale, 28));
+            cy += S(scale, 28) + S(scale, 10);
+        } else {
+            const int w1 = S(scale, 116);
+            const int w2 = S(scale, 116);
+            placeBody(state.btnVerifyNow, innerX, cy, w1, rowH);
+            placeBody(state.btnDoctor, innerX + w1 + gap, cy, w2, rowH);
+            placeBody(state.btnExportCsv, innerX + w1 + w2 + gap * 2, cy, innerW - w1 - w2 - gap * 2, rowH);
+            cy += rowH + gap;
+            placeBody(state.btnStream, innerX, cy, innerW, S(scale, 28));
+            cy += S(scale, 28) + S(scale, 10);
+        }
+        const int metaW = S(scale, 170);
+        placeBody(state.verifyStatus, x + w - innerPad - metaW, vy + S(scale, 11), metaW, S(scale, 18));
+        cy += cardBottom - S(scale, 10);
+        addCard(x, vy, w, cy - vy, L"Drift check", L"");
+        return cy - vy;
+    };
+
+    auto buildSlotsCard = [&](int x, int vy, int w) -> int {
+        const int innerX = x + innerPad;
+        const int innerW = w - innerPad * 2;
+        int cy = vy + cardHeader;
+        placeBody(state.slotCombo, innerX, cy, innerW, S(scale, 30));
+        cy += S(scale, 30) + gap;
+        const int rowH = S(scale, 30);
+        const int third = (innerW - gap * 2) / 3;
+        placeBody(state.btnSlotSave, innerX, cy, third, rowH);
+        placeBody(state.btnSlotRestore, innerX + third + gap, cy, third, rowH);
+        placeBody(state.btnSlotDelete, innerX + (third + gap) * 2, cy, innerW - (third + gap) * 2, rowH);
+        cy += rowH + S(scale, 8);
+        placeBody(state.slotStatus, innerX, cy, innerW, S(scale, 16));
+        cy += S(scale, 16) + cardBottom;
+        const std::wstring meta = state.slotCount <= 0 ? L"none saved" : toWide(std::to_string(state.slotCount) + " saved");
+        addCard(x, vy, w, cy - vy, L"Backup slots", meta);
+        return cy - vy;
+    };
+
+    auto buildDisplayCard = [&](int x, int vy, int w) -> int {
+        const int innerX = x + innerPad;
+        const int innerW = w - innerPad * 2;
+        int cy = vy + cardHeader;
+        const int rowH = S(scale, 30);
+        if (innerW >= S(scale, 400)) {
+            HWND btns[4] = { state.btnAccent, state.btnRgb, state.btnTheme, state.btnMode };
+            const int bw = (innerW - gap * 3) / 4;
+            for (int i = 0; i < 4; ++i) {
+                const int cw = (i == 3) ? innerW - i * (bw + gap) : bw;
+                placeBody(btns[i], innerX + i * (bw + gap), cy, cw, rowH);
+            }
+            cy += rowH + cardBottom;
+        } else {
+            const int half = (innerW - gap) / 2;
+            placeBody(state.btnAccent, innerX, cy, half, rowH);
+            placeBody(state.btnRgb, innerX + half + gap, cy, innerW - half - gap, rowH);
+            cy += rowH + gap;
+            placeBody(state.btnTheme, innerX, cy, half, rowH);
+            placeBody(state.btnMode, innerX + half + gap, cy, innerW - half - gap, rowH);
+            cy += rowH + cardBottom;
+        }
+        addCard(x, vy, w, cy - vy, L"Display", L"");
+        return cy - vy;
+    };
+
+    auto buildOutputCard = [&](int x, int vy, int w, int minH) -> int {
+        const int innerX = x + innerPad;
+        const int innerW = w - innerPad * 2;
+        int headerH = cardHeader;
+        if (adv) {
+            HWND tools[5] = { state.btnCopyLog, state.btnSaveLog, state.btnReport, state.btnSaveReport, state.btnMasked };
+            const int n = 5;
+            const int minBtnW = S(scale, 92);
+            const int perRow = std::max(1, (innerW + gap) / (minBtnW + gap));
+            const int cols = std::min(n, perRow);
+            const int toolH = S(scale, 28);
+            const int rows = (n + cols - 1) / cols;
+            int ty = vy + cardHeader;
+            for (int i = 0; i < n; ++i) {
+                const int row = i / cols;
+                const int col = i % cols;
+                const int inRow = std::min(cols, n - row * cols);
+                const int bw = (innerW - gap * (inRow - 1)) / inRow;
+                placeBody(tools[i], innerX + col * (bw + gap), ty + row * (toolH + gap), bw, toolH);
+            }
+            headerH = cardHeader + rows * (toolH + gap) + S(scale, 2);
+        }
+        const int logMinH = S(scale, narrow ? 200 : 260);
+        const int statusStripH = S(scale, 26);
+        const int cardH = std::max(minH, headerH + logMinH + statusStripH + cardBottom);
+        const int logY = vy + headerH;
+        const int logH = cardH - headerH - statusStripH - cardBottom;
+        state.logRect = RECT{ innerX, baseY + logY, innerX + innerW, baseY + logY + logH };
+        state.logStatusRect = RECT{ innerX, baseY + logY + logH + S(scale, 6), innerX + innerW, baseY + logY + logH + S(scale, 6) + S(scale, 18) };
+        placeBody(state.log, innerX + 1, logY + 1, innerW - 2, logH - 2);
+        if (state.log) {
+            const int r = S(scale, 6);
+            const int lw = innerW - 2;
+            const int lh = logH - 2;
+            const int top = baseY + logY + 1;
+            const int visTop = std::max(top, state.bodyTop) - top;
+            const int visBottom = std::min(top + lh, state.bodyBottom) - top;
+            HRGN rgn = nullptr;
+            if (lw <= 0 || lh <= 0 || visBottom <= visTop) {
+                rgn = CreateRectRgn(0, 0, 0, 0);
+            } else {
+                rgn = CreateRoundRectRgn(0, 0, lw + 1, lh + 1, r * 2, r * 2);
+                if (rgn && (visTop > 0 || visBottom < lh)) {
+                    HRGN clip = CreateRectRgn(0, visTop, lw + 1, visBottom);
+                    if (clip) {
+                        CombineRgn(rgn, rgn, clip, RGN_AND);
+                        DeleteObject(clip);
+                    }
+                }
+            }
+            if (rgn) SetWindowRgn(state.log, rgn, TRUE);
+            wchar_t className[32]{};
+            GetClassNameW(state.log, className, static_cast<int>(sizeof(className) / sizeof(className[0])));
+            if (std::wcscmp(className, MSFTEDIT_CLASS) == 0) {
+                RECT textRect{ S(scale, 12), 0, innerW - S(scale, 12), logH };
+                if (textRect.right > textRect.left && textRect.bottom > textRect.top) {
+                    SendMessageW(state.log, EM_SETRECT, 0, reinterpret_cast<LPARAM>(&textRect));
+                }
+                scrollLogToEnd(state.log);
+            }
+        }
+        state.outputCardRect = RECT{ x, baseY + vy, x + w, baseY + vy + cardH };
+        addCard(x, vy, w, cardH, L"Output", L"");
+        return cardH;
+    };
+
+    int contentH = 0;
+    if (wide) {
+        const int colGap = S(scale, 16);
+        int leftW = contentWidth * 42 / 100;
+        if (leftW < S(scale, 440)) leftW = S(scale, 440);
+        if (leftW > S(scale, 540)) leftW = S(scale, 540);
+        if (leftW > contentWidth - S(scale, 360)) leftW = contentWidth - S(scale, 360);
+        const int rightW = contentWidth - leftW - colGap;
+        const int rightX = left + leftW + colGap;
+        int ly = 0;
+        ly += buildProfileCard(left, ly, leftW) + cardGap;
+        ly += buildActionsCard(left, ly, leftW) + cardGap;
+        if (!adv) {
+            ly += buildRecentCard(left, ly, leftW) + cardGap;
+        } else {
+            ly += buildRotateCard(left, ly, leftW) + cardGap;
+            ly += buildDriftCard(left, ly, leftW) + cardGap;
+            ly += buildSlotsCard(left, ly, leftW) + cardGap;
+        }
+        ly += buildDisplayCard(left, ly, leftW) + cardGap;
+        const int leftH = ly - cardGap;
+        const int rightH = buildOutputCard(rightX, 0, rightW, std::max(viewportH, leftH));
+        contentH = std::max(leftH, rightH);
+    } else {
+        int cy = 0;
+        cy += buildProfileCard(left, cy, contentWidth) + cardGap;
+        cy += buildActionsCard(left, cy, contentWidth) + cardGap;
+        cy += buildOutputCard(left, cy, contentWidth, 0) + cardGap;
+        if (!adv) {
+            cy += buildRecentCard(left, cy, contentWidth) + cardGap;
+        } else {
+            if (narrow) cy += buildMaintenanceCard(left, cy, contentWidth) + cardGap;
+            cy += buildRotateCard(left, cy, contentWidth) + cardGap;
+            cy += buildDriftCard(left, cy, contentWidth) + cardGap;
+            cy += buildSlotsCard(left, cy, contentWidth) + cardGap;
+        }
+        cy += buildDisplayCard(left, cy, contentWidth) + cardGap;
+        contentH = cy - cardGap;
     }
+
+    state.contentHeight = contentH;
+    const int newMaxScroll = std::max(0, contentH - viewportH);
+    if (state.scrollY > newMaxScroll) {
+        state.scrollY = newMaxScroll;
+        state.maxScroll = newMaxScroll;
+        layout(hwnd, state, width, height, scale);
+        return;
+    }
+    state.maxScroll = newMaxScroll;
+    if (state.maxScroll > 0) {
+        const int sbW = S(scale, 6);
+        int sbX = left + contentWidth + S(scale, 6);
+        if (sbX + sbW > width - S(scale, 4)) sbX = width - S(scale, 10);
+        state.scrollTrack = RECT{ sbX, state.bodyTop + S(scale, 4), sbX + sbW, state.bodyBottom - S(scale, 4) };
+        const int trackH = state.scrollTrack.bottom - state.scrollTrack.top;
+        int thumbH = trackH * viewportH / std::max(1, contentH);
+        if (thumbH < S(scale, 28)) thumbH = S(scale, 28);
+        if (thumbH > trackH) thumbH = trackH;
+        const int travel = trackH - thumbH;
+        const int thumbY = state.scrollTrack.top + (state.maxScroll > 0 ? travel * state.scrollY / state.maxScroll : 0);
+        state.scrollThumb = RECT{ sbX, thumbY, sbX + sbW, thumbY + thumbH };
+    }
+
+    // Hide controls that do not belong to the current view.
+    if (!adv) {
+        hide(state.dryRun);
+        hide(state.btnRefresh);
+        hide(state.btnUpdate);
+        hide(state.btnElevate);
+        hide(state.btnCopyLog);
+        hide(state.btnReport);
+        hide(state.btnMasked);
+        hide(state.btnSaveLog);
+        hide(state.btnSaveReport);
+        hide(state.rotateToggle);
+        hide(state.rotateHours);
+        hide(state.btnRotateNow);
+        hide(state.rotateStatus);
+        hide(state.btnVerifyNow);
+        hide(state.verifyStatus);
+        hide(state.btnExportCsv);
+        hide(state.btnDoctor);
+        hide(state.btnStream);
+        hide(state.slotCombo);
+        hide(state.btnSlotSave);
+        hide(state.btnSlotRestore);
+        hide(state.btnSlotDelete);
+        hide(state.slotStatus);
+    }
+    if (!state.updateAvailable) hide(state.btnUpdateApply);
+    if (state.adminFlag) hide(state.btnElevate);
+    hide(state.profileLabel);
+    hide(state.title);
+
     InvalidateRect(hwnd, nullptr, FALSE);
 }
+
 
 } // namespace
 
@@ -3436,8 +4246,9 @@ void guiAccentColor(int index, int& r, int& g, int& b)
     }
 }
 
-// 1.21: animated glass backdrop. Two soft purple/blue lights drift across a dark
-// base; x/y/phase in 0..1. Pure and deterministic.
+// 1.21: animated glass backdrop. Two soft lights drift across a dark base;
+// x/y/phase in 0..1. Pure and deterministic. 1.67: deeper ink base and calmer
+// glow so cards sit on top without the backdrop competing with them.
 void guiBackdropAt(double x, double y, double phase, int& r, int& g, int& b)
 {
     auto smooth = [](double v) { return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v * v * (3.0 - 2.0 * v)); };
@@ -3451,9 +4262,9 @@ void guiBackdropAt(double x, double y, double phase, int& r, int& g, int& b)
     const double d2 = std::sqrt((px - cx2) * (px - cx2) + (py - cy2) * (py - cy2));
     const double l1 = smooth(1.0 - d1 * 0.85);
     const double l2 = smooth(1.0 - d2 * 0.85);
-    const double baseR = 9.0, baseG = 11.0, baseB = 16.0;
-    const double light1R = 8.0, light1G = 58.0, light1B = 44.0;   // mint glow, top left
-    const double light2R = 8.0, light2G = 26.0, light2B = 48.0;   // cold steel, bottom right
+    const double baseR = 7.0, baseG = 10.0, baseB = 15.0;
+    const double light1R = 6.0, light1G = 40.0, light1B = 31.0;   // mint glow, top left
+    const double light2R = 6.0, light2G = 21.0, light2B = 42.0;   // cold steel, bottom right
     r = static_cast<int>(baseR + light1R * l1 + light2R * l2);
     g = static_cast<int>(baseG + light1G * l1 + light2G * l2);
     b = static_cast<int>(baseB + light1B * l1 + light2B * l2);
@@ -3474,6 +4285,72 @@ std::vector<GuiPill> guiPresetPills(const std::vector<ProfileEntry>& profiles, c
         pills.push_back(pill);
     }
     return pills;
+}
+
+// 1.67: redesign helpers (pure, tested).
+std::vector<GuiToggle> guiSummaryToggles(const SpoofOptions& options)
+{
+    return {
+        { "Registry", options.registry },
+        { "SMBIOS", options.smbios },
+        { "Volume", options.volume },
+        { "MAC", options.mac },
+        { "Hostname", options.hostname },
+        { "Traces", options.traces },
+        { "Caches", options.cleanCaches },
+    };
+}
+
+std::string guiHintText(bool admin, bool dryRun, bool backupExists, bool hasProfile)
+{
+    if (!hasProfile) return "Pick a profile first.";
+    if (dryRun) return "Dry run is on. Nothing will be written.";
+    if (!admin) return "Not elevated. Some changes need admin.";
+    if (!backupExists) return "No backup yet. One is written before the first spoof.";
+    return "Ready. Spoof now writes a backup first.";
+}
+
+std::string guiRunTimeLabel(const std::string& timestamp)
+{
+    if (timestamp.size() >= 15 && timestamp[8] == '-') {
+        bool digits = true;
+        for (int i = 0; i < 15; ++i) {
+            if (i == 8) continue;
+            if (timestamp[static_cast<size_t>(i)] < '0' || timestamp[static_cast<size_t>(i)] > '9') {
+                digits = false;
+                break;
+            }
+        }
+        if (digits) {
+            return timestamp.substr(0, 4) + "-" + timestamp.substr(4, 2) + "-" + timestamp.substr(6, 2)
+                + " " + timestamp.substr(9, 2) + ":" + timestamp.substr(11, 2);
+        }
+    }
+    return timestamp;
+}
+
+int guiRunTone(const std::string& action)
+{
+    if (action.find("failed") != std::string::npos) return GuiToneDanger;
+    if (action == "restore") return GuiToneSuccess;
+    if (action == "spoof") return GuiToneAccent;
+    if (action == "clean") return GuiToneWarning;
+    return GuiToneMuted;
+}
+
+std::string guiConfirmLabel(const std::string& label, bool armed)
+{
+    if (!armed) return label;
+    if (label == "Restore backup") return "Click again to restore";
+    if (label == "Clean traces") return "Click again to clean";
+    return "Click again to confirm";
+}
+
+int guiLayoutMode(int contentWidth)
+{
+    if (contentWidth < 600) return 0;
+    if (contentWidth >= 1000) return 2;
+    return 1;
 }
 
 // 1.24: headless GUI capture. The real window is created off-screen (never on
@@ -3555,11 +4432,38 @@ int renderGui(const std::string& dir)
         SetWindowDisplayAffinity(hwnd, 0);
         if (state->btnStream) SetWindowTextW(state->btnStream, toWide(guiStreamLabel(false)).c_str());
         applyAccentCycle(0);
+        // 1.67: demo history for the Recent runs card and the history chip, so
+        // the captures show a populated card without touching the real data dir.
+        state->demoRuns = true;
+        state->demoRunEntries = {
+            { "20261221-214012", "clean", "traces", "" },
+            { "20261221-215844", "spoof", "guard", "" },
+            { "20261221-221030", "restore", "backup", "" },
+            { "20261222-140512", "spoof", "full", "" },
+        };
         appendLog(state->log, "[i] spectre " + std::string(versionString()) + " ready - Windows 11 24H2");
         appendLog(state->log, "[i] backup verified 4f2a91c0e3b1.. - 34 registry, 1 boot sector");
         appendLog(state->log, "[spoof] profile full");
-        for (int i = 0; i < 6; ++i) appendLog(state->log, "  + applied hardware identity " + std::to_string(i + 1));
-        for (int i = 0; i < 3; ++i) appendLog(state->log, "  . skipped network adapter " + std::to_string(i + 1) + " (virtual)");
+        appendLog(state->log, "  + registry MachineGuid");
+        appendLog(state->log, "  + registry HwProfileGuid");
+        appendLog(state->log, "  + registry ProductId");
+        appendLog(state->log, "  + registry SQM MachineId");
+        appendLog(state->log, "  + registry SusClientId");
+        appendLog(state->log, "  + smbios System UUID");
+        appendLog(state->log, "  + smbios System serial");
+        appendLog(state->log, "  + smbios Baseboard serial");
+        appendLog(state->log, "  + smbios Chassis serial");
+        appendLog(state->log, "  + smbios Memory serial");
+        appendLog(state->log, "  + smbios BIOS release date");
+        appendLog(state->log, "  + volume C: serial");
+        appendLog(state->log, "  + mac adapter 1");
+        appendLog(state->log, "  + hostname DESKTOP-7F3K");
+        appendLog(state->log, "  . skipped network adapter 2 (virtual)");
+        appendLog(state->log, "  . skipped network adapter 3 (virtual)");
+        appendLog(state->log, "  . skipped network adapter 4 (virtual)");
+        appendLog(state->log, "  . skipped CPUID (off by default)");
+        appendLog(state->log, "  + cleaned 12 trace files");
+        appendLog(state->log, "  + cleared 5 launcher caches");
         appendLog(state->log, "[i] original values saved to C:\\ProgramData\\Spectre\\backup.json");
         updateSummaryAndControls(hwnd, *state);
     }
@@ -3579,6 +4483,7 @@ int renderGui(const std::string& dir)
     for (const Shot& shot : shots) {
         if (state) {
             state->advanced = shot.advanced;
+            state->scrollY = 0;
             // 1.55: last shot switches RGB off and applies the cyan preset.
             if (shot.nameIndex == 5) {
                 state->rgbCycle = false;
@@ -3621,24 +4526,32 @@ int renderGui(const std::string& dir)
             while (PeekMessageW(&m2, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m2); DispatchMessageW(&m2); }
             Sleep(30);
         }
-        PrintWindow(hwnd, mem, 2 /* PW_RENDERFULLCONTENT */);
+        PrintWindow(hwnd, mem, 3 /* PW_CLIENTONLY | PW_RENDERFULLCONTENT */);
         if (paintLog) {
             const RECT lr = state->logRect;
             const int saved = SaveDC(mem);
-            IntersectClipRect(mem, lr.left, lr.top, lr.right, lr.bottom);
+            IntersectClipRect(mem, 0, state->bodyTop, cw, state->bodyBottom);
+            HRGN clip = CreateRoundRectRgn(lr.left + 1, lr.top + 1, lr.right, lr.bottom,
+                S(state->dpi, 6) * 2, S(state->dpi, 6) * 2);
+            if (clip) {
+                ExtSelectClipRgn(mem, clip, RGN_AND);
+                DeleteObject(clip);
+            } else {
+                IntersectClipRect(mem, lr.left, lr.top, lr.right, lr.bottom);
+            }
             FillRect(mem, &lr, gBrush[BrInput]);
             const int length = GetWindowTextLengthW(state->log);
             std::wstring text(static_cast<size_t>(length) + 1, L'\0');
             const int got = GetWindowTextW(state->log, text.data(), length + 1);
             text.resize(static_cast<size_t>(got > 0 ? got : 0));
-            HGDIOBJ oldFont = state->bodyFont ? SelectObject(mem, state->bodyFont) : nullptr;
+            HGDIOBJ oldFont = state->logFont ? SelectObject(mem, state->logFont) : nullptr;
             int lineH = state->logLineHeight;
             if (lineH <= 0) {
                 TEXTMETRICW tm{};
                 if (GetTextMetricsW(mem, &tm)) lineH = static_cast<int>(tm.tmHeight + tm.tmExternalLeading);
             }
             if (lineH < 1) lineH = S(state->dpi, 16);
-            const int padX = S(state->dpi, 8), padY = S(state->dpi, 4);
+            const int padX = S(state->dpi, 12), padY = S(state->dpi, 8);
             const int availH = (lr.bottom - lr.top) - padY * 2;
             int maxLines = availH / lineH;
             if (maxLines < 1) maxLines = 1;
@@ -3656,9 +4569,18 @@ int renderGui(const std::string& dir)
             }
             while (static_cast<int>(lines.size()) > maxLines) lines.erase(lines.begin());
             SetBkMode(mem, TRANSPARENT);
-            SetTextColor(mem, gColor[BrText]);
             int ty = lr.top + padY;
             for (const std::wstring& line : lines) {
+                std::string utf8Line;
+                const int need = WideCharToMultiByte(CP_UTF8, 0, line.c_str(), static_cast<int>(line.size()), nullptr, 0, nullptr, nullptr);
+                if (need > 0) {
+                    utf8Line.resize(static_cast<size_t>(need));
+                    WideCharToMultiByte(CP_UTF8, 0, line.c_str(), static_cast<int>(line.size()), utf8Line.data(), need, nullptr, nullptr);
+                }
+                COLORREF fg = gColor[BrText];
+                bool bold = false;
+                toneColor(guiLogTone(utf8Line), fg, bold);
+                SetTextColor(mem, fg);
                 RECT tr{ lr.left + padX, ty, lr.right - padX, ty + lineH };
                 DrawTextW(mem, line.c_str(), static_cast<int>(line.size()), &tr,
                     DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
@@ -3666,10 +4588,13 @@ int renderGui(const std::string& dir)
             }
             if (oldFont) SelectObject(mem, oldFont);
             RestoreDC(mem, saved);
-            RECT border = lr;
-            InflateRect(&border, 1, 1);
-            FrameRect(mem, &border, gBrush[BrHairline]);
-            // logScrollHint: nothing else to redraw
+            HPEN pen = CreatePen(PS_SOLID, 1, gColor[BrHairline]);
+            HGDIOBJ op = SelectObject(mem, pen);
+            HGDIOBJ ob = SelectObject(mem, GetStockObject(NULL_BRUSH));
+            RoundRect(mem, lr.left, lr.top, lr.right, lr.bottom, S(state->dpi, 8) * 2, S(state->dpi, 8) * 2);
+            SelectObject(mem, ob);
+            SelectObject(mem, op);
+            DeleteObject(pen);
             ShowWindow(state->log, SW_SHOW);
         }
         SelectObject(mem, old);
@@ -3719,7 +4644,7 @@ int runGui()
     RegisterClassExW(&wc);
 
     const int dpi = systemDpi();
-    RECT rc{ 0, 0, S(dpi, 560), S(dpi, 600) };
+    RECT rc{ 0, 0, S(dpi, 1120), S(dpi, 760) };
     adjustWindowRect(rc, kWindowStyle, dpi);
     const std::wstring title = toWide(guiTitle());
     HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, title.c_str(), kWindowStyle,

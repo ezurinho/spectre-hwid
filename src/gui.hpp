@@ -121,4 +121,25 @@ int guiNextAccent(int index);
 bool guiParseAccent(const std::string& text, int& index);
 void guiAccentColor(int index, int& r, int& g, int& b);
 
+// 1.67: GUI redesign helpers. Pure so tests.cpp can pin the wording and layout
+// rules without opening a window.
+struct GuiToggle {
+    std::string label;
+    bool on = false;
+};
+// The seven switches shown in the "This run" summary, in display order.
+std::vector<GuiToggle> guiSummaryToggles(const SpoofOptions& options);
+// Contextual one-line hint under the action buttons.
+std::string guiHintText(bool admin, bool dryRun, bool backupExists, bool hasProfile);
+// "20261222-140512" -> "2026-12-22 14:05"; anything else passes through.
+std::string guiRunTimeLabel(const std::string& timestamp);
+// Tone for a history action row: failed -> danger, restore -> success,
+// spoof -> accent, clean -> warning, anything else -> muted.
+int guiRunTone(const std::string& action);
+// Label of a destructive button while it waits for the second click.
+std::string guiConfirmLabel(const std::string& label, bool armed);
+// Layout breakpoint from the content width: 0 narrow (<600), 1 medium
+// (600..999), 2 wide (>=1000).
+int guiLayoutMode(int contentWidth);
+
 } // namespace spectre
