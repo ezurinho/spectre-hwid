@@ -1,8 +1,37 @@
 # spectre
 
-[![Download spectre 1.63](https://img.shields.io/badge/Download-v1.63-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.67](https://img.shields.io/badge/Download-v1.67-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [docs/renders](docs/renders)
+
+## What 1.67 changes
+
+- **New GUI layout.** Wide windows (1000 px and up) use two columns: profile, actions, recent runs and
+  display on the left, the output log on the right. Medium and narrow windows stack in one column and
+  scroll with the mouse wheel or a slim scrollbar. The default window is 1120x760.
+- **Cards instead of a flat form.** Profile, Actions, Recent runs, Auto-rotate, Drift check, Backup
+  slots, Display and Output each sit in a rounded card with a title and a short meta line. The
+  profile card shows the selected profile description, a segmented preset control with a sliding
+  active segment, a "This run" summary with one toggle chip per switch (Registry, SMBIOS, Volume,
+  MAC, Hostname, Traces, Caches), a dry-run badge and the backup path.
+- **Recent runs card** in Simple mode: the last 4 runs from `history.log` with a tone dot, action,
+  profile and time (`2026-12-22 14:05`). The empty state says where runs show up.
+- **Output card.** Monospace log (Cascadia Mono, Consolas fallback), tone colors in the live window
+  and in `--render-gui` captures, rounded frame, line count and auto-scroll strip, an empty state
+  before the first run, and a short activity dot next to the title after each action. In Advanced
+  the log tools (Copy log, Save log, Copy report, Save report, Copy masked IDs) live in the Output
+  card header instead of the action grid.
+- **Clearer states.** Destructive buttons relabel while armed (`Click again to restore` / `Click
+  again to clean`) and drop back after 4 s. The hint under the actions follows the current state
+  (no profile, dry run, not elevated, no backup, ready). Close moved to a footer bar with a reboot
+  note. Run elevated is hidden when already elevated.
+- **Look.** Deeper ink palette with raised surfaces, Segoe UI Variable (Segoe UI fallback), a
+  tracked SPECTRE wordmark with an S monogram, a smoother cached-DIB backdrop, a dark caption bar
+  with rounded corners on Windows 11, custom combo borders and a hand-drawn chevron. Reduce-motion
+  keeps the accent still.
+- **Pure helpers (tested):** `guiSummaryToggles`, `guiHintText`, `guiRunTimeLabel`, `guiRunTone`,
+  `guiConfirmLabel`, `guiLayoutMode`. 1913 checks, 0 failures. Renders at
+  docs/renders/spectre-1.67-*.png.
 
 ## What 1.63 changes
 
@@ -647,11 +676,11 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.63** (audit history tools: sparkline tooltip, CSV export, stats, last N, trend). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.67** (GUI redesign: two-column cards, segmented presets, recent runs, output card, clearer states). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 1/2/3/4/11/17), the validator,
   audit helpers, UUID v4/v5 shape and vectors, MAC OUI helpers, CHID derivation, serial/product-id
   generators and hex encoding. They do not touch the registry or the real `%ProgramData%\Spectre`
   folder: file-path tests run against a throwaway `SPECTRE_DATA_DIR` under `%TEMP%`.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
 - Release asset checksums are generated at release time; the root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe` and the matching `docs/renders/spectre-1.63-*.png`).
-- Test count: `build\spectre-tests.exe` prints `1878 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `1913 checks, 0 failures`.
