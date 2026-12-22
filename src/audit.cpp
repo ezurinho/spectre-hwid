@@ -307,4 +307,28 @@ std::string scoreChipLine(bool hasHistory, const AuditTrend& trend)
     return out;
 }
 
+// 1.58: the last `cap` recorded scores, chronological, for the chip sparkline.
+std::vector<int> scoreSparkBars(const std::vector<AuditHistoryEntry>& history, size_t cap) {
+    std::vector<int> bars;
+    if (cap == 0 || history.empty()) return bars;
+    const size_t start = history.size() > cap ? history.size() - cap : 0;
+    bars.reserve(history.size() - start);
+    for (size_t i = start; i < history.size(); ++i) bars.push_back(history[i].score);
+    return bars;
+}
+
+// 1.58: "min 62 - avg 78 - max 95" over the spark bars, empty when none.
+std::string scoreSparkStats(const std::vector<int>& bars) {
+    if (bars.empty()) return {};
+    int lo = bars[0], hi = bars[0], sum = 0;
+    for (const int v : bars) {
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+        sum += v;
+    }
+    const int avg = (sum + static_cast<int>(bars.size()) / 2) / static_cast<int>(bars.size());
+    return "min " + std::to_string(lo) + " - avg " + std::to_string(avg) +
+           " - max " + std::to_string(hi);
+}
+
 } // namespace spectre

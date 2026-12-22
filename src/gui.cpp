@@ -225,6 +225,10 @@ struct GuiState {
     std::vector<ChipHit> chipRects;
     int hoverChip = -1; // 1.44: index into chipRects, -1 none
     std::string doctorChip; // 1.46: empty until the first doctor run
+    // 1.58: score chip sparkline. Loaded once on the first hover of the score
+    // chip, kept until the app restarts (the history file only grows).
+    std::vector<int> scoreSpark;
+    bool scoreSparkLoaded = false;
     // 1.27: backup slots panel.
     HWND slotCombo = nullptr;
     HWND btnSlotSave = nullptr;
@@ -1047,18 +1051,79 @@ void drawChips(HWND hwnd, GuiState& state, HDC dc)
     // 1.44: hover hint under the chip.
     if (state.hoverChip >= 0 && state.hoverChip < static_cast<int>(state.chipRects.size())) {
         const std::string tip = chipTipFor(state.chipRects[static_cast<size_t>(state.hoverChip)].text);
-        if (!tip.empty()) {
+        // 1.58: the score chip rides a sparkline of the last 8 realism scores.
+        const std::string& hoverText = state.chipRects[static_cast<size_t>(state.hoverChip)].text;
+        const bool isScore = hoverText.rfind("score:", 0) == 0;
+        if (isScore && !state.scoreSparkLoaded) {
+            state.scoreSparkLoaded = true;
+            std::ifstream in(widen(dataDir() + "\audit-history.txt"));
+            std::vector<AuditHistoryEntry> history;
+            if (in) {
+                std::string line;
+                while (std::getline(in, line) && history.size() < 100) {
+                    AuditHistoryEntry e;
+                    if (auditHistoryParse(line, &e)) history.push_back(e);
+                }
+            }
+            state.scoreSpark = scoreSparkBars(history);
+        }
+        const std::vector<int>& bars = state.scoreSpark;
+        const std::string stats = isScore ? scoreSparkStats(bars) : std::string();
+        if (!tip.empty() || (isScore && !bars.empty())) {
             const RECT& rc = state.chipRects[static_cast<size_t>(state.hoverChip)].rc;
             SIZE tsz{};
             HGDIOBJ oldFont = state.bodyFont ? SelectObject(dc, state.bodyFont) : nullptr;
-            GetTextExtentPoint32A(dc, tip.c_str(), static_cast<int>(tip.size()), &tsz);
+            const std::string tipText = !tip.empty() ? tip : "last 8 realism scores";
+            GetTextExtentPoint32A(dc, tipText.c_str(), static_cast<int>(tipText.size()), &tsz);
             if (oldFont) SelectObject(dc, oldFont);
+            int panelH = S(state.dpi, 20);
+            int barH = 0;
+            SIZE ssz{};
+            if (!stats.empty() && !bars.empty()) {
+                // Bars share the panel's height with the stats line below.
+                barH = S(state.dpi, 26);
+                panelH += barH + S(state.dpi, 4);
+                if (oldFont) SelectObject(dc, state.bodyFont);
+                GetTextExtentPoint32A(dc, stats.c_str(), static_cast<int>(stats.size()), &ssz);
+                if (ssz.cx > tsz.cx) tsz.cx = ssz.cx;
+            }
             RECT tipRc{ rc.left, rc.bottom + S(state.dpi, 4),
-                        rc.left + tsz.cx + S(state.dpi, 16), rc.bottom + S(state.dpi, 4) + S(state.dpi, 20) };
+                        rc.left + tsz.cx + S(state.dpi, 16), rc.bottom + S(state.dpi, 4) + panelH };
             drawRoundRect(dc, tipRc, S(state.dpi, 8), BrSurface, true, BrHairline, 1);
             RECT textRc = tipRc; textRc.left += S(state.dpi, 8); textRc.right -= S(state.dpi, 8);
-            const std::wstring wtip(tip.begin(), tip.end());
+            textRc.bottom = textRc.top + S(state.dpi, 20);
+            const std::wstring wtip(tipText.begin(), tipText.end());
             drawLabel(dc, state.bodyFont, wtip.c_str(), textRc, gColor[BrMuted], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            // 1.58: the bars themselves, baseline above the stats line.
+            if (!bars.empty()) {
+                const int count = static_cast<int>(bars.size());
+                const int barW = S(state.dpi, 6);
+                const int gap = S(state.dpi, 3);
+                const int slot = barW + gap;
+                const int totalW = count * slot - gap;
+                const int left = tipRc.left + ((tipRc.right - tipRc.left) - totalW) / 2;
+                const int base = tipRc.bottom - S(state.dpi, 24);
+                const int track = barH > 0 ? barH : S(state.dpi, 26);
+                int x = left;
+                for (const int v : bars) {
+                    const int clamped = v < 0 ? 0 : (v > 100 ? 100 : v);
+                    const int h = track * clamped / 100;
+                    if (h > 0) {
+                        RECT bar{ x, base - h, x + barW, base };
+                        HBRUSH brush = CreateSolidBrush(gColor[GuiToneAccent]);
+                        FillRect(dc, &bar, brush);
+                        DeleteObject(brush);
+                    }
+                    x += slot;
+                }
+            }
+            if (!stats.empty()) {
+                RECT statsRc = tipRc;
+                statsRc.top = tipRc.bottom - S(state.dpi, 24);
+                statsRc.bottom = tipRc.bottom - S(state.dpi, 4);
+                const std::wstring wstats(stats.begin(), stats.end());
+                drawLabel(dc, state.bodyFont, wstats.c_str(), statsRc, gColor[BrMuted], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
         }
     }
 

@@ -333,6 +333,23 @@ static void testAuditHelpers()
         AuditTrend t5 = auditTrend(h);
         CHECK(t5.direction == "stable" && t5.delta == 0);
     }
+    {
+        // 1.58: score spark bars + stats line.
+        std::vector<AuditHistoryEntry> h;
+        CHECK(scoreSparkBars(h).empty());
+        CHECK(scoreSparkStats({}).empty());
+        for (int i = 1; i <= 12; ++i) h.push_back({ i, i * 5, "mixed" }); // 5..60
+        const std::vector<int> bars = scoreSparkBars(h);          // default cap 8
+        CHECK(bars.size() == 8);
+        CHECK(bars.front() == 25 && bars.back() == 60);           // last 8: 25..60
+        const std::vector<int> few = scoreSparkBars(h, 3);
+        CHECK(few.size() == 3 && few[0] == 50 && few[2] == 60);
+        CHECK(scoreSparkBars(h, 0).empty());
+        const std::vector<int> one = scoreSparkBars(h, 1);
+        CHECK(one.size() == 1 && one[0] == 60);
+        CHECK(scoreSparkStats(bars) == "min 25 - avg 43 - max 60"); // 340/8 = 42.5, rounds half up to 43
+        CHECK(scoreSparkStats(few) == "min 50 - avg 55 - max 60");
+    }
         std::vector<AuditEntry> clean;
         clean.push_back(AuditEntry{ "registry MachineGuid", "9e05ec15-5d3a-a91b-809b-c84c79c4c38c", true });
         CHECK(auditScore(clean).verdict == "clean");
@@ -1202,7 +1219,7 @@ int main()
         CHECK(!verifyUpdate(noSums, message));
         CHECK(message.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.57");
+    CHECK(std::string(versionString()) == "1.58");
 
     // 1.23: backup integrity (pure helpers).
     {

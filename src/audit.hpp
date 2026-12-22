@@ -84,6 +84,10 @@ struct AuditTrend {
 AuditTrend auditTrend(const std::vector<AuditHistoryEntry>& history);
 // 1.51: status-bar chip wording for the recorded realism score. Pure.
 std::string scoreChipLine(bool hasHistory, const AuditTrend& trend);
+// 1.58: the last `cap` recorded scores, chronological, for the chip sparkline.
+std::vector<int> scoreSparkBars(const std::vector<AuditHistoryEntry>& history, size_t cap = 8);
+// 1.58: "min 62 - avg 78 - max 95" over the spark bars, empty when none.
+std::string scoreSparkStats(const std::vector<int>& bars);
 
 // True when the value is a spoofable-id placeholder we never want to print
 // as if it were a real identifier (empty or the "(...)" markers).
