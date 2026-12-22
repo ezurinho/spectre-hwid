@@ -650,4 +650,5 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   audit helpers, UUID v4/v5 shape and vectors, MAC OUI helpers, CHID derivation, serial/product-id
   generators and hex encoding. They do not touch the registry or disk.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
+- Release asset checksums are generated at release time; the root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe` and the matching `docs/renders/spectre-1.63-*.png`).
 - Test count: `build\spectre-tests.exe` prints `1853 checks, 0 failures`.
