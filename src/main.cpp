@@ -76,6 +76,7 @@ void usage()
         "  spectre --audit-stats           count, best, avg and last of the score history\n"
         "  spectre --audit-last [N]      the last N recorded runs, newest first (default 10)\n"
         "  spectre --audit-trend          score drift over the last 10 runs\n"
+        "  spectre --spoof-report FILE  write the spoof report as JSON\n"
         "  spectre --audit-save           save the current audit as the baseline --verify compares against\n"
         "  spectre --export FILE          export the identity seed bundle (portable, v1)\n"
         "  spectre --import FILE          import an identity seed bundle written by --export\n"
@@ -285,12 +286,30 @@ SpoofOptions parseOnly(const std::string& list, bool& valid)
     return opt;
 }
 
-bool doSpoof(const SpoofOptions& opt, const std::string& label = "custom")
+bool doSpoof(const SpoofOptions& opt, const std::string& label = "custom",
+             const std::string& reportFile = "")
 {
     Backup backup;
     backup.loadOrCreate();
     const SpoofReport report = runSpoof(opt, backup);
     printReport(opt.dryRun ? "dry run" : "spoof", report);
+    if (!reportFile.empty()) {
+        std::string items;
+        for (const std::string& s : report.applied) items += jsonObject({{"op", s}, {"state", "applied"}});
+        for (const std::string& s : report.skipped) items += jsonObject({{"op", s}, {"state", "skipped"}});
+        for (const std::string& s : report.failed) items += jsonObject({{"op", s}, {"state", "failed"}});
+        const std::filesystem::path reportPath = std::filesystem::absolute(widen(reportFile));
+        ensureDir(reportPath.parent_path().string());
+        std::ofstream out(widen(reportFile), std::ios::binary | std::ios::trunc);
+        if (out) {
+            out << jsonObject({{"command", "spoof"}, {"dry_run", opt.dryRun ? "true" : "false"},
+                               {"label", label}, {"backup", backup.path()},
+                               {"ok", report.ok() ? "true" : "false"}, {"items", "[" + items + "]"}});
+            std::printf("[spoof-report] written to %s\n", reportFile.c_str());
+        } else {
+            std::printf("[spoof-report] cannot write %s\n", reportFile.c_str());
+        }
+    }
     if (!opt.dryRun) {
         appendSpoofHistory(timestamp(), report.ok() ? "spoof" : "spoof-failed", label, "");
         // 1.26: snapshot the audit right after a real spoof so --verify can
@@ -774,6 +793,7 @@ int main(int argc, char** argv)
 
     std::string auditExportPath; // 1.59
     size_t auditLastN = 10; // 1.62
+    std::string spoofReportFile; // 1.65
 
     std::string mode;
     SpoofOptions opt;
@@ -846,6 +866,10 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--restore-status") == 0) mode = "restore-status"; // 1.41
         else if (std::strcmp(arg, "--force") == 0) flagForce = true;
         else if (std::strcmp(arg, "--json") == 0) flagJson = true;
+        else if (std::strcmp(arg, "--spoof-report") == 0) {
+            if (i + 1 >= argc) { std::printf("missing value for --spoof-report\n"); return 1; }
+            spoofReportFile = argv[++i];
+        } // 1.65
         else if (std::strncmp(arg, "--watch=", 8) == 0) watchSecs = std::atoi(arg + 8); // 1.45
         else if (std::strcmp(arg, "--watch") == 0) watchSecs = 30; // 1.45
         else if (std::strcmp(arg, "--since") == 0 && i + 1 < argc) flagSince = argv[++i]; // 1.32
@@ -1474,7 +1498,9 @@ int main(int argc, char** argv)
 
     if (!requireAdmin(argc, argv)) return isAdmin() ? 1 : 0;
 
-    if (mode == "spoof") return doSpoof(opt, !profile.empty() ? profile : (hasOnly ? "custom" : "all")) ? 0 : 1;
+    if (mode == "spoof")
+        return doSpoof(opt, !profile.empty() ? profile : (hasOnly ? "custom" : "all"),
+                        spoofReportFile) ? 0 : 1;
     if (mode == "backup-status") return doBackupStatus(flagJson) ? 0 : 1;
     if (mode == "restore") return doRestore(flagForce) ? 0 : 1;
     if (mode == "clean") return doClean() ? 0 : 1;
