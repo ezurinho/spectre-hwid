@@ -72,6 +72,7 @@ constexpr int kIdSaveReport = 139; // 1.57: save the bug report as spectre-repor
 constexpr int kIdRotateTask = 140; // 1.69: install / remove the Windows auto-rotate task
 constexpr int kIdAllowSystem = 141; // 1.70: allow raw write to the running Windows volume
 constexpr int kIdConsistency = 142; // 1.71: run the identity consistency check
+constexpr int kIdTemporary = 143; // 1.74: restore the original IDs at the next logon
 constexpr int kIdSlotCombo = 126;
 constexpr int kIdSlotSave = 127;
 constexpr int kIdSlotRestore = 128;
@@ -223,6 +224,7 @@ struct GuiState {
     HWND profile = nullptr;
     HWND dryRun = nullptr;
     HWND allowSystem = nullptr; // 1.70
+    HWND temporary = nullptr; // 1.74
     HWND summary = nullptr;
     HWND log = nullptr;
     HWND btnSpoof = nullptr;
@@ -462,7 +464,7 @@ void createFonts(GuiState& state)
 void applyFonts(HWND hwnd, GuiState& state)
 {
     HWND controls[] = {
-        state.title, state.profileLabel, state.profile, state.dryRun, state.allowSystem, state.summary, state.log,
+        state.title, state.profileLabel, state.profile, state.dryRun, state.allowSystem, state.temporary, state.summary, state.log,
         state.btnSpoof, state.btnPreview, state.btnClean, state.btnRestore,
         state.btnRefresh, state.btnUpdate, state.btnUpdateApply,
         state.btnCopyLog, state.btnReport, state.btnMasked, state.btnSaveLog, state.btnSaveReport, state.btnElevate, state.btnExit,
@@ -2510,6 +2512,7 @@ void updateSummaryAndControls(HWND hwnd, GuiState& state)
     const bool adv = state.advanced;
     show(state.dryRun, adv);
     show(state.allowSystem, adv);
+    show(state.temporary, adv);
     show(state.btnRefresh, adv);
     show(state.btnUpdate, adv);
     // 1.17: the update button is only visible while a newer release is known to exist.
@@ -2662,6 +2665,7 @@ void runAction(HWND hwnd, GuiState& state, const std::string& kind)
         const bool dryChecked = isCheckboxOn(state.dryRun);
         opt.dryRun = (kind == "dry") || dryChecked;
         opt.allowSystemVolume = isCheckboxOn(state.allowSystem);
+        opt.temporary = isCheckboxOn(state.temporary); // 1.74
         Backup backup;
         backup.loadOrCreate();
         const SpoofReport report = runSpoof(opt, backup);
@@ -2715,6 +2719,7 @@ void runAction(HWND hwnd, GuiState& state, const std::string& kind)
         opt.dryRun = false;
         opt.newIdentity = true;
         opt.allowSystemVolume = isCheckboxOn(state.allowSystem);
+        opt.temporary = isCheckboxOn(state.temporary); // 1.74
         Backup backup;
         backup.loadOrCreate();
         const SpoofReport report = runSpoof(opt, backup);
@@ -2832,6 +2837,8 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             BS_OWNERDRAW | WS_TABSTOP, kIdDryRun);
         state->allowSystem = make(L"BUTTON", L"Allow system volume write (raw disk)",
             BS_OWNERDRAW | WS_TABSTOP, kIdAllowSystem);
+        state->temporary = make(L"BUTTON", L"Restore on next logon (temporary)",
+            BS_OWNERDRAW | WS_TABSTOP, kIdTemporary);
         state->summary = make(L"STATIC", L"", SS_OWNERDRAW, kIdSummary);
         state->btnSpoof = make(L"BUTTON", L"Spoof now", BS_OWNERDRAW | WS_TABSTOP, kIdSpoof);
         state->btnPreview = make(L"BUTTON", L"Preview (dry run)", BS_OWNERDRAW | WS_TABSTOP, kIdPreview);
@@ -3367,7 +3374,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         const DRAWITEMSTRUCT* item = reinterpret_cast<const DRAWITEMSTRUCT*>(lp);
         if (!state || !item) break;
         if (item->CtlType == ODT_BUTTON) {
-            if (item->CtlID == kIdDryRun || item->CtlID == kIdRotateToggle || item->CtlID == kIdAllowSystem) drawCheckbox(item, *state);
+            if (item->CtlID == kIdDryRun || item->CtlID == kIdRotateToggle || item->CtlID == kIdAllowSystem || item->CtlID == kIdTemporary) drawCheckbox(item, *state);
             else drawButton(item, *state);
             return TRUE;
         }
@@ -3638,6 +3645,11 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (id == kIdAllowSystem) {
             setCheckboxOn(state->allowSystem, !isCheckboxOn(state->allowSystem));
+            updateSummaryAndControls(hwnd, *state);
+            return 0;
+        }
+        if (id == kIdTemporary) {
+            setCheckboxOn(state->temporary, !isCheckboxOn(state->temporary));
             updateSummaryAndControls(hwnd, *state);
             return 0;
         }
@@ -4226,6 +4238,8 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
             cy += S(scale, 26) + gap;
             placeBody(state.allowSystem, innerX, cy, innerW, S(scale, 26));
             cy += S(scale, 26) + gap;
+            placeBody(state.temporary, innerX, cy, innerW, S(scale, 26));
+            cy += S(scale, 26) + gap;
         }
         const int primaryH = S(scale, 42);
         const int secondaryH = S(scale, 34);
@@ -4562,6 +4576,7 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
     if (!adv) {
         hide(state.dryRun);
         hide(state.allowSystem);
+        hide(state.temporary);
         hide(state.btnRefresh);
         hide(state.btnUpdate);
         hide(state.btnElevate);
@@ -4747,7 +4762,7 @@ std::vector<int> guiControlIds()
         kIdPreview, kIdUpdateApply, kIdTitle, kIdProfileLabel, kIdMode, kIdRgb, kIdTheme,
         kIdRotateToggle, kIdRotateHours, kIdRotateNow, kIdRotateStatus, kIdRotateTask,
         kIdVerifyNow, kIdVerifyStatus, kIdExportCsv, kIdDoctor, kIdConsistency, kIdStream, kIdAccent,
-        kIdSlotCombo, kIdSlotSave, kIdSlotRestore, kIdSlotDelete, kIdSlotStatus, kIdAllowSystem
+        kIdSlotCombo, kIdSlotSave, kIdSlotRestore, kIdSlotDelete, kIdSlotStatus, kIdAllowSystem, kIdTemporary
     };
 }
 
@@ -5275,7 +5290,24 @@ int renderGui(const std::string& dir)
             while (PeekMessageW(&m2, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m2); DispatchMessageW(&m2); }
             Sleep(30);
         }
+        // 1.74: PrintWindow ignores window regions, so child controls that sit
+        // fully outside the scroll viewport would draw over the footer. Hide
+        // them for the capture and show them again right after.
+        std::vector<HWND> hiddenOutside;
+        if (state) {
+            for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+                if (!IsWindowVisible(child)) continue;
+                RECT cr{};
+                GetWindowRect(child, &cr);
+                MapWindowPoints(HWND_DESKTOP, hwnd, reinterpret_cast<POINT*>(&cr), 2);
+                if (cr.top >= state->bodyBottom || cr.bottom <= state->bodyTop) {
+                    ShowWindow(child, SW_HIDE);
+                    hiddenOutside.push_back(child);
+                }
+            }
+        }
         PrintWindow(hwnd, mem, 3 /* PW_CLIENTONLY | PW_RENDERFULLCONTENT */);
+        for (HWND child : hiddenOutside) ShowWindow(child, SW_SHOW);
         if (paintLog) {
             const RECT lr = state->logRect;
             const int saved = SaveDC(mem);

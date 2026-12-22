@@ -113,6 +113,22 @@ ConsistencyReport consistencyCheck(const ConsistencyInput& input)
             issue("bios-date-shape", "BIOSReleaseDate is not a valid MM/DD/YYYY date");
     }
 
+    // 1.74: Windows InstallDate (YYYY-MM-DD). Must be a real date, not in the
+    // future, and not before the BIOS release date.
+    const std::string installDate = entryValue(input.entries, "registry InstallDate");
+    if (!installDate.empty()) {
+        ++report.checks;
+        if (!isIsoDateShape(installDate, input.nowYear)) {
+            issue("install-date-shape", "InstallDate is not a valid YYYY-MM-DD date");
+        } else {
+            if (input.nowEpoch > 0 && installDate > formatEpochDate(input.nowEpoch))
+                issue("install-date-future", "InstallDate is in the future");
+            const std::string biosIso = biosDateToIso(biosDate);
+            if (!biosIso.empty() && installDate < biosIso)
+                issue("install-date-before-bios", "InstallDate is before the BIOS release date");
+        }
+    }
+
     const std::string smbiosUuid = entryValue(input.entries, "smbios System UUID");
     if (!smbiosUuid.empty()) {
         ++report.checks;
@@ -145,6 +161,14 @@ ConsistencyReport consistencyCheck(const ConsistencyInput& input)
         ++report.checks;
         note("hostname-pending-reboot", "hostname change pending reboot (live " + input.liveHostname
             + ", pending " + input.pendingComputerName + ")");
+    }
+
+    // 1.74: ActiveComputerName is the boot-time name. A mismatch means a
+    // rename is waiting for a reboot.
+    if (!input.liveHostname.empty() && !input.activeComputerName.empty()
+        && !sameTextNoCase(input.liveHostname, input.activeComputerName)) {
+        ++report.checks;
+        note("hostname-active-pending", "active computer name differs from the live hostname (reboot pending)");
     }
 
     for (const NicMacInfo& nic : input.nics) {
@@ -204,10 +228,12 @@ ConsistencyInput collectConsistencyInput()
     std::tm local{};
     localtime_s(&local, &now);
     input.nowYear = local.tm_year + 1900;
+    input.nowEpoch = static_cast<uint32_t>(now);
 
     const wchar_t* kSystemInformation = L"SYSTEM\\CurrentControlSet\\Control\\SystemInformation";
     const wchar_t* kTcpip = L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters";
     const wchar_t* kComputerName = L"SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ComputerName";
+    const wchar_t* kActiveComputerName = L"SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ActiveComputerName";
     const wchar_t* kNetClass = L"SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e972-e325-11ce-bfc1-08002be10318}";
 
     {
@@ -240,6 +266,8 @@ ConsistencyInput collectConsistencyInput()
         if (regReadString(HKEY_LOCAL_MACHINE, kTcpip, L"NV Hostname", value)) input.tcpipNvHostname = utf8(value);
         value.clear();
         if (regReadString(HKEY_LOCAL_MACHINE, kComputerName, L"ComputerName", value)) input.pendingComputerName = utf8(value);
+        value.clear();
+        if (regReadString(HKEY_LOCAL_MACHINE, kActiveComputerName, L"ComputerName", value)) input.activeComputerName = utf8(value);
     }
 
     for (const std::wstring& sub : regSubkeys(HKEY_LOCAL_MACHINE, kNetClass)) {

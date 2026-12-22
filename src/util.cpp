@@ -6,9 +6,11 @@
 #include <bcrypt.h>
 #include <shellapi.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -367,6 +369,59 @@ std::wstring randomHostname()
     return L"DESKTOP-" + widen(randomAlnum(7));
 }
 
+// 1.74: new Windows InstallDate epoch. Keeps the date in the past and after
+// the original install when possible. Pure, tested.
+uint32_t randomInstallDate(uint32_t original, uint32_t now, uint32_t rnd, bool tuneBounds)
+{
+    const uint32_t day = 86400u;
+    if (now < day * 2) return original;
+    uint32_t low = 0;
+    uint32_t high = now - day;
+    if (original == 0 || original > now) {
+        low = now > day * 365 ? now - day * 365 : day;
+    } else if (tuneBounds) {
+        const uint32_t back = original > day * 180 ? original - day * 180 : day;
+        const uint32_t fwd = original + day * 180;
+        low = std::max(back, now > day * 365 * 5 ? now - day * 365 * 5 : day);
+        high = std::min(fwd, now - day);
+    } else {
+        low = std::max(original, now > day * 365 * 3 ? now - day * 365 * 3 : day);
+        high = now - day;
+    }
+    if (low > high) low = high;
+    const uint32_t span = high - low + 1;
+    uint32_t value = low + (span > 0 ? rnd % span : 0);
+    if (value == original && span > 1) value = low + ((rnd + 1) % span);
+    return value;
+}
+
+std::string formatEpochDate(uint32_t epoch)
+{
+    if (epoch == 0) return {};
+    const std::time_t t = static_cast<std::time_t>(epoch);
+    std::tm tm{};
+    if (gmtime_s(&tm, &t) != 0) return {};
+    char buf[16]{};
+    std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
+    return buf;
+}
+
+std::string windowsBuildLabel(int major, int minor, int build, int ubr)
+{
+    if (major <= 0) return {};
+    std::string out = std::to_string(major) + "." + std::to_string(minor) + "." + std::to_string(build);
+    if (ubr > 0) out += "." + std::to_string(ubr);
+    return out;
+}
+
+std::string windowsEditionLabel(const std::string& productName, int build)
+{
+    if (productName.empty()) return {};
+    if (build >= 22000 && productName.rfind("Windows 10", 0) == 0)
+        return "Windows 11" + productName.substr(10);
+    return productName;
+}
+
 // 1.71: pure shape checks for --consistency. They read text only, so the tests
 // can pin every rule without touching the registry or disk.
 bool isGuidText(const std::string& text, bool braced, bool upper, int requiredVersion)
@@ -429,6 +484,32 @@ bool isBiosDateShape(const std::string& text, int nowYear)
     if (day < 1 || day > 31) return false;
     if (year < 2005 || year > nowYear + 1) return false;
     return true;
+}
+
+bool isIsoDateShape(const std::string& text, int nowYear)
+{
+    if (text.size() != 10 || text[4] != '-' || text[7] != '-') return false;
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (i == 4 || i == 7) continue;
+        if (text[i] < '0' || text[i] > '9') return false;
+    }
+    const int year = (text[0] - '0') * 1000 + (text[1] - '0') * 100 + (text[2] - '0') * 10 + (text[3] - '0');
+    const int month = (text[5] - '0') * 10 + (text[6] - '0');
+    const int day = (text[8] - '0') * 10 + (text[9] - '0');
+    if (month < 1 || month > 12) return false;
+    if (day < 1 || day > 31) return false;
+    if (year < 2005 || year > nowYear) return false;
+    return true;
+}
+
+std::string biosDateToIso(const std::string& text)
+{
+    if (text.size() != 10 || text[2] != '/' || text[5] != '/') return {};
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (i == 2 || i == 5) continue;
+        if (text[i] < '0' || text[i] > '9') return {};
+    }
+    return text.substr(6, 4) + "-" + text.substr(0, 2) + "-" + text.substr(3, 2);
 }
 
 bool isHostnameShape(const std::string& text)
@@ -1192,46 +1273,27 @@ std::string xmlEscape(const std::string& text)
 
 } // namespace
 
-std::string rotateTaskName()
-{
-    return "SpectreAutoRotate";
-}
+namespace {
 
-std::string rotateTaskCommandLine(const std::string& exePath, const std::string& extraArgs)
-{
-    size_t start = 0;
-    while (start < extraArgs.size() && extraArgs[start] == ' ') ++start;
-    const std::string extra = extraArgs.substr(start);
-    std::string out = "\"" + exePath + "\" --rotate-run --silent";
-    if (!extra.empty()) out += " " + extra;
-    return out;
-}
-
-std::string rotateTaskXml(const std::string& exePath, const std::string& userId,
-    const std::string& extraArgs)
+// 1.74: shared task XML builder for the auto-rotate task and the one-shot
+// temporary restore task. repetitionXml is empty for a one-shot logon task.
+std::string taskXml(const std::string& exePath, const std::string& userId, const std::string& args,
+    const std::string& description, const std::string& repetitionXml)
 {
     const size_t slash = exePath.find_last_of("\\/");
     const std::string workDir = slash == std::string::npos ? std::string(".") : exePath.substr(0, slash);
-    size_t start = 0;
-    while (start < extraArgs.size() && extraArgs[start] == ' ') ++start;
-    const std::string extra = extraArgs.substr(start);
-    std::string args = "--rotate-run --silent";
-    if (!extra.empty()) args += " " + extra;
     std::ostringstream out;
     out << "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n"
         << "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n"
         << "  <RegistrationInfo>\r\n"
         << "    <Author>spectre</Author>\r\n"
-        << "    <Description>Runs spectre auto-rotate when it is due.</Description>\r\n"
+        << "    <Description>" << xmlEscape(description) << "</Description>\r\n"
         << "  </RegistrationInfo>\r\n"
         << "  <Triggers>\r\n"
         << "    <LogonTrigger>\r\n"
         << "      <Enabled>true</Enabled>\r\n"
         << "      <UserId>" << xmlEscape(userId) << "</UserId>\r\n"
-        << "      <Repetition>\r\n"
-        << "        <Interval>PT1H</Interval>\r\n"
-        << "        <StopAtDurationEnd>false</StopAtDurationEnd>\r\n"
-        << "      </Repetition>\r\n"
+        << repetitionXml
         << "    </LogonTrigger>\r\n"
         << "  </Triggers>\r\n"
         << "  <Principals>\r\n"
@@ -1271,6 +1333,95 @@ std::string rotateTaskXml(const std::string& exePath, const std::string& userId,
     return out.str();
 }
 
+bool taskInstalled(const std::string& name)
+{
+    DWORD code = 0;
+    const std::wstring cmd = L"schtasks.exe /Query /TN \"" + widen(name) + L"\"";
+    return runHiddenWait(cmd, code) && code == 0;
+}
+
+bool installTask(const std::string& name, const std::string& xml, std::string& error)
+{
+    wchar_t tempBuf[MAX_PATH]{};
+    const DWORD tempLen = GetTempPathW(MAX_PATH, tempBuf);
+    const std::string tempDir = tempLen ? utf8(std::wstring(tempBuf, tempLen)) : ".";
+    const std::string xmlPath = tempDir + "spectre-task-" + std::to_string(GetCurrentProcessId()) + ".xml";
+    {
+        std::ofstream out(widen(xmlPath), std::ios::binary | std::ios::trunc);
+        if (!out) {
+            error = "cannot write " + xmlPath;
+            return false;
+        }
+        const unsigned char bom[2] = { 0xFF, 0xFE };
+        out.write(reinterpret_cast<const char*>(bom), 2);
+        const std::wstring wideXml = widen(xml);
+        out.write(reinterpret_cast<const char*>(wideXml.data()),
+            static_cast<std::streamsize>(wideXml.size() * sizeof(wchar_t)));
+        out.flush();
+        if (!out.good()) {
+            out.close();
+            DeleteFileW(widen(xmlPath).c_str());
+            error = "cannot write " + xmlPath;
+            return false;
+        }
+    }
+    DWORD code = 0;
+    const std::wstring cmd = L"schtasks.exe /Create /TN \"" + widen(name)
+        + L"\" /XML \"" + widen(xmlPath) + L"\" /F";
+    const bool ran = runHiddenWait(cmd, code);
+    DeleteFileW(widen(xmlPath).c_str());
+    if (!ran || code != 0) {
+        error = "schtasks /Create failed (exit " + std::to_string(code) + ") - run as administrator";
+        return false;
+    }
+    return true;
+}
+
+bool removeTask(const std::string& name, std::string& error)
+{
+    DWORD code = 0;
+    const std::wstring cmd = L"schtasks.exe /Delete /TN \"" + widen(name) + L"\" /F";
+    const bool ran = runHiddenWait(cmd, code);
+    if (!ran || code != 0) {
+        error = "schtasks /Delete failed (exit " + std::to_string(code) + ") - run as administrator";
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
+std::string rotateTaskName()
+{
+    return "SpectreAutoRotate";
+}
+
+std::string rotateTaskCommandLine(const std::string& exePath, const std::string& extraArgs)
+{
+    size_t start = 0;
+    while (start < extraArgs.size() && extraArgs[start] == ' ') ++start;
+    const std::string extra = extraArgs.substr(start);
+    std::string out = "\"" + exePath + "\" --rotate-run --silent";
+    if (!extra.empty()) out += " " + extra;
+    return out;
+}
+
+std::string rotateTaskXml(const std::string& exePath, const std::string& userId,
+    const std::string& extraArgs)
+{
+    size_t start = 0;
+    while (start < extraArgs.size() && extraArgs[start] == ' ') ++start;
+    const std::string extra = extraArgs.substr(start);
+    std::string args = "--rotate-run --silent";
+    if (!extra.empty()) args += " " + extra;
+    const std::string repetition =
+        "      <Repetition>\r\n"
+        "        <Interval>PT1H</Interval>\r\n"
+        "        <StopAtDurationEnd>false</StopAtDurationEnd>\r\n"
+        "      </Repetition>\r\n";
+    return taskXml(exePath, userId, args, "Runs spectre auto-rotate when it is due.", repetition);
+}
+
 std::string rotateTaskStatusLine(bool installed)
 {
     return installed ? "installed" : "not installed";
@@ -1301,9 +1452,7 @@ std::string currentUserSam()
 
 bool rotateTaskInstalled()
 {
-    DWORD code = 0;
-    const std::wstring cmd = L"schtasks.exe /Query /TN \"" + widen(rotateTaskName()) + L"\"";
-    return runHiddenWait(cmd, code) && code == 0;
+    return taskInstalled(rotateTaskName());
 }
 
 bool installRotateTask(const std::string& extraArgs, std::string& error)
@@ -1313,53 +1462,49 @@ bool installRotateTask(const std::string& extraArgs, std::string& error)
         error = "cannot find the spectre.exe path";
         return false;
     }
-    const std::string xml = rotateTaskXml(exe, currentUserSam(), extraArgs);
-    wchar_t tempBuf[MAX_PATH]{};
-    const DWORD tempLen = GetTempPathW(MAX_PATH, tempBuf);
-    const std::string tempDir = tempLen ? utf8(std::wstring(tempBuf, tempLen)) : ".";
-    const std::string xmlPath = tempDir + "spectre-rotate-task-"
-        + std::to_string(GetCurrentProcessId()) + ".xml";
-    {
-        std::ofstream out(widen(xmlPath), std::ios::binary | std::ios::trunc);
-        if (!out) {
-            error = "cannot write " + xmlPath;
-            return false;
-        }
-        const unsigned char bom[2] = { 0xFF, 0xFE };
-        out.write(reinterpret_cast<const char*>(bom), 2);
-        const std::wstring wideXml = widen(xml);
-        out.write(reinterpret_cast<const char*>(wideXml.data()),
-            static_cast<std::streamsize>(wideXml.size() * sizeof(wchar_t)));
-        out.flush();
-        if (!out.good()) {
-            out.close();
-            DeleteFileW(widen(xmlPath).c_str());
-            error = "cannot write " + xmlPath;
-            return false;
-        }
-    }
-    DWORD code = 0;
-    const std::wstring cmd = L"schtasks.exe /Create /TN \"" + widen(rotateTaskName())
-        + L"\" /XML \"" + widen(xmlPath) + L"\" /F";
-    const bool ran = runHiddenWait(cmd, code);
-    DeleteFileW(widen(xmlPath).c_str());
-    if (!ran || code != 0) {
-        error = "schtasks /Create failed (exit " + std::to_string(code) + ") - run as administrator";
-        return false;
-    }
-    return true;
+    return installTask(rotateTaskName(), rotateTaskXml(exe, currentUserSam(), extraArgs), error);
 }
 
 bool removeRotateTask(std::string& error)
 {
-    DWORD code = 0;
-    const std::wstring cmd = L"schtasks.exe /Delete /TN \"" + widen(rotateTaskName()) + L"\" /F";
-    const bool ran = runHiddenWait(cmd, code);
-    if (!ran || code != 0) {
-        error = "schtasks /Delete failed (exit " + std::to_string(code) + ") - run as administrator";
+    return removeTask(rotateTaskName(), error);
+}
+
+// 1.74: temporary spoof. One-shot logon task that restores the backup.
+std::string tempRestoreTaskName()
+{
+    return "SpectreTempRestore";
+}
+
+std::string tempRestoreTaskCommandLine(const std::string& exePath)
+{
+    return "\"" + exePath + "\" --restore --silent";
+}
+
+std::string tempRestoreTaskXml(const std::string& exePath, const std::string& userId)
+{
+    return taskXml(exePath, userId, "--restore --silent",
+        "Restores the original IDs at the next logon (temporary spoof).", "");
+}
+
+bool tempRestoreTaskInstalled()
+{
+    return taskInstalled(tempRestoreTaskName());
+}
+
+bool installTempRestoreTask(std::string& error)
+{
+    const std::string exe = currentExePath();
+    if (exe.empty()) {
+        error = "cannot find the spectre.exe path";
         return false;
     }
-    return true;
+    return installTask(tempRestoreTaskName(), tempRestoreTaskXml(exe, currentUserSam()), error);
+}
+
+bool removeTempRestoreTask(std::string& error)
+{
+    return removeTask(tempRestoreTaskName(), error);
 }
 
 // ===== 1.27: rotate.txt file I/O (shared by CLI and GUI panel) =====

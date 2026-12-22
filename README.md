@@ -1,8 +1,28 @@
 # spectre
 
-[![Download spectre 1.73](https://img.shields.io/badge/Download-v1.73-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.74](https://img.shields.io/badge/Download-v1.74-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.74 changes
+
+- **InstallDate spoof.** `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\InstallDate` gets a new
+  random date in the past (after the original install when possible; `--tune-bounds` keeps it
+  within +-180 days). It is backed up and restored like the other registry values. `--audit`
+  shows it as `registry InstallDate` (`YYYY-MM-DD`) and `--consistency` checks the shape, that it
+  is not in the future, and that it is not before the BIOS release date.
+- **Temporary spoof.** `spectre --spoof --temporary` installs a one-shot hidden Windows task
+  (`SpectreTempRestore`) that runs `spectre --restore --silent` at the next logon. `--restore`
+  removes the task when it runs. `--status` shows `temporary restore: installed/not installed`.
+  The GUI Advanced Actions card has a **Restore on next logon (temporary)** checkbox.
+- **Audit fixes.** `--audit` now reads the real Windows build from the registry
+  (`10.0.26200.9711`) instead of `6.2` from `GetVersionExW`, shows `Windows 11 Pro 25H2` on
+  Windows 11 (the registry still says "Windows 10"), and pads every label to the longest one so
+  long NIC names are not cut off.
+- **Consistency.** New checks: `install-date-shape`, `install-date-future`,
+  `install-date-before-bios`, and a `hostname-active-pending` note when `ActiveComputerName`
+  differs from the live hostname (reboot pending).
+- **Tests.** 2256 checks, 0 failures. Renders at docs/renders/spectre-1.74-*.png.
 
 ## What 1.73 changes
 
@@ -718,6 +738,7 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 | `ProductId` (32-bit view) | `HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion` | new retail-shaped id when the value exists |
 | `DigitalProductId` | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` | 15 random bytes (backed up), only when the value exists; can affect product activation |
 | `SQMClient\MachineId` | `HKLM\SOFTWARE\Microsoft\SQMClient` | new random GUID |
+| `InstallDate` | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` | new random date in the past (REG_DWORD epoch); `--tune-bounds` keeps it within +-180 days |
 | `SusClientId` / `SusClientIdValidation` | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate` | new GUID when the value exists |
 | SMBIOS UUID | `HKLM\SYSTEM\CurrentControlSet\Services\mssmbios\Data\SMBiosData` | 16-byte version-4 UUID in place, SMBIOS byte order |
 | SMBIOS serials | same blob, types 1 / 2 / 3 | system serial, baseboard serial + asset tag, chassis serial + asset tag; same length, printable, same string index |
@@ -738,7 +759,7 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 | Network history | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkList\Profiles`, `Signatures\Unmanaged`, `Signatures\Managed` | subkeys removed (SSID / gateway MAC / timestamps); the machine reconnects as a new network profile. Not restored by `--restore` |
 | Event logs | Application, System | `ClearEventLog` best effort (Security is skipped; it needs extra rights) |
 
-Options: `--profile full,quick,stealth,security,guard`, `--only registry,smbios,mac,volume,hostname`, `--dry-run`, `--allow-system-volume`, `--traces`, `--new-identity`, `--tune-bounds`, `--guard`, `--cpu-id`, `--no-caches`, `--silent`.
+Options: `--profile full,quick,stealth,security,guard`, `--only registry,smbios,mac,volume,hostname`, `--dry-run`, `--allow-system-volume`, `--temporary`, `--traces`, `--new-identity`, `--tune-bounds`, `--guard`, `--cpu-id`, `--no-caches`, `--silent`.
 Auto-rotate: `--rotate-enable --rotate-hours N`, `--rotate-disable`, `--rotate-status`, `--rotate-run`, `--rotate-task-install`, `--rotate-task-remove`, `--rotate-task-status`.
 Restore preview: `--restore --dry-run` (reads only, writes nothing).
 Read-only: `--list`, `--audit`, `--audit-json`, `--audit-html FILE`, `--consistency`, `--doctor`, `--verify`, `--backup-status`, `--rotate-status`.
@@ -783,7 +804,7 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.73** (Simple / Advanced switch in the header). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.74** (InstallDate spoof, temporary spoof, audit fixes). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 1/2/3/4/11/17), the validator,
   audit helpers, the HTML report, the auto-rotate task XML, the restore preview, the system
   volume guard, the CHID count parser, the hostname shape, UUID v4/v5 shape and vectors, MAC OUI
@@ -792,4 +813,4 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   against a throwaway `SPECTRE_DATA_DIR` under `%TEMP%`.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
 - Release assets are built by `.github/workflows/release.yml` on every `v*` tag: `spectre.exe`, `SHA256SUMS.txt` and the signed `SHA256SUMS.txt.sig`. The root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe`).
-- Test count: `build\spectre-tests.exe` prints `2209 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `2256 checks, 0 failures`.

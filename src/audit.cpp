@@ -1,5 +1,6 @@
 #include "audit.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <ctime>
 #include <sstream>
@@ -99,14 +100,17 @@ std::string auditFormat(const std::vector<AuditEntry>& entries)
 {
     std::string out;
     out += "AUDIT  (user-mode = changed by spectre, hardware = firmware/WMI/disk, survives a user-mode spoof)\n";
+    // 1.74: pad every label to the longest one so the values line up and long
+    // NIC names are never cut off.
+    size_t width = 0;
+    for (const AuditEntry& entry : entries) width = std::max(width, entry.label.size());
     for (const AuditEntry& entry : entries) {
         const bool userMode = auditIsUserMode(entry.label);
         const bool missing = !entry.present || auditValueMissing(entry.value);
         out += "  ";
         out += userMode ? "[u] " : "[h] ";
-        char label[40]{};
-        std::snprintf(label, sizeof(label), "%-20s", entry.label.c_str());
-        out += label;
+        out += entry.label;
+        if (entry.label.size() < width) out.append(width - entry.label.size(), ' ');
         out += ": ";
         out += missing ? "(not set)" : entry.value;
         out += "\n";
