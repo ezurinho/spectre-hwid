@@ -654,4 +654,4 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   folder: file-path tests run against a throwaway `SPECTRE_DATA_DIR` under `%TEMP%`.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
 - Release asset checksums are generated at release time; the root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe` and the matching `docs/renders/spectre-1.63-*.png`).
-- Test count: `build\spectre-tests.exe` prints `1877 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `1878 checks, 0 failures`.

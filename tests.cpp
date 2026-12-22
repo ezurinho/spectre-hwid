@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cctype>
 #include <filesystem>
@@ -530,11 +531,31 @@ static void isolateDataDir()
     std::wstring base = tempLen ? std::wstring(tempBuf, tempLen) : L".";
     if (!base.empty() && base.back() != L'\\' && base.back() != L'/') base += L'\\';
     const std::wstring dir = base + L"Spectre-tests-" + std::to_wstring(GetCurrentProcessId());
+    // dataDir() reads SPECTRE_DATA_DIR into a MAX_PATH buffer and falls back to
+    // the real %ProgramData%\Spectre when the value does not fit. Never run
+    // tests against the live state folder: abort unless isolation is proven.
+    if (dir.size() >= MAX_PATH) {
+        std::printf("FATAL: isolated test data dir is too long (%zu chars, MAX_PATH=%d); refusing to run tests\n",
+            dir.size(), MAX_PATH);
+        std::exit(1);
+    }
     std::error_code ec;
     std::filesystem::remove_all(std::filesystem::path(dir), ec);
+    ec.clear();
     std::filesystem::create_directories(std::filesystem::path(dir), ec);
+    if (ec || !std::filesystem::is_directory(std::filesystem::path(dir), ec)) {
+        std::printf("FATAL: cannot create isolated test data dir; refusing to run tests\n");
+        std::exit(1);
+    }
     gTestDataDir = utf8(dir);
-    SetEnvironmentVariableW(L"SPECTRE_DATA_DIR", dir.c_str());
+    if (!SetEnvironmentVariableW(L"SPECTRE_DATA_DIR", dir.c_str())) {
+        std::printf("FATAL: cannot set SPECTRE_DATA_DIR; refusing to run tests\n");
+        std::exit(1);
+    }
+    if (dataDir() != gTestDataDir) {
+        std::printf("FATAL: dataDir() did not resolve to the isolated test dir; refusing to run tests\n");
+        std::exit(1);
+    }
 }
 
 static void restoreDataDir()
