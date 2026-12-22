@@ -1,8 +1,26 @@
 # spectre
 
-[![Download spectre 1.71](https://img.shields.io/badge/Download-v1.71-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.72](https://img.shields.io/badge/Download-v1.72-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.72 changes
+
+- **New card look.** Cards have a soft shadow, a top-to-bottom gradient, a top highlight line and a
+  small accent bar next to the title. The header has a gradient logo mark with a soft glow, a mono
+  version chip and a hairline rule under the header.
+- **Buttons.** Soft gradients, a top highlight, a hover fade (140 ms) and a small line icon on each
+  button (spoof, preview, restore, clean, refresh, update, rotate, verify, doctor, consistency,
+  copy, save, slot restore, slot delete, accent, theme, mode). The Update button shows a spinner
+  while a download runs.
+- **Chips and lists.** Chips are 26 px tall with a colored dot and a soft halo. Recent runs rows
+  highlight on hover, timestamps use a mono font, and the empty state has a clock icon.
+- **Output and backdrop.** The empty output box shows a keycap, the status line uses a mono font,
+  and the activity dot has an expanding ring. The backdrop has a faint dot grid and a soft vignette.
+  The footer note now says "Some changes take effect after a reboot.  ·  user-mode, no driver".
+- **No logic changes.** Same buttons, same ids, same actions.
+- **Tests.** New pure tests cover the color blend helper and the button icon map. 2205 checks,
+  0 failures. Renders at docs/renders/spectre-1.72-*.png.
 
 ## What 1.71 changes
 
@@ -88,7 +106,7 @@
 - **Output card.** Monospace log (Cascadia Mono, Consolas fallback), tone colors in the live window
   and in `--render-gui` captures, rounded frame, line count and auto-scroll strip, an empty state
   before the first run, and a short activity dot next to the title after each action. In Advanced
-  the log tools (Copy log, Save log, Copy report, Save report, Copy masked IDs) live in the Output
+  the log tools (Copy log, Save log, Copy report, Save report, Masked IDs) live in the Output
   card header instead of the action grid.
 - **Clearer states.** Destructive buttons relabel while armed (`Click again to restore` / `Click
   again to clean`) and drop back after 4 s. The hint under the actions follows the current state
@@ -161,7 +179,7 @@
 
 ## What 1.56 changes
 
-- **Copy masked IDs** in the Advanced view: a new button next to Copy report puts the machine ids that a bug report or
+- **Masked IDs** in the Advanced view: a new button next to Copy report puts the machine ids that a bug report or
   screenshot would otherwise leak on the clipboard in masked form. Each id keeps only its first and last 4
   alphanumeric characters (2 for short values, 1 for tiny ones); the rest becomes a bullet (`•`) and separators stay,
   e.g. `registry MachineGuid: a1b2••••-••••-••••-••••-••••••••7890`. It reads the live audit (`collectAudit`) and keeps
@@ -754,7 +772,7 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.71** (consistency check, better MAC spoofing, clean GUI captures). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.72** (UI polish: cards, buttons, icons, chips, hover states). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 1/2/3/4/11/17), the validator,
   audit helpers, the HTML report, the auto-rotate task XML, the restore preview, the system
   volume guard, the CHID count parser, the hostname shape, UUID v4/v5 shape and vectors, MAC OUI
@@ -763,4 +781,4 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   against a throwaway `SPECTRE_DATA_DIR` under `%TEMP%`.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
 - Release assets are built by `.github/workflows/release.yml` on every `v*` tag: `spectre.exe`, `SHA256SUMS.txt` and the signed `SHA256SUMS.txt.sig`. The root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe`).
-- Test count: `build\spectre-tests.exe` prints `2149 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `2205 checks, 0 failures`.

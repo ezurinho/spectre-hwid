@@ -17,12 +17,14 @@
 #include <cstring>
 #include <cwchar>
 #include <fstream>
+#include <initializer_list>
 #include <string>
 #include <memory>
 #include <thread>
 #include <vector>
 
 #pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "msimg32.lib")
 
 namespace spectre {
 
@@ -111,16 +113,19 @@ enum BrushId {
     BrSurfaceRaised,
     BrHairlineStrong,
     BrFaint,
+    BrSurfaceTop,
+    BrSurfaceBottom,
+    BrShadow,
     BrCount
 };
 
 COLORREF gColor[BrCount] = {
-    RGB(0x07, 0x0A, 0x0F), // window        #070A0F ink
-    RGB(0x0F, 0x15, 0x1E), // surface       #0F151E card
-    RGB(0x0A, 0x0F, 0x16), // input         #0A0F16
-    RGB(0x1E, 0x2A, 0x38), // hairline      #1E2A38
-    RGB(0xEA, 0xF0, 0xF7), // text          #EAF0F7
-    RGB(0x8B, 0x99, 0xAC), // muted         #8B99AC
+    RGB(0x06, 0x09, 0x0D), // window        #06090D ink
+    RGB(0x0E, 0x14, 0x1C), // surface       #0E141C card
+    RGB(0x08, 0x0C, 0x12), // input         #080C12
+    RGB(0x1B, 0x25, 0x32), // hairline      #1B2532
+    RGB(0xF1, 0xF5, 0xFA), // text          #F1F5FA
+    RGB(0x8C, 0x99, 0xAB), // muted         #8C99AB
     RGB(0x3D, 0xDC, 0x97), // accent        #3DDC97 mint
     RGB(0x6B, 0xF0, 0xB8), // accent hover  #6BF0B8
     RGB(0x4A, 0xDE, 0x80), // success       #4ADE80
@@ -129,14 +134,17 @@ COLORREF gColor[BrCount] = {
     RGB(0x04, 0x14, 0x0D), // on accent
     RGB(0x12, 0x2C, 0x25), // accent subtle
     RGB(0x2E, 0x1A, 0x1C), // danger subtle
-    RGB(0x18, 0x21, 0x2D), // surface hover
+    RGB(0x1A, 0x24, 0x31), // surface hover
     RGB(0x12, 0x19, 0x23), // disabled fill
     RGB(0x22, 0x4A, 0x3B), // accent disabled
     RGB(0x56, 0x62, 0x74), // muted disabled
-    RGB(0x33, 0x44, 0x5A), // border hover
-    RGB(0x14, 0x1C, 0x27), // surface raised
-    RGB(0x2A, 0x3A, 0x4D), // hairline strong
-    RGB(0x5D, 0x6B, 0x7E), // faint
+    RGB(0x34, 0x46, 0x5C), // border hover
+    RGB(0x15, 0x1E, 0x2A), // surface raised
+    RGB(0x2C, 0x3C, 0x50), // hairline strong
+    RGB(0x5B, 0x68, 0x79), // faint
+    RGB(0x12, 0x1A, 0x24), // surface top (card gradient)
+    RGB(0x0C, 0x12, 0x19), // surface bottom (card gradient)
+    RGB(0x03, 0x05, 0x08), // shadow
 };
 
 HBRUSH gBrush[BrCount]{};
@@ -267,6 +275,8 @@ struct GuiState {
     HFONT smallFont = nullptr;  // 1.67: chips, captions, meta
     HFONT logFont = nullptr;    // 1.67: monospace log
     HFONT wordFont = nullptr;   // 1.67: monogram in the brand mark
+    HFONT monoFont = nullptr;   // 1.72: timestamps, counts, version chip
+    HFONT microFont = nullptr;  // 1.72: uppercase tracked section labels
     int dpi = 96;
     bool adminFlag = false;
     bool backupExists = false;
@@ -320,8 +330,13 @@ struct GuiState {
     std::vector<CardPaint> cards;
     std::vector<RECT> cardDividers;
     RECT versionChipRect{};
+    RECT brandMarkRect{};
+    RECT headerRuleRect{};
     RECT chipArea{};
     bool chipsWrapped = false;
+    int hoverRecentRow = -1;
+    int hoverAnimId = 0;
+    unsigned long long hoverAnimStart = 0;
     int headerBottom = 0;
     int footerTop = 0;
     int bodyTop = 0;
@@ -337,6 +352,7 @@ struct GuiState {
     RECT footerNoteRect{};
     RECT footerLineRect{};
     int clientHeight = 0;
+    int clientWidth = 0;
     RECT logStatusRect{};
     RECT outputCardRect{};
     RECT recentEmptyRect{};
@@ -362,6 +378,7 @@ int S(int dpi, int px)
     return MulDiv(px, dpi, 96);
 }
 
+// 1.72: blend two colors for gradients, glows and hover fades. Pure, tested.
 int systemDpi()
 {
     const UINT dpi = GetDpiForSystem();
@@ -414,6 +431,8 @@ void createFonts(GuiState& state)
     destroy(state.smallFont);
     destroy(state.logFont);
     destroy(state.wordFont);
+    destroy(state.monoFont);
+    destroy(state.microFont);
     static const bool hasVarText = fontFamilyExists(L"Segoe UI Variable Text");
     static const bool hasVarDisplay = fontFamilyExists(L"Segoe UI Variable Display");
     const wchar_t* bodyFace = hasVarText ? L"Segoe UI Variable Text" : L"Segoe UI";
@@ -429,6 +448,8 @@ void createFonts(GuiState& state)
     state.titleFont = make(22, FW_SEMIBOLD, displayFace);
     state.wordFont = make(17, FW_BOLD, displayFace);
     state.logFont = make(12, FW_NORMAL, logFaceName());
+    state.monoFont = make(11, FW_NORMAL, logFaceName());
+    state.microFont = make(10, FW_SEMIBOLD, bodyFace);
 }
 
 void applyFonts(HWND hwnd, GuiState& state)
@@ -981,6 +1002,216 @@ void drawLabel(HDC dc, HFONT font, const wchar_t* text, RECT r, COLORREF color, 
     if (oldFont) SelectObject(dc, oldFont);
 }
 
+// 1.72: rounded rect filled with a vertical gradient (top -> bottom).
+void fillRoundGradient(HDC dc, const RECT& r, int radius, COLORREF top, COLORREF bottom)
+{
+    if (r.right <= r.left || r.bottom <= r.top) return;
+    HRGN rgn = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, radius * 2, radius * 2);
+    const int saved = SaveDC(dc);
+    if (rgn) {
+        ExtSelectClipRgn(dc, rgn, RGN_AND);
+        DeleteObject(rgn);
+    }
+    TRIVERTEX v[2]{};
+    v[0].x = r.left;
+    v[0].y = r.top;
+    v[0].Red = static_cast<COLOR16>(GetRValue(top) << 8);
+    v[0].Green = static_cast<COLOR16>(GetGValue(top) << 8);
+    v[0].Blue = static_cast<COLOR16>(GetBValue(top) << 8);
+    v[0].Alpha = 0xFF00;
+    v[1].x = r.right;
+    v[1].y = r.bottom;
+    v[1].Red = static_cast<COLOR16>(GetRValue(bottom) << 8);
+    v[1].Green = static_cast<COLOR16>(GetGValue(bottom) << 8);
+    v[1].Blue = static_cast<COLOR16>(GetBValue(bottom) << 8);
+    v[1].Alpha = 0xFF00;
+    GRADIENT_RECT g{ 0, 1 };
+    GradientFill(dc, v, 2, &g, 1, GRADIENT_FILL_RECT_V);
+    RestoreDC(dc, saved);
+}
+
+// 1.72: two-step soft halo behind a control, blended into the surface behind it.
+void drawHalo(HDC dc, const RECT& r, int radius, COLORREF color, COLORREF bg, int spread)
+{
+    for (int i = 2; i >= 1; --i) {
+        const int grow = spread * i / 2;
+        const COLORREF c = guiBlendColor(bg, color, i == 2 ? 0.16 : 0.32);
+        RECT ring{ r.left - grow, r.top - grow, r.right + grow, r.bottom + grow };
+        HBRUSH brush = CreateSolidBrush(c);
+        HPEN pen = CreatePen(PS_SOLID, 1, c);
+        HGDIOBJ ob = SelectObject(dc, brush);
+        HGDIOBJ op = SelectObject(dc, pen);
+        RoundRect(dc, ring.left, ring.top, ring.right, ring.bottom, (radius + grow) * 2, (radius + grow) * 2);
+        SelectObject(dc, op);
+        SelectObject(dc, ob);
+        DeleteObject(pen);
+        DeleteObject(brush);
+    }
+}
+
+// 1.72: small line icons drawn in a 16x16 box with round caps.
+void drawIcon(HDC dc, int icon, const RECT& box, COLORREF color, COLORREF bg, int dpi)
+{
+    if (icon == GuiIconNone) return;
+    const int w = box.right - box.left;
+    const int h = box.bottom - box.top;
+    if (w <= 0 || h <= 0) return;
+    const double sx = w / 16.0;
+    const double sy = h / 16.0;
+    auto X = [&](double v) { return box.left + static_cast<int>(v * sx + 0.5); };
+    auto Y = [&](double v) { return box.top + static_cast<int>(v * sy + 0.5); };
+    const int stroke = std::max(1, MulDiv(dpi, 4, 192));
+    LOGBRUSH lb{};
+    lb.lbStyle = BS_SOLID;
+    lb.lbColor = color;
+    HPEN pen = ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND,
+        static_cast<DWORD>(stroke), &lb, 0, nullptr);
+    HGDIOBJ oldPen = SelectObject(dc, pen);
+    HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    auto line = [&](std::initializer_list<POINT> pts) {
+        std::vector<POINT> v(pts);
+        Polyline(dc, v.data(), static_cast<int>(v.size()));
+    };
+    auto circle = [&](double cx, double cy, double r, bool fill) {
+        if (fill) {
+            HBRUSH brush = CreateSolidBrush(color);
+            HGDIOBJ prev = SelectObject(dc, brush);
+            Ellipse(dc, X(cx - r), Y(cy - r), X(cx + r), Y(cy + r));
+            SelectObject(dc, prev);
+            DeleteObject(brush);
+        } else {
+            Ellipse(dc, X(cx - r), Y(cy - r), X(cx + r), Y(cy + r));
+        }
+    };
+    switch (icon) {
+    case GuiIconShuffle:
+        line({ {X(2), Y(4)}, {X(6), Y(4)}, {X(10), Y(12)}, {X(14), Y(12)} });
+        line({ {X(2), Y(12)}, {X(6), Y(12)}, {X(10), Y(4)}, {X(14), Y(4)} });
+        line({ {X(12), Y(2)}, {X(14), Y(4)}, {X(12), Y(6)} });
+        line({ {X(12), Y(10)}, {X(14), Y(12)}, {X(12), Y(14)} });
+        break;
+    case GuiIconEye: {
+        POINT top[4] = { {X(1.5), Y(8)}, {X(5), Y(3)}, {X(11), Y(3)}, {X(14.5), Y(8)} };
+        POINT bottom[4] = { {X(14.5), Y(8)}, {X(11), Y(13)}, {X(5), Y(13)}, {X(1.5), Y(8)} };
+        PolyBezier(dc, top, 4);
+        PolyBezier(dc, bottom, 4);
+        circle(8, 8, 2.2, true);
+        break;
+    }
+    case GuiIconUndo:
+    case GuiIconRefresh:
+    case GuiIconRotate: {
+        line({ {X(13), Y(8)}, {X(12.5), Y(5.5)}, {X(10.5), Y(3.5)}, {X(8), Y(3)}, {X(5.5), Y(3.5)}, {X(3.5), Y(5.5)}, {X(3), Y(8)} });
+        line({ {X(3), Y(8)}, {X(3.5), Y(10.5)}, {X(5.5), Y(12.5)}, {X(8), Y(13)}, {X(10.5), Y(12.5)}, {X(12.5), Y(10.5)}, {X(13), Y(8)} });
+        line({ {X(3), Y(8)}, {X(1.5), Y(6.5)} });
+        line({ {X(3), Y(8)}, {X(4.5), Y(6.5)} });
+        line({ {X(13), Y(8)}, {X(11.5), Y(9.5)} });
+        line({ {X(13), Y(8)}, {X(14.5), Y(9.5)} });
+        break;
+    }
+    case GuiIconSpark:
+        line({ {X(12.5), Y(3.5)}, {X(7.5), Y(8.5)} });
+        line({ {X(4.5), Y(7.5)}, {X(8.5), Y(11.5)}, {X(6.5), Y(13.5)}, {X(2.5), Y(9.5)}, {X(4.5), Y(7.5)} });
+        break;
+    case GuiIconDownload:
+        line({ {X(8), Y(2.5)}, {X(8), Y(10.5)} });
+        line({ {X(5), Y(7.5)}, {X(8), Y(10.5)}, {X(11), Y(7.5)} });
+        line({ {X(3), Y(11.5)}, {X(3), Y(13.5)}, {X(13), Y(13.5)}, {X(13), Y(11.5)} });
+        break;
+    case GuiIconUpload:
+        line({ {X(8), Y(10.5)}, {X(8), Y(3.5)} });
+        line({ {X(5), Y(6.5)}, {X(8), Y(3.5)}, {X(11), Y(6.5)} });
+        line({ {X(3), Y(11.5)}, {X(3), Y(13.5)}, {X(13), Y(13.5)}, {X(13), Y(11.5)} });
+        break;
+    case GuiIconShield:
+        line({ {X(8), Y(2)}, {X(13), Y(4)}, {X(13), Y(8)}, {X(11), Y(11.5)}, {X(8), Y(14)}, {X(5), Y(11.5)}, {X(3), Y(8)}, {X(3), Y(4)}, {X(8), Y(2)} });
+        line({ {X(5.5), Y(8)}, {X(7.2), Y(9.8)}, {X(10.5), Y(6.2)} });
+        break;
+    case GuiIconPulse:
+        line({ {X(1.5), Y(8)}, {X(4.5), Y(8)}, {X(6), Y(4)}, {X(8.5), Y(12)}, {X(10), Y(8)}, {X(14.5), Y(8)} });
+        break;
+    case GuiIconCheck:
+        circle(8, 8, 5.5, false);
+        line({ {X(5.5), Y(8.2)}, {X(7.2), Y(10)}, {X(10.5), Y(6.2)} });
+        break;
+    case GuiIconClock:
+        circle(8, 8, 5.5, false);
+        line({ {X(8), Y(8)}, {X(8), Y(4.8)} });
+        line({ {X(8), Y(8)}, {X(10.5), Y(9.5)} });
+        break;
+    case GuiIconCopy:
+        line({ {X(3), Y(3)}, {X(10), Y(3)}, {X(10), Y(10)}, {X(3), Y(10)}, {X(3), Y(3)} });
+        line({ {X(6), Y(6)}, {X(13), Y(6)}, {X(13), Y(13)}, {X(6), Y(13)}, {X(6), Y(6)} });
+        break;
+    case GuiIconSave:
+        line({ {X(3), Y(3)}, {X(11), Y(3)}, {X(13), Y(5)}, {X(13), Y(13)}, {X(3), Y(13)}, {X(3), Y(3)} });
+        line({ {X(5), Y(3)}, {X(5), Y(6.5)}, {X(10), Y(6.5)}, {X(10), Y(3)} });
+        line({ {X(5), Y(9)}, {X(11), Y(9)}, {X(11), Y(13)} });
+        break;
+    case GuiIconTrash:
+        line({ {X(3), Y(4.5)}, {X(13), Y(4.5)} });
+        line({ {X(6), Y(4.5)}, {X(6), Y(3)}, {X(10), Y(3)}, {X(10), Y(4.5)} });
+        line({ {X(4.5), Y(4.5)}, {X(5.5), Y(13.5)}, {X(10.5), Y(13.5)}, {X(11.5), Y(4.5)} });
+        line({ {X(7), Y(7)}, {X(7), Y(11.5)} });
+        line({ {X(9), Y(7)}, {X(9), Y(11.5)} });
+        break;
+    case GuiIconPalette:
+        circle(8, 8, 5.5, false);
+        circle(5.5, 6.5, 1.1, true);
+        circle(8, 5.2, 1.1, true);
+        circle(10.5, 6.5, 1.1, true);
+        break;
+    case GuiIconMoon: {
+        HBRUSH brush = CreateSolidBrush(color);
+        HGDIOBJ prev = SelectObject(dc, brush);
+        HGDIOBJ prevPen = SelectObject(dc, GetStockObject(NULL_PEN));
+        Ellipse(dc, X(2.5), Y(2.5), X(13.5), Y(13.5));
+        HBRUSH cut = CreateSolidBrush(bg);
+        SelectObject(dc, cut);
+        Ellipse(dc, X(5.5), Y(1.5), X(15), Y(11));
+        SelectObject(dc, prevPen);
+        SelectObject(dc, prev);
+        DeleteObject(cut);
+        DeleteObject(brush);
+        break;
+    }
+    case GuiIconLayout:
+        line({ {X(3), Y(3)}, {X(13), Y(3)}, {X(13), Y(13)}, {X(3), Y(13)}, {X(3), Y(3)} });
+        line({ {X(6.5), Y(3)}, {X(6.5), Y(13)} });
+        line({ {X(6.5), Y(7.5)}, {X(13), Y(7.5)} });
+        break;
+    default:
+        break;
+    }
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldPen);
+    DeleteObject(pen);
+}
+
+// 1.72: eight-dot spinner shown on the Update button while a download runs.
+void drawSpinner(HDC dc, const RECT& box, COLORREF color, unsigned long long now, COLORREF bg)
+{
+    const int cx = (box.left + box.right) / 2;
+    const int cy = (box.top + box.bottom) / 2;
+    const int r = std::max(3, static_cast<int>(box.right - box.left) / 2 - 1);
+    const int phase = static_cast<int>((now / 80) % 8);
+    const int dot = std::max(2, r / 3);
+    for (int i = 0; i < 8; ++i) {
+        const double a = (i * 45.0 - 90.0) * 3.14159265358979 / 180.0;
+        const int x = cx + static_cast<int>(std::cos(a) * r + 0.5);
+        const int y = cy + static_cast<int>(std::sin(a) * r + 0.5);
+        const int age = (i - phase + 8) % 8;
+        const double t = 1.0 - static_cast<double>(age) / 8.0;
+        HBRUSH b = CreateSolidBrush(guiBlendColor(bg, color, 0.2 + 0.8 * t));
+        HGDIOBJ ob = SelectObject(dc, b);
+        HGDIOBJ op = SelectObject(dc, GetStockObject(NULL_PEN));
+        Ellipse(dc, x - dot / 2, y - dot / 2, x - dot / 2 + dot, y - dot / 2 + dot);
+        SelectObject(dc, op);
+        SelectObject(dc, ob);
+        DeleteObject(b);
+    }
+}
+
 BrushId brushForTone(int tone)
 {
     switch (tone) {
@@ -1113,7 +1344,7 @@ int chipsReservedWidth(HWND hwnd, const GuiState& state)
 
 // 1.21: animated glass backdrop. 1.67: computed at low resolution into a DIB
 // and stretched once, so the gradient is smooth and cheap enough to animate.
-void paintGlassBackdrop(HWND hwnd, HDC dc)
+void paintGlassBackdrop(HWND hwnd, HDC dc, int dpi)
 {
     RECT rc{};
     GetClientRect(hwnd, &rc);
@@ -1147,6 +1378,15 @@ void paintGlassBackdrop(HWND hwnd, HDC dc)
     SetStretchBltMode(dc, HALFTONE);
     SetBrushOrgEx(dc, 0, 0, nullptr);
     StretchDIBits(dc, 0, 0, w, h, 0, 0, cols, rows, pixels.data(), &bi, DIB_RGB_COLORS, SRCCOPY);
+    // 1.72: faint dot grid over the backdrop, fading toward the bottom.
+    const int step = S(dpi, 26);
+    if (step >= 8) {
+        for (int y = step; y < h; y += step) {
+            const double fade = 1.0 - 0.75 * (static_cast<double>(y) / static_cast<double>(h));
+            const COLORREF dot = guiBlendColor(RGB(10, 14, 20), RGB(96, 120, 146), 0.20 * fade);
+            for (int x = step; x < w; x += step) SetPixelV(dc, x, y, dot);
+        }
+    }
 }
 
 void notePillTarget(GuiState& state, int targetX, int targetW)
@@ -1193,15 +1433,41 @@ void drawTrackedText(HDC dc, HFONT font, const wchar_t* text, int x, int centerY
     SelectObject(dc, oldFont);
 }
 
+// 1.72: color of a card surface at the vertical center of a control, so
+// owner-draw controls blend into the card gradient instead of showing a box.
+COLORREF cardSurfaceAt(const GuiState& state, const RECT& r)
+{
+    const int cy = (r.top + r.bottom) / 2;
+    for (const GuiState::CardPaint& card : state.cards) {
+        if (cy >= card.rc.top && cy <= card.rc.bottom) {
+            const int h = std::max(1, static_cast<int>(card.rc.bottom - card.rc.top));
+            const double t = static_cast<double>(cy - card.rc.top) / static_cast<double>(h);
+            return guiBlendColor(gColor[BrSurfaceTop], gColor[BrSurfaceBottom], t);
+        }
+    }
+    return gColor[BrSurface];
+}
+
 void drawBrand(HDC dc, const GuiState& state)
 {
     const RECT tr = state.titleRect;
     if (tr.right <= tr.left) return;
     const int dpi = state.dpi;
     const int mark = S(dpi, 30);
-    const int markY = tr.top + (tr.bottom - tr.top - mark) / 2;
-    RECT box{ tr.left, markY, tr.left + mark, markY + mark };
-    drawRoundRect(dc, box, S(dpi, 8), BrAccent, false, BrHairline, 1);
+    RECT box = state.brandMarkRect;
+    if (box.right <= box.left) {
+        const int markY = tr.top + (tr.bottom - tr.top - mark) / 2;
+        box = RECT{ tr.left, markY, tr.left + mark, markY + mark };
+    }
+    const COLORREF accent = gColor[BrAccent];
+    const COLORREF accentTop = guiBlendColor(accent, RGB(255, 255, 255), 0.22);
+    const COLORREF accentBottom = guiBlendColor(accent, RGB(0, 0, 0), 0.32);
+    drawHalo(dc, box, S(dpi, 8), accent, gColor[BrWindow], S(dpi, 5));
+    fillRoundGradient(dc, box, S(dpi, 8), accentTop, accentBottom);
+    RECT hi{ box.left + S(dpi, 5), box.top + 1, box.right - S(dpi, 5), box.top + 2 };
+    HBRUSH hb = CreateSolidBrush(guiBlendColor(accent, RGB(255, 255, 255), 0.6));
+    FillRect(dc, &hi, hb);
+    DeleteObject(hb);
     drawLabel(dc, state.wordFont, L"S", box, gColor[BrOnAccent], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     const int wordX = box.right + S(dpi, 10);
     drawTrackedText(dc, state.titleFont, L"SPECTRE", wordX, (tr.top + tr.bottom) / 2, gColor[BrText], S(dpi, 2));
@@ -1209,14 +1475,40 @@ void drawBrand(HDC dc, const GuiState& state)
     if (vc.right > vc.left) {
         drawRoundRect(dc, vc, S(dpi, 11), BrAccentSubtle, true, BrHairline, 1);
         const std::wstring vt = L"v" + toWide(versionString());
-        drawLabel(dc, state.smallFont, vt.c_str(), vc, gColor[BrAccent], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        drawLabel(dc, state.monoFont ? state.monoFont : state.smallFont, vt.c_str(), vc, gColor[BrAccent], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
 }
 
 void drawCard(HDC dc, const GuiState& state, const GuiState::CardPaint& card)
 {
     const int dpi = state.dpi;
-    drawRoundRect(dc, card.rc, S(dpi, 12), BrSurface, true, BrHairline, 1);
+    const int radius = S(dpi, 12);
+    if (state.glassTheme) {
+        for (int i = 2; i >= 1; --i) {
+            const int off = S(dpi, 2) * i;
+            RECT sh{ card.rc.left + S(dpi, 2), card.rc.top + off, card.rc.right - S(dpi, 2), card.rc.bottom + off };
+            const COLORREF c = guiBlendColor(gColor[BrWindow], gColor[BrShadow], i == 2 ? 0.55 : 0.85);
+            HBRUSH brush = CreateSolidBrush(c);
+            HPEN pen = CreatePen(PS_SOLID, 1, c);
+            HGDIOBJ ob = SelectObject(dc, brush);
+            HGDIOBJ op = SelectObject(dc, pen);
+            RoundRect(dc, sh.left, sh.top, sh.right, sh.bottom, radius * 2, radius * 2);
+            SelectObject(dc, op);
+            SelectObject(dc, ob);
+            DeleteObject(pen);
+            DeleteObject(brush);
+        }
+    }
+    fillRoundGradient(dc, card.rc, radius, gColor[BrSurfaceTop], gColor[BrSurfaceBottom]);
+    {
+        HPEN pen = CreatePen(PS_SOLID, 1, gColor[BrHairline]);
+        HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        HGDIOBJ op = SelectObject(dc, pen);
+        RoundRect(dc, card.rc.left, card.rc.top, card.rc.right, card.rc.bottom, radius * 2, radius * 2);
+        SelectObject(dc, op);
+        SelectObject(dc, ob);
+        DeleteObject(pen);
+    }
     if (state.glassTheme) {
         RECT hi{ card.rc.left + S(dpi, 14), card.rc.top + 1, card.rc.right - S(dpi, 14), card.rc.top + 2 };
         HBRUSH brush = CreateSolidBrush(gColor[BrHairlineStrong]);
@@ -1224,6 +1516,11 @@ void drawCard(HDC dc, const GuiState& state, const GuiState::CardPaint& card)
         DeleteObject(brush);
     }
     RECT tr{ card.rc.left + S(dpi, 16), card.rc.top + S(dpi, 11), card.rc.right - S(dpi, 16), card.rc.top + S(dpi, 29) };
+    RECT bar{ tr.left, tr.top + S(dpi, 4), tr.left + S(dpi, 3), tr.bottom - S(dpi, 4) };
+    HBRUSH ab = CreateSolidBrush(gColor[BrAccent]);
+    FillRect(dc, &bar, ab);
+    DeleteObject(ab);
+    tr.left = bar.right + S(dpi, 8);
     drawLabel(dc, state.strongFont, card.title.c_str(), tr, gColor[BrText], DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     if (!card.meta.empty()) {
         SIZE tsz{};
@@ -1254,7 +1551,7 @@ void drawChips(HWND hwnd, GuiState& state, HDC dc)
     }
     const std::vector<GuiChip> chips = statusChipsFor(state);
     const ChipLayout cl = measureChips(dc, state.smallFont, chips, state.dpi);
-    const int height = S(state.dpi, 28);
+    const int height = S(state.dpi, 26);
     const int gap = cl.gap;
     int x = state.chipArea.left;
     int top = state.chipArea.top;
@@ -1274,14 +1571,25 @@ void drawChips(HWND hwnd, GuiState& state, HDC dc)
         const int dot = S(state.dpi, 7);
         const int dotLeft = pill.left + S(state.dpi, 11);
         const int dotTop = top + (height - dot) / 2;
-        HGDIOBJ oldBrush = SelectObject(dc, gBrush[tone]);
+        const int halo = S(state.dpi, 3);
+        HBRUSH ring = CreateSolidBrush(guiBlendColor(gColor[hover ? BrSurfaceHover : BrSurface], gColor[tone], 0.28));
+        HGDIOBJ oldBrush = SelectObject(dc, ring);
         HGDIOBJ oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
+        Ellipse(dc, dotLeft - halo, dotTop - halo, dotLeft + dot + halo, dotTop + dot + halo);
+        SelectObject(dc, oldPen);
+        SelectObject(dc, oldBrush);
+        DeleteObject(ring);
+        HBRUSH core = CreateSolidBrush(gColor[tone]);
+        oldBrush = SelectObject(dc, core);
+        oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
         Ellipse(dc, dotLeft, dotTop, dotLeft + dot, dotTop + dot);
         SelectObject(dc, oldPen);
         SelectObject(dc, oldBrush);
+        DeleteObject(core);
         const std::wstring text = toWide(chips[i].text);
         RECT tr{ dotLeft + dot + S(state.dpi, 7), pill.top, pill.right - S(state.dpi, 11), pill.bottom };
-        drawLabel(dc, state.smallFont, text.c_str(), tr, gColor[tone], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        const COLORREF labelColor = chips[i].tone == GuiToneMuted ? gColor[BrMuted] : gColor[BrText];
+        drawLabel(dc, state.smallFont, text.c_str(), tr, labelColor, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         x += w + gap;
     }
 
@@ -1396,7 +1704,12 @@ void drawPresets(HWND hwnd, GuiState& state, HDC dc)
         const int ax = static_cast<int>(state.pillBarX + 0.5);
         const int aw = static_cast<int>(state.pillBarW + 0.5);
         RECT active{ ax, track.top + inset, ax + aw, track.bottom - inset };
-        drawRoundRect(dc, active, S(dpi, 7), BrAccent, false, BrHairline, 1);
+        const COLORREF accent = gColor[BrAccent];
+        fillRoundGradient(dc, active, S(dpi, 7), guiBlendColor(accent, RGB(255, 255, 255), 0.18), guiBlendColor(accent, RGB(0, 0, 0), 0.18));
+        RECT hi{ active.left + S(dpi, 6), active.top + 1, active.right - S(dpi, 6), active.top + 2 };
+        HBRUSH hb = CreateSolidBrush(guiBlendColor(accent, RGB(255, 255, 255), 0.55));
+        FillRect(dc, &hi, hb);
+        DeleteObject(hb);
     }
     for (int i = 0; i < n; ++i) {
         const bool active = pills[static_cast<size_t>(i)].active;
@@ -1446,7 +1759,12 @@ void drawButton(const DRAWITEMSTRUCT* item, const GuiState& state)
     const int dpi = state.dpi;
     const int id = static_cast<int>(item->CtlID);
     const ButtonRole role = roleFor(id);
-    FillRect(dc, &full, gBrush[role == RoleGhost ? BrWindow : BrSurface]);
+    const COLORREF surface = role == RoleGhost ? gColor[BrWindow] : cardSurfaceAt(state, full);
+    {
+        HBRUSH bg = CreateSolidBrush(surface);
+        FillRect(dc, &full, bg);
+        DeleteObject(bg);
+    }
     const bool disabled = (item->itemState & ODS_DISABLED) != 0;
     const bool pressed = (item->itemState & ODS_SELECTED) != 0;
     const bool focused = (item->itemState & ODS_FOCUS) != 0;
@@ -1454,82 +1772,121 @@ void drawButton(const DRAWITEMSTRUCT* item, const GuiState& state)
     const unsigned long long now = GetTickCount64();
     const bool armed = !disabled && ((id == kIdRestore && confirmWindowOpen(state.restoreArmTick, now, kConfirmWindowMs))
         || (id == kIdClean && confirmWindowOpen(state.cleanArmTick, now, kConfirmWindowMs)));
-
-    BrushId fill = BrSurfaceRaised;
-    BrushId border = BrHairline;
-    BrushId text = BrText;
-    if (role == RolePrimary) {
-        if (disabled) {
-            fill = BrAccentDisabled;
-            border = BrAccentDisabled;
-            text = BrMutedDisabled;
-        } else {
-            fill = hover ? BrAccentHover : BrAccent;
-            border = fill;
-            text = BrOnAccent;
-        }
-    } else if (role == RoleSecondary) {
-        if (disabled) {
-            fill = BrInput;
-            border = BrHairline;
-            text = BrMutedDisabled;
-        } else {
-            fill = hover ? BrSurfaceHover : BrSurfaceRaised;
-            border = hover ? BrBorderHover : BrHairline;
-            text = BrText;
-        }
-    } else if (role == RoleDanger) {
-        if (disabled) {
-            fill = BrInput;
-            border = BrHairline;
-            text = BrMutedDisabled;
-        } else if (armed) {
-            fill = BrDanger;
-            border = BrDanger;
-            text = BrWindow;
-        } else {
-            fill = hover ? BrDangerSubtle : BrSurfaceRaised;
-            border = hover ? BrDanger : BrHairline;
-            text = BrDanger;
-        }
-    } else {
-        if (disabled) {
-            fill = BrWindow;
-            border = BrWindow;
-            text = BrMutedDisabled;
-        } else {
-            fill = hover ? BrSurfaceHover : BrWindow;
-            border = hover ? BrHairline : BrWindow;
-            text = hover ? BrText : BrMuted;
-        }
-    }
+    // 1.72: hover fades in over 140 ms.
+    double hoverT = 0.0;
+    if (hover) hoverT = (state.hoverAnimId == id && state.allowAnim) ? guiAnimProgress(state.hoverAnimStart, now, 140) : 1.0;
 
     RECT body = full;
     if (pressed && !disabled) {
         body.top += S(dpi, 1);
         if (body.bottom > full.bottom) body.bottom = full.bottom;
     }
-    drawRoundRect(dc, body, S(dpi, 9), fill, true, border, 1);
-    if (state.glassTheme && role == RolePrimary && !disabled) {
-        RECT bar = body;
-        bar.left += S(dpi, 1);
-        bar.right -= S(dpi, 1);
-        bar.top += 1;
-        bar.bottom = body.top + S(dpi, 3);
-        HBRUSH hi = CreateSolidBrush(RGB(std::min(255, static_cast<int>(GetRValue(gColor[fill])) + 40),
-            std::min(255, static_cast<int>(GetGValue(gColor[fill])) + 40),
-            std::min(255, static_cast<int>(GetBValue(gColor[fill])) + 40)));
-        FillRect(dc, &bar, hi);
-        DeleteObject(hi);
+    const int radius = S(dpi, 9);
+    COLORREF fillTop = surface, fillBottom = surface;
+    COLORREF border = gColor[BrHairline];
+    COLORREF textColor = gColor[BrText];
+    bool drawBorder = true;
+    if (role == RolePrimary) {
+        if (disabled) {
+            fillTop = fillBottom = gColor[BrAccentDisabled];
+            border = gColor[BrAccentDisabled];
+            textColor = gColor[BrMutedDisabled];
+        } else {
+            const COLORREF base = guiBlendColor(gColor[BrAccent], gColor[BrAccentHover], hoverT);
+            fillTop = guiBlendColor(base, RGB(255, 255, 255), 0.16);
+            fillBottom = guiBlendColor(base, RGB(0, 0, 0), 0.16);
+            border = guiBlendColor(base, RGB(0, 0, 0), 0.28);
+            textColor = gColor[BrOnAccent];
+        }
+    } else if (role == RoleSecondary) {
+        if (disabled) {
+            fillTop = fillBottom = gColor[BrInput];
+            border = gColor[BrHairline];
+            textColor = gColor[BrMutedDisabled];
+        } else {
+            const COLORREF base = guiBlendColor(gColor[BrSurfaceRaised], gColor[BrSurfaceHover], hoverT);
+            fillTop = guiBlendColor(base, RGB(255, 255, 255), 0.05);
+            fillBottom = guiBlendColor(base, RGB(0, 0, 0), 0.18);
+            border = guiBlendColor(gColor[BrHairline], gColor[BrBorderHover], hoverT);
+            textColor = gColor[BrText];
+        }
+    } else if (role == RoleDanger) {
+        if (disabled) {
+            fillTop = fillBottom = gColor[BrInput];
+            border = gColor[BrHairline];
+            textColor = gColor[BrMutedDisabled];
+        } else if (armed) {
+            fillTop = guiBlendColor(gColor[BrDanger], RGB(255, 255, 255), 0.14);
+            fillBottom = guiBlendColor(gColor[BrDanger], RGB(0, 0, 0), 0.16);
+            border = gColor[BrDanger];
+            textColor = gColor[BrWindow];
+        } else {
+            const COLORREF base = guiBlendColor(gColor[BrSurfaceRaised], gColor[BrDangerSubtle], hoverT);
+            fillTop = guiBlendColor(base, RGB(255, 255, 255), 0.05);
+            fillBottom = guiBlendColor(base, RGB(0, 0, 0), 0.18);
+            border = guiBlendColor(gColor[BrHairline], gColor[BrDanger], hoverT);
+            textColor = gColor[BrDanger];
+        }
+    } else {
+        if (disabled) {
+            fillTop = fillBottom = surface;
+            drawBorder = false;
+            textColor = gColor[BrMutedDisabled];
+        } else {
+            fillTop = fillBottom = guiBlendColor(surface, gColor[BrSurfaceHover], hoverT);
+            border = guiBlendColor(surface, gColor[BrHairline], hoverT);
+            drawBorder = hoverT > 0.0;
+            textColor = guiBlendColor(gColor[BrMuted], gColor[BrText], hoverT);
+        }
+    }
+    fillRoundGradient(dc, body, radius, fillTop, fillBottom);
+    if (drawBorder) {
+        HPEN pen = CreatePen(PS_SOLID, 1, border);
+        HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        HGDIOBJ op = SelectObject(dc, pen);
+        RoundRect(dc, body.left, body.top, body.right, body.bottom, radius * 2, radius * 2);
+        SelectObject(dc, op);
+        SelectObject(dc, ob);
+        DeleteObject(pen);
+    }
+    if (role != RoleGhost && !disabled) {
+        RECT hi{ body.left + S(dpi, 8), body.top + 1, body.right - S(dpi, 8), body.top + 2 };
+        HBRUSH hb = CreateSolidBrush(guiBlendColor(fillTop, RGB(255, 255, 255), 0.35));
+        FillRect(dc, &hi, hb);
+        DeleteObject(hb);
     }
     wchar_t textBuffer[128]{};
     GetWindowTextW(item->hwndItem, textBuffer, static_cast<int>(sizeof(textBuffer) / sizeof(textBuffer[0])));
     RECT tr = body;
     if (pressed && !disabled) OffsetRect(&tr, 0, S(dpi, 1));
-    const COLORREF labelColor = (role == RolePrimary && !disabled) ? gColor[BrOnAccent]
-        : (role == RoleDanger && armed ? gColor[BrWindow] : gColor[text]);
+    const COLORREF labelColor = textColor;
     HFONT font = (role == RolePrimary) ? state.strongFont : state.bodyFont;
-    drawLabel(dc, font, textBuffer, tr, labelColor, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    const int icon = guiControlIcon(id);
+    const bool spinner = (id == kIdUpdate && state.updateBusy);
+    SIZE tsz{};
+    if (icon != GuiIconNone || spinner) {
+        HGDIOBJ old = font ? SelectObject(dc, font) : nullptr;
+        GetTextExtentPoint32W(dc, textBuffer, static_cast<int>(std::wcslen(textBuffer)), &tsz);
+        if (old) SelectObject(dc, old);
+    }
+    const int iconSize = S(dpi, 14);
+    const int iconGap = S(dpi, 6);
+    const int avail = static_cast<int>(body.right - body.left) - S(dpi, 16);
+    const bool withIcon = (icon != GuiIconNone || spinner) && (iconSize + iconGap + tsz.cx <= avail);
+    if (!withIcon) {
+        drawLabel(dc, font, textBuffer, tr, labelColor, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    } else {
+        const int total = iconSize + iconGap + tsz.cx;
+        int startX = body.left + (static_cast<int>(body.right - body.left) - total) / 2;
+        if (startX < body.left + S(dpi, 8)) startX = body.left + S(dpi, 8);
+        const int iconTop = body.top + (static_cast<int>(body.bottom - body.top) - iconSize) / 2;
+        RECT ib{ startX, iconTop, startX + iconSize, iconTop + iconSize };
+        if (pressed && !disabled) OffsetRect(&ib, 0, S(dpi, 1));
+        if (spinner) drawSpinner(dc, ib, labelColor, now, surface);
+        else drawIcon(dc, icon, ib, labelColor, surface, dpi);
+        RECT lr{ ib.right + iconGap, tr.top, body.right - S(dpi, 6), tr.bottom };
+        drawLabel(dc, font, textBuffer, lr, labelColor, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
     if (focused && !disabled) {
         RECT ring = full;
         InflateRect(&ring, -S(dpi, 2), -S(dpi, 2));
@@ -1547,7 +1904,12 @@ void drawCheckbox(const DRAWITEMSTRUCT* item, const GuiState& state)
 {
     HDC dc = item->hDC;
     const RECT full = item->rcItem;
-    FillRect(dc, &full, gBrush[BrSurface]);
+    const COLORREF surface = cardSurfaceAt(state, full);
+    {
+        HBRUSH bg = CreateSolidBrush(surface);
+        FillRect(dc, &full, bg);
+        DeleteObject(bg);
+    }
     const int dpi = state.dpi;
     const bool disabled = (item->itemState & ODS_DISABLED) != 0;
     const bool focused = (item->itemState & ODS_FOCUS) != 0;
@@ -1560,7 +1922,19 @@ void drawCheckbox(const DRAWITEMSTRUCT* item, const GuiState& state)
 
     BrushId fill = checked ? (disabled ? BrAccentDisabled : BrAccent) : BrInput;
     BrushId border = checked ? (disabled ? BrAccentDisabled : BrAccent) : (hover ? BrAccent : BrHairline);
-    drawRoundRect(dc, box, S(dpi, 5), fill, true, border, 1);
+    if (checked && !disabled) {
+        const COLORREF accent = gColor[BrAccent];
+        fillRoundGradient(dc, box, S(dpi, 5), guiBlendColor(accent, RGB(255, 255, 255), 0.18), guiBlendColor(accent, RGB(0, 0, 0), 0.18));
+        HPEN pen = CreatePen(PS_SOLID, 1, guiBlendColor(accent, RGB(0, 0, 0), 0.28));
+        HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        HGDIOBJ op = SelectObject(dc, pen);
+        RoundRect(dc, box.left, box.top, box.right, box.bottom, S(dpi, 5) * 2, S(dpi, 5) * 2);
+        SelectObject(dc, op);
+        SelectObject(dc, ob);
+        DeleteObject(pen);
+    } else {
+        drawRoundRect(dc, box, S(dpi, 5), fill, true, border, 1);
+    }
 
     if (checked) {
         HPEN pen = CreatePen(PS_SOLID, std::max(2, S(dpi, 2)), gColor[BrOnAccent]);
@@ -1624,10 +1998,15 @@ void drawSummary(const DRAWITEMSTRUCT* item, const GuiState& state)
 {
     HDC dc = item->hDC;
     const RECT r = item->rcItem;
-    FillRect(dc, &r, gBrush[BrSurface]);
+    const COLORREF surface = cardSurfaceAt(state, r);
+    {
+        HBRUSH bg = CreateSolidBrush(surface);
+        FillRect(dc, &r, bg);
+        DeleteObject(bg);
+    }
     const int dpi = state.dpi;
     RECT labelRc{ r.left, r.top, r.left + S(dpi, 120), r.top + S(dpi, 18) };
-    drawLabel(dc, state.smallFont, L"This run", labelRc, gColor[BrMuted], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    drawLabel(dc, state.microFont ? state.microFont : state.smallFont, L"THIS RUN", labelRc, gColor[BrMuted], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     if (state.summaryDry) {
         const std::wstring dryText = L"dry run";
         SIZE sz{};
@@ -1737,9 +2116,16 @@ void drawRecentRuns(HDC dc, const GuiState& state)
     const int dpi = state.dpi;
     if (state.recentEmptyRect.right > state.recentEmptyRect.left) {
         const RECT r = state.recentEmptyRect;
-        RECT t1{ r.left, r.top, r.right, r.top + S(dpi, 20) };
+        const int iconBox = S(dpi, 22);
+        RECT ib{ r.left, r.top + (r.bottom - r.top - iconBox) / 2, r.left + iconBox, r.top + (r.bottom - r.top - iconBox) / 2 + iconBox };
+        drawRoundRect(dc, ib, S(dpi, 6), BrInput, true, BrHairline, 1);
+        RECT ic = ib;
+        InflateRect(&ic, -S(dpi, 4), -S(dpi, 4));
+        drawIcon(dc, GuiIconClock, ic, gColor[BrMuted], gColor[BrInput], dpi);
+        const int tx = ib.right + S(dpi, 10);
+        RECT t1{ tx, r.top, r.right, r.top + S(dpi, 20) };
         drawLabel(dc, state.bodyFont, L"No runs yet", t1, gColor[BrText], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        RECT t2{ r.left, r.top + S(dpi, 20), r.right, r.bottom };
+        RECT t2{ tx, r.top + S(dpi, 20), r.right, r.bottom };
         drawLabel(dc, state.smallFont, L"Spoof, restore and clean runs show up here.", t2, gColor[BrMuted], DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         return;
     }
@@ -1752,6 +2138,11 @@ void drawRecentRuns(HDC dc, const GuiState& state)
         const SpoofHistoryEntry& e = state.recentRuns[idx];
         const int tone = guiRunTone(e.action);
         const BrushId b = brushForTone(tone);
+        if (state.hoverRecentRow == i) {
+            RECT hl = row;
+            InflateRect(&hl, S(dpi, 6), 0);
+            drawRoundRect(dc, hl, S(dpi, 6), BrSurfaceHover, false, BrHairline, 1);
+        }
         const int dot = S(dpi, 7);
         const int dy = row.top + (row.bottom - row.top - dot) / 2;
         HGDIOBJ ob = SelectObject(dc, gBrush[b]);
@@ -1762,8 +2153,9 @@ void drawRecentRuns(HDC dc, const GuiState& state)
         const std::wstring action = toWide(historyActionLabel(e.action));
         const std::wstring profile = e.profile.empty() ? std::wstring() : L"  " + toWide(e.profile);
         const std::wstring time = toWide(guiRunTimeLabel(e.timestamp));
+        HFONT timeFont = state.monoFont ? state.monoFont : state.smallFont;
         SIZE tsz{};
-        HGDIOBJ old = state.smallFont ? SelectObject(dc, state.smallFont) : nullptr;
+        HGDIOBJ old = timeFont ? SelectObject(dc, timeFont) : nullptr;
         GetTextExtentPoint32W(dc, time.c_str(), static_cast<int>(time.size()), &tsz);
         if (old) SelectObject(dc, old);
         RECT tr{ row.left + dot + S(dpi, 8), row.top, row.right - tsz.cx - S(dpi, 10), row.bottom };
@@ -1777,7 +2169,7 @@ void drawRecentRuns(HDC dc, const GuiState& state)
             if (pr.right > pr.left) drawLabel(dc, state.smallFont, profile.c_str(), pr, gColor[BrMuted], DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
         RECT timeRc{ row.right - tsz.cx, row.top, row.right, row.bottom };
-        drawLabel(dc, state.smallFont, time.c_str(), timeRc, gColor[BrMuted], DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        drawLabel(dc, timeFont, time.c_str(), timeRc, gColor[BrMuted], DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
         if (i + 1 < count) {
             RECT sep{ row.left, row.bottom - 1, row.right, row.bottom };
             FillRect(dc, &sep, gBrush[BrHairline]);
@@ -1794,26 +2186,37 @@ void drawLogArea(HDC dc, const GuiState& state)
             const RECT r = state.logRect;
             const int cx = (r.left + r.right) / 2;
             const int cy = (r.top + r.bottom) / 2;
-            const int gw = S(dpi, 34), gh = S(dpi, 24);
-            RECT g{ cx - gw / 2, cy - S(dpi, 44), cx + gw / 2, cy - S(dpi, 44) + gh };
-            drawRoundRect(dc, g, S(dpi, 6), BrSurface, true, BrHairline, 1);
-            drawLabel(dc, state.smallFont, L">_", g, gColor[BrAccent], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            RECT t1{ r.left + S(dpi, 12), cy - S(dpi, 12), r.right - S(dpi, 12), cy + S(dpi, 8) };
+            const int gw = S(dpi, 44), gh = S(dpi, 30);
+            RECT g{ cx - gw / 2, cy - S(dpi, 48), cx + gw / 2, cy - S(dpi, 48) + gh };
+            RECT gShadow = g;
+            OffsetRect(&gShadow, 0, S(dpi, 2));
+            drawRoundRect(dc, gShadow, S(dpi, 7), BrShadow, false, BrHairline, 1);
+            fillRoundGradient(dc, g, S(dpi, 7), gColor[BrSurfaceRaised], gColor[BrSurface]);
+            HPEN pen = CreatePen(PS_SOLID, 1, gColor[BrHairlineStrong]);
+            HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+            HGDIOBJ op = SelectObject(dc, pen);
+            RoundRect(dc, g.left, g.top, g.right, g.bottom, S(dpi, 7) * 2, S(dpi, 7) * 2);
+            SelectObject(dc, op);
+            SelectObject(dc, ob);
+            DeleteObject(pen);
+            drawLabel(dc, state.monoFont ? state.monoFont : state.smallFont, L">_", g, gColor[BrAccent], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            RECT t1{ r.left + S(dpi, 12), cy - S(dpi, 10), r.right - S(dpi, 12), cy + S(dpi, 10) };
             drawLabel(dc, state.strongFont, L"No output yet", t1, gColor[BrText], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            RECT t2{ r.left + S(dpi, 12), cy + S(dpi, 8), r.right - S(dpi, 12), cy + S(dpi, 28) };
+            RECT t2{ r.left + S(dpi, 12), cy + S(dpi, 10), r.right - S(dpi, 12), cy + S(dpi, 30) };
             drawLabel(dc, state.smallFont, L"Run Preview or Spoof now to see each change here.", t2, gColor[BrMuted], DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
     }
     if (state.logStatusRect.right > state.logStatusRect.left) {
+        HFONT mono = state.monoFont ? state.monoFont : state.smallFont;
         const std::wstring left = toWide(std::to_string(state.logLineCount) + (state.logLineCount == 1 ? " line" : " lines"));
-        drawLabel(dc, state.smallFont, left.c_str(), state.logStatusRect, gColor[BrMuted], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        drawLabel(dc, mono, left.c_str(), state.logStatusRect, gColor[BrMuted], DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         const std::wstring right = L"auto-scroll";
         SIZE sz{};
-        HGDIOBJ old = state.smallFont ? SelectObject(dc, state.smallFont) : nullptr;
+        HGDIOBJ old = mono ? SelectObject(dc, mono) : nullptr;
         GetTextExtentPoint32W(dc, right.c_str(), static_cast<int>(right.size()), &sz);
         if (old) SelectObject(dc, old);
         RECT rr{ state.logStatusRect.right - sz.cx, state.logStatusRect.top, state.logStatusRect.right, state.logStatusRect.bottom };
-        drawLabel(dc, state.smallFont, right.c_str(), rr, gColor[BrMuted], DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        drawLabel(dc, mono, right.c_str(), rr, gColor[BrMuted], DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
         const int dot = S(dpi, 6);
         const int dx = rr.left - S(dpi, 8) - dot;
         const int dy = state.logStatusRect.top + (state.logStatusRect.bottom - state.logStatusRect.top - dot) / 2;
@@ -1843,7 +2246,10 @@ void drawFooter(HDC dc, const GuiState& state)
         FillRect(dc, &state.footerLineRect, gBrush[BrHairline]);
     }
     if (state.footerNoteRect.right > state.footerNoteRect.left) {
-        drawLabel(dc, state.smallFont, L"Some changes take effect after a reboot.", state.footerNoteRect, gColor[BrMuted],
+        const wchar_t* note = state.clientWidth < S(state.dpi, 520)
+            ? L"Reboot to apply some changes."
+            : L"Some changes take effect after a reboot.  \u00B7  user-mode, no driver";
+        drawLabel(dc, state.smallFont, note, state.footerNoteRect, gColor[BrMuted],
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
 }
@@ -1859,15 +2265,21 @@ void drawOutputActivity(HDC dc, const GuiState& state)
     GetTextExtentPoint32W(dc, L"Output", 6, &tsz);
     if (old) SelectObject(dc, old);
     const int dot = S(dpi, 7);
-    const int x = state.outputCardRect.left + S(dpi, 16) + tsz.cx + S(dpi, 10);
+    const int x = state.outputCardRect.left + S(dpi, 27) + tsz.cx + S(dpi, 10);
     const int y = state.outputCardRect.top + S(dpi, 20) - dot / 2;
     const double t = static_cast<double>(elapsed) / 900.0;
-    const int r = static_cast<int>(GetRValue(gColor[BrAccent]) * (1.0 - t) + GetRValue(gColor[BrMuted]) * t);
-    const int g = static_cast<int>(GetGValue(gColor[BrAccent]) * (1.0 - t) + GetGValue(gColor[BrMuted]) * t);
-    const int b = static_cast<int>(GetBValue(gColor[BrAccent]) * (1.0 - t) + GetBValue(gColor[BrMuted]) * t);
-    HBRUSH brush = CreateSolidBrush(RGB(r, g, b));
-    HGDIOBJ ob = SelectObject(dc, brush);
-    HGDIOBJ op = SelectObject(dc, GetStockObject(NULL_PEN));
+    const COLORREF surface = cardSurfaceAt(state, state.outputCardRect);
+    const int grow = static_cast<int>(S(dpi, 6) * t);
+    HPEN pen = CreatePen(PS_SOLID, 1, guiBlendColor(surface, gColor[BrAccent], 0.55 * (1.0 - t)));
+    HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    HGDIOBJ op = SelectObject(dc, pen);
+    Ellipse(dc, x - grow, y - grow, x + dot + grow, y + dot + grow);
+    SelectObject(dc, op);
+    SelectObject(dc, ob);
+    DeleteObject(pen);
+    HBRUSH brush = CreateSolidBrush(guiBlendColor(gColor[BrAccent], gColor[BrMuted], t));
+    ob = SelectObject(dc, brush);
+    op = SelectObject(dc, GetStockObject(NULL_PEN));
     Ellipse(dc, x, y, x + dot, y + dot);
     SelectObject(dc, op);
     SelectObject(dc, ob);
@@ -2368,7 +2780,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         state->btnUpdateApply = make(L"BUTTON", L"Download and update", BS_OWNERDRAW | WS_TABSTOP, kIdUpdateApply);
         state->btnCopyLog = make(L"BUTTON", L"Copy log", BS_OWNERDRAW | WS_TABSTOP, kIdCopyLog);
         state->btnReport = make(L"BUTTON", L"Copy report", BS_OWNERDRAW | WS_TABSTOP, kIdReport);
-        state->btnMasked = make(L"BUTTON", L"Copy masked IDs", BS_OWNERDRAW | WS_TABSTOP, kIdMaskedIds);
+        state->btnMasked = make(L"BUTTON", L"Masked IDs", BS_OWNERDRAW | WS_TABSTOP, kIdMaskedIds);
         state->btnSaveLog = make(L"BUTTON", L"Save log", BS_OWNERDRAW | WS_TABSTOP, kIdSaveLog);
         state->btnSaveReport = make(L"BUTTON", L"Save report", BS_OWNERDRAW | WS_TABSTOP, kIdSaveReport);
         state->btnElevate = make(L"BUTTON", L"Run elevated", BS_OWNERDRAW | WS_TABSTOP, kIdElevate);
@@ -2784,8 +3196,18 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 HWND old = state->hover;
                 state->hover = over;
                 if (old && IsChild(hwnd, old)) InvalidateRect(old, nullptr, FALSE);
-                if (over && IsChild(hwnd, over)) InvalidateRect(over, nullptr, FALSE);
+                if (over && IsChild(hwnd, over)) {
+                    state->hoverAnimId = GetDlgCtrlID(over);
+                    state->hoverAnimStart = now;
+                    InvalidateRect(over, nullptr, FALSE);
+                }
             }
+            // 1.72: keep the hover fade and the update spinner moving.
+            if (state->hoverAnimId && state->allowAnim && guiAnimProgress(state->hoverAnimStart, now, 140) < 1.0) {
+                HWND anim = GetDlgItem(hwnd, state->hoverAnimId);
+                if (anim) InvalidateRect(anim, nullptr, FALSE);
+            }
+            if (state->updateBusy && state->btnUpdate) InvalidateRect(state->btnUpdate, nullptr, FALSE);
             bool overScroll = false;
             if (over == hwnd && GetCursorPos(&pt)) {
                 POINT cp = pt;
@@ -2801,9 +3223,26 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     state->hoverPill = hovered;
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
-            } else if (state->hoverPill != -1) {
-                state->hoverPill = -1;
-                InvalidateRect(hwnd, nullptr, FALSE);
+                // 1.72: hover highlight for recent run rows.
+                int hoverRow = -1;
+                const int pad = S(state->dpi, 6);
+                for (size_t i = 0; i < state->recentRowRects.size(); ++i) {
+                    const RECT& r = state->recentRowRects[i];
+                    if (cp.x >= r.left - pad && cp.x < r.right + pad && cp.y >= r.top && cp.y < r.bottom) { hoverRow = static_cast<int>(i); break; }
+                }
+                if (hoverRow != state->hoverRecentRow) {
+                    state->hoverRecentRow = hoverRow;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            } else {
+                if (state->hoverPill != -1) {
+                    state->hoverPill = -1;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                if (state->hoverRecentRow != -1) {
+                    state->hoverRecentRow = -1;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
             }
             if (overScroll != state->hoverScroll) {
                 state->hoverScroll = overScroll;
@@ -2862,12 +3301,28 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             SetBkColor(dc, gColor[BrInput]);
             return reinterpret_cast<LRESULT>(gBrush[BrInput]);
         }
-        // 1.71: the status lines sit on cards. Paint the card color as their
-        // own background so captures never show leftover pixels behind them.
+        // 1.72: the status lines sit on cards. Paint the card color at their
+        // own position so the gradient shows through and no box appears.
         if (id == kIdRotateStatus || id == kIdVerifyStatus || id == kIdSlotStatus) {
+            HWND parent = GetParent(control);
+            GuiState* state = parent ? stateOf(parent) : nullptr;
+            COLORREF bg = gColor[BrSurface];
+            if (state) {
+                RECT r{};
+                GetWindowRect(control, &r);
+                MapWindowPoints(HWND_DESKTOP, parent, reinterpret_cast<POINT*>(&r), 2);
+                bg = cardSurfaceAt(*state, r);
+            }
             SetTextColor(dc, gColor[BrMuted]);
-            SetBkColor(dc, gColor[BrSurface]);
-            return reinterpret_cast<LRESULT>(gBrush[BrSurface]);
+            SetBkColor(dc, bg);
+            static HBRUSH statusBrush = nullptr;
+            static COLORREF statusColor = 0;
+            if (!statusBrush || statusColor != bg) {
+                if (statusBrush) DeleteObject(statusBrush);
+                statusBrush = CreateSolidBrush(bg);
+                statusColor = bg;
+            }
+            return reinterpret_cast<LRESULT>(statusBrush);
         }
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, id == kIdTitle ? gColor[BrText] : gColor[BrMuted]);
@@ -2967,7 +3422,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         GetClientRect(hwnd, &rc);
         GuiState* state = stateOf(hwnd);
         if (state && state->glassTheme) {
-            paintGlassBackdrop(hwnd, dc);
+            paintGlassBackdrop(hwnd, dc, state->dpi);
             return 1;
         }
         FillRect(dc, &rc, gBrush[BrWindow]);
@@ -2979,7 +3434,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         GuiState* state = stateOf(hwnd);
         if (state && dc) {
             if (state->glassTheme) {
-                paintGlassBackdrop(hwnd, dc);
+                paintGlassBackdrop(hwnd, dc, state->dpi);
             } else {
                 RECT rc{};
                 GetClientRect(hwnd, &rc);
@@ -2987,6 +3442,9 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             drawBrand(dc, *state);
             drawChips(hwnd, *state, dc);
+            if (state->headerRuleRect.right > state->headerRuleRect.left) {
+                FillRect(dc, &state->headerRuleRect, gBrush[BrHairline]);
+            }
             const int savedClip = SaveDC(dc);
             RECT client{};
             GetClientRect(hwnd, &client);
@@ -3458,6 +3916,8 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (state->smallFont) DeleteObject(state->smallFont);
             if (state->logFont) DeleteObject(state->logFont);
             if (state->wordFont) DeleteObject(state->wordFont);
+            if (state->monoFont) DeleteObject(state->monoFont);
+            if (state->microFont) DeleteObject(state->microFont);
             delete state;
         }
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -3501,6 +3961,8 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
     state.logStatusRect = RECT{ 0, 0, 0, 0 };
     state.outputCardRect = RECT{ 0, 0, 0, 0 };
     state.versionChipRect = RECT{ 0, 0, 0, 0 };
+    state.brandMarkRect = RECT{ 0, 0, 0, 0 };
+    state.headerRuleRect = RECT{ 0, 0, 0, 0 };
     state.chipArea = RECT{ 0, 0, 0, 0 };
     state.chipsWrapped = false;
 
@@ -3524,7 +3986,7 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
             GetTextExtentPoint32W(dc, L"SPECTRE", 7, &sz);
             wordW = sz.cx + S(scale, 2) * 6;
             if (old) SelectObject(dc, old);
-            old = state.smallFont ? SelectObject(dc, state.smallFont) : nullptr;
+            old = state.monoFont ? SelectObject(dc, state.monoFont) : nullptr;
             const std::wstring vt = L"v" + toWide(versionString());
             GetTextExtentPoint32W(dc, vt.c_str(), static_cast<int>(vt.size()), &sz);
             versionW = sz.cx + S(scale, 16);
@@ -3534,6 +3996,7 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
     }
     const int brandW = markSize + S(scale, 10) + wordW + S(scale, 10) + versionW;
     state.titleRect = RECT{ left, brandY, left + brandW, brandY + brandH };
+    state.brandMarkRect = RECT{ left, brandY + (brandH - markSize) / 2, left + markSize, brandY + (brandH - markSize) / 2 + markSize };
     state.versionChipRect = RECT{ left + markSize + S(scale, 10) + wordW + S(scale, 10),
                                   brandY + (brandH - S(scale, 22)) / 2,
                                   left + brandW, brandY + (brandH - S(scale, 22)) / 2 + S(scale, 22) };
@@ -3546,7 +4009,7 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
             ReleaseDC(hwnd, dc);
         }
     }
-    const int chipH = S(scale, 28);
+    const int chipH = S(scale, 26);
     const bool inlineChips = !narrow && (brandW + S(scale, 24) + cl.total <= contentWidth);
     if (inlineChips) {
         state.chipsWrapped = false;
@@ -3562,10 +4025,12 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         state.chipArea = RECT{ left, chipTop, left + contentWidth, chipTop + chipsH };
         state.headerBottom = chipTop + chipsH + S(scale, 14);
     }
+    state.headerRuleRect = RECT{ left, state.headerBottom - 1, left + contentWidth, state.headerBottom };
 
     // ---- footer (fixed) ----
     const int footerH = S(scale, 44);
     state.clientHeight = height;
+    state.clientWidth = width;
     state.footerTop = height - footerH;
     if (state.footerTop < state.headerBottom + S(scale, 40)) state.footerTop = state.headerBottom + S(scale, 40);
     state.bodyTop = state.headerBottom;
@@ -4020,6 +4485,50 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
 
 } // namespace
 
+// 1.72: blend two colors. t=0 gives a, t=1 gives b. Pure, tested.
+COLORREF guiBlendColor(COLORREF a, COLORREF b, double t)
+{
+    if (t <= 0.0) return a;
+    if (t >= 1.0) return b;
+    auto mix = [t](int x, int y) {
+        const double v = static_cast<double>(x) + (static_cast<double>(y) - static_cast<double>(x)) * t;
+        return static_cast<int>(v + 0.5);
+    };
+    return RGB(mix(GetRValue(a), GetRValue(b)), mix(GetGValue(a), GetGValue(b)), mix(GetBValue(a), GetBValue(b)));
+}
+
+// 1.72: which small line icon sits before the label of a button. Pure, tested.
+int guiControlIcon(int controlId)
+{
+    switch (controlId) {
+    case kIdSpoof: return GuiIconShuffle;
+    case kIdPreview: return GuiIconEye;
+    case kIdRestore: return GuiIconUndo;
+    case kIdClean: return GuiIconSpark;
+    case kIdRefresh: return GuiIconRefresh;
+    case kIdUpdate: return GuiIconDownload;
+    case kIdRotateNow: return GuiIconRotate;
+    case kIdRotateTask: return GuiIconClock;
+    case kIdVerifyNow: return GuiIconShield;
+    case kIdDoctor: return GuiIconPulse;
+    case kIdConsistency: return GuiIconCheck;
+    case kIdExportCsv: return GuiIconDownload;
+    case kIdStream: return GuiIconEye;
+    case kIdCopyLog:
+    case kIdReport:
+    case kIdMaskedIds: return GuiIconCopy;
+    case kIdSaveLog:
+    case kIdSaveReport:
+    case kIdSlotSave: return GuiIconSave;
+    case kIdSlotRestore: return GuiIconUpload;
+    case kIdSlotDelete: return GuiIconTrash;
+    case kIdAccent: return GuiIconPalette;
+    case kIdTheme: return GuiIconMoon;
+    case kIdMode: return GuiIconLayout;
+    default: return GuiIconNone;
+    }
+}
+
 std::string guiTitle()
 {
     return std::string("spectre");
@@ -4387,6 +4896,12 @@ void guiBackdropAt(double x, double y, double phase, int& r, int& g, int& b)
     r = static_cast<int>(baseR + light1R * l1 + light2R * l2);
     g = static_cast<int>(baseG + light1G * l1 + light2G * l2);
     b = static_cast<int>(baseB + light1B * l1 + light2B * l2);
+    // 1.72: gentle vignette so the center cards stay the focus.
+    const double edge = std::max(std::fabs(px), std::fabs(py));
+    const double vig = 1.0 - 0.24 * smooth((edge - 0.55) / 0.45);
+    r = static_cast<int>(r * vig);
+    g = static_cast<int>(g * vig);
+    b = static_cast<int>(b * vig);
     if (r > 255) r = 255; if (g > 255) g = 255; if (b > 255) b = 255;
     if (r < 0) r = 0; if (g < 0) g = 0; if (b < 0) b = 0;
 }
