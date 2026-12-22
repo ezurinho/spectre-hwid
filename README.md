@@ -1,6 +1,52 @@
 # spectre
 
-[![Download spectre 1.57](https://img.shields.io/badge/Download-v1.57-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.63](https://img.shields.io/badge/Download-v1.63-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+
+## What 1.63 changes
+
+- **`spectre --audit-trend`** prints the realism score drift over the last 10 recorded runs as a signed delta
+  (`[audit-trend] +12 over the last 10 (improving)` / `declining` / `flat`), newest score minus oldest in the window.
+  Fewer than two recorded scores prints `[audit-trend] need at least two recorded scores`. Pure helper
+  `auditHistoryTrend(history, n)` returns 0 for empty or single-entry history and otherwise subtracts the oldest from
+  the newest score in the last `n` entries. 1853 checks, 0 failures. Renders at docs/renders/spectre-1.63-*.png.
+
+## What 1.62 changes
+
+- **`spectre --audit-last [N]`** prints the last N recorded runs, newest first (default 10; `N` is the number that
+  follows the flag, anything else keeps 10). Each line is `<epoch>  <score>  <verdict>`; an empty history prints
+  `[audit-last] no scores recorded yet`. Pure helper `auditHistoryTailLines(history, n)` returns those lines in
+  reverse chronological order. 1849 checks, 0 failures. Renders at docs/renders/spectre-1.62-*.png.
+
+## What 1.61 changes
+
+- **`spectre --audit-stats`** prints count, best, average and last score from the history without opening the CSV
+  (`[audit-stats] 12 scores | best 95 | avg 78 | last 88`), or `[audit-stats] no scores recorded yet` when empty.
+  Pure helper `auditHistoryStats(history)` returns `count`, `best`, `avg` (half-up rounded) and `last`; empty history
+  reports zeros. 1845 checks, 0 failures. Renders at docs/renders/spectre-1.61-*.png.
+
+## What 1.60 changes
+
+- **Two-click confirm on destructive buttons** in the GUI: **Restore backup** and **Clean traces** arm on the first
+  click (log line `[i] restore armed - click again within 4s to run it` / `clean traces armed ...`) and run on a
+  second click within 4 seconds; the armed button paints filled danger until it fires or the window closes.
+  Pure helpers `confirmWindowOpen(armTick, nowTick, windowMs)` (a backwards clock or a zero window fails closed) and
+  `confirmArmLine(name, windowMs)`. 1842 checks, 0 failures. Renders at docs/renders/spectre-1.60-*.png.
+
+## What 1.59 changes
+
+- **`spectre --audit-export FILE`** writes the realism score history as CSV: header `epoch,score,verdict`, entries in
+  stored order (oldest first), the verdict column quoted and inner quotes doubled so a future comma can never poison
+  columns. Empty history still writes the header. Prints `[audit-export] N scores -> FILE`, or
+  `[!] cannot write FILE` and exit 1 when the file cannot be opened. Pure helper `auditHistoryCsv(history)`.
+  1836 checks, 0 failures. Renders at docs/renders/spectre-1.59-*.png.
+
+## What 1.58 changes
+
+- **Score chip sparkline tooltip** in the GUI: hovering the realism score chip shows the last 8 recorded scores from
+  `audit-history.txt` as accent bars plus a `min N - avg N - max N` line. The history is loaded once on first hover
+  and kept until the app restarts. Pure helpers `scoreSparkBars(history, cap)` (last `cap` scores, chronological) and
+  `scoreSparkStats(bars)` (half-up rounded average, empty string when no bars). 1833 checks, 0 failures. Renders at
+  docs/renders/spectre-1.58-*.png.
 
 ## What 1.57 changes
 
@@ -116,7 +162,7 @@
   rotation is due. The schedule math fails closed: disabled, zero interval or a clock that moved
   back never rotates.
 - Named backup slots: `--backup-save NAME` snapshots the verified backup.json under
-  `%ProgramData%\Spectreackups\`, `--backup-list` lists the slots, `--backup-restore NAME`
+  `%ProgramData%\Spectre\backups\`, `--backup-list` lists the slots, `--backup-restore NAME`
   copies one back and restores. Every slot carries its own sha256 sidecar; a changed or truncated
   slot is refused, never restored.
 - Machine-readable output: `--json` on `--verify` and `--backup-list` (stable field names, real
@@ -147,6 +193,13 @@ Every value it changes is backed up first, and `--restore` puts the machine back
 spectre --audit                what a fingerprinter sees now: user-mode IDs vs hardware/firmware
 spectre --audit-json           same audit as JSON (score, verdict, entries) for scripts
 spectre --diff FILE            compare the current audit against a saved --audit-json snapshot
+spectre --audit-score          record the current realism score into the score history
+spectre --audit-reset          clear the stored audit score history
+spectre --audit-export FILE    write the score history as CSV
+spectre --audit-stats          count, best, avg and last of the score history
+spectre --audit-last [N]       the last N recorded runs, newest first (default 10)
+spectre --audit-trend          score drift over the last 10 runs
+spectre --audit-save           save the current audit as the baseline --verify compares against
 spectre --profile-export FILE  write custom profiles (name|flags|description lines)
 spectre --profile-import FILE  merge custom profiles from a --profile-export file
 spectre --gui                  open the Windows dialog (profile picker, dry run, clean, restore)
@@ -590,9 +643,9 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.25** (doctor preflight + spoof history). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.63** (audit history tools: sparkline tooltip, CSV export, stats, last N, trend). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 1/2/3/4/11/17), the validator,
   audit helpers, UUID v4/v5 shape and vectors, MAC OUI helpers, CHID derivation, serial/product-id
   generators and hex encoding. They do not touch the registry or disk.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
-- Test count: `build\spectre-tests.exe` prints `1774 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `1853 checks, 0 failures`.
