@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Only the latest release, `v1.57` and newer, gets fixes. Older releases are
+Only the latest release, `v1.63` and newer, gets fixes. Older releases are
 snapshots with no support.
 
 ## Reporting

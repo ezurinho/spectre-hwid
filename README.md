@@ -2,6 +2,8 @@
 
 [![Download spectre 1.63](https://img.shields.io/badge/Download-v1.63-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
+[Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [docs/renders](docs/renders)
+
 ## What 1.63 changes
 
 - **`spectre --audit-trend`** prints the realism score drift over the last 10 recorded runs as a signed delta
@@ -604,8 +606,8 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 | Network history | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkList\Profiles`, `Signatures\Unmanaged`, `Signatures\Managed` | subkeys removed (SSID / gateway MAC / timestamps); the machine reconnects as a new network profile. Not restored by `--restore` |
 | Event logs | Application, System | `ClearEventLog` best effort (Security is skipped; it needs extra rights) |
 
-Options: `--profile full,quick,stealth`, `--only registry,smbios,mac,volume,hostname`, `--dry-run`, `--traces`, `--new-identity`, `--cpu-id`, `--no-caches`.
-Read-only: `--list`, `--audit`.
+Options: `--profile full,quick,stealth,security,guard`, `--only registry,smbios,mac,volume,hostname`, `--dry-run`, `--traces`, `--new-identity`, `--tune-bounds`, `--guard`, `--cpu-id`, `--no-caches`.
+Read-only: `--list`, `--audit`, `--audit-json`, `--doctor`, `--verify`, `--backup-status`, `--rotate-status`.
 
 ## Safety
 
