@@ -316,12 +316,20 @@ void spoofMac(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
             mac = deriveMacFromOriginal(utf8(current), false);
         } else {
             // No override yet: derive from the permanent address if it is readable.
+            // 1.71: some drivers have no PermanentAddress value. Ask Windows for
+            // the live adapter MAC by NetCfgInstanceId so the vendor OUI is kept
+            // instead of falling back to a 02: locally administered address.
             std::string original;
             {
                 // PermanentAddress is a REG_SZ "AABBCCDDEEFF"-style string on some drivers.
                 std::wstring permanent;
                 if (regReadString(HKEY_LOCAL_MACHINE, path, L"PermanentAddress", permanent) && !permanent.empty())
                     original = utf8(permanent);
+                if (original.empty()) {
+                    std::wstring instanceId;
+                    if (regReadString(HKEY_LOCAL_MACHINE, path, L"NetCfgInstanceId", instanceId) && !instanceId.empty())
+                        original = adapterMacForInstance(utf8(instanceId));
+                }
             }
             mac = original.empty() ? randomMac(false) : deriveMacFromOriginal(original, false);
         }

@@ -1,6 +1,7 @@
 #include "gui.hpp"
 
 #include "backup.hpp"
+#include "consistency.hpp"
 #include "selfupdate.hpp"
 #include "util.hpp"
 
@@ -68,6 +69,7 @@ constexpr int kIdMaskedIds = 138; // 1.56: copy masked hardware ids (first/last 
 constexpr int kIdSaveReport = 139; // 1.57: save the bug report as spectre-report-<stamp>.txt
 constexpr int kIdRotateTask = 140; // 1.69: install / remove the Windows auto-rotate task
 constexpr int kIdAllowSystem = 141; // 1.70: allow raw write to the running Windows volume
+constexpr int kIdConsistency = 142; // 1.71: run the identity consistency check
 constexpr int kIdSlotCombo = 126;
 constexpr int kIdSlotSave = 127;
 constexpr int kIdSlotRestore = 128;
@@ -239,6 +241,7 @@ struct GuiState {
     HWND verifyStatus = nullptr; // 1.28
     HWND btnExportCsv = nullptr; // 1.29
     HWND btnDoctor = nullptr; // 1.38
+    HWND btnConsistency = nullptr; // 1.71
     // 1.43: status chip rects for click-to-act.
     struct ChipHit { RECT rc; std::string text; };
     std::vector<ChipHit> chipRects;
@@ -438,7 +441,7 @@ void applyFonts(HWND hwnd, GuiState& state)
         state.rotateToggle, state.rotateHours, state.btnRotateNow, state.btnRotateTask, state.rotateStatus,
         state.slotCombo, state.btnSlotSave, state.btnSlotRestore, state.btnSlotDelete, state.slotStatus,
         state.btnMode, state.btnRgb, state.btnTheme, state.btnAccent, state.btnStream,
-        state.btnVerifyNow, state.btnExportCsv, state.btnDoctor, state.verifyStatus
+        state.btnVerifyNow, state.btnExportCsv, state.btnDoctor, state.btnConsistency, state.verifyStatus
     };
     for (HWND control : controls) {
         if (!control) continue;
@@ -2065,6 +2068,7 @@ void updateSummaryAndControls(HWND hwnd, GuiState& state)
     show(state.verifyStatus, adv); // 1.28
     show(state.btnExportCsv, adv); // 1.29
     show(state.btnDoctor, adv); // 1.38
+    show(state.btnConsistency, adv); // 1.71
     show(state.btnStream, adv); // 1.53
     show(state.slotCombo, adv);
     show(state.btnSlotSave, adv);
@@ -2167,6 +2171,17 @@ void runDoctorNow(HWND hwnd, GuiState& state)
     appendLog(state.log, "  => " + doctorVerdict(passed, static_cast<int>(checks.size())));
     state.doctorChip = doctorChipLine(passed, static_cast<int>(checks.size())); // 1.46
     saveDoctorStamp(passed, static_cast<int>(checks.size())); // 1.48
+    state.activityTick = GetTickCount64();
+}
+
+// 1.71: same check the CLI --consistency runs, reported to the log box.
+void runConsistencyNow(HWND hwnd, GuiState& state)
+{
+    (void)hwnd;
+    const ConsistencyReport report = consistencyCheck(collectConsistencyInput());
+    appendLog(state.log, "[consistency] " + consistencySummaryLine(report));
+    for (const ConsistencyFinding& finding : report.findings)
+        appendLog(state.log, consistencyLine(finding));
     state.activityTick = GetTickCount64();
 }
 
@@ -2398,6 +2413,8 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             BS_OWNERDRAW | WS_TABSTOP, kIdExportCsv); // 1.29
         state->btnDoctor = make(L"BUTTON", L"Run doctor",
             BS_OWNERDRAW | WS_TABSTOP, kIdDoctor); // 1.38
+        state->btnConsistency = make(L"BUTTON", L"Check consistency",
+            BS_OWNERDRAW | WS_TABSTOP, kIdConsistency); // 1.71
         state->slotCombo = make(L"COMBOBOX", L"",
             CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP, kIdSlotCombo);
         state->btnSlotSave = make(L"BUTTON", L"Save slot",
@@ -2845,6 +2862,13 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             SetBkColor(dc, gColor[BrInput]);
             return reinterpret_cast<LRESULT>(gBrush[BrInput]);
         }
+        // 1.71: the status lines sit on cards. Paint the card color as their
+        // own background so captures never show leftover pixels behind them.
+        if (id == kIdRotateStatus || id == kIdVerifyStatus || id == kIdSlotStatus) {
+            SetTextColor(dc, gColor[BrMuted]);
+            SetBkColor(dc, gColor[BrSurface]);
+            return reinterpret_cast<LRESULT>(gBrush[BrSurface]);
+        }
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, id == kIdTitle ? gColor[BrText] : gColor[BrMuted]);
         return reinterpret_cast<LRESULT>(GetStockObject(NULL_BRUSH));
@@ -3138,6 +3162,10 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (id == kIdDoctor) {
             runDoctorNow(hwnd, *state);
+            return 0;
+        }
+        if (id == kIdConsistency) {
+            runConsistencyNow(hwnd, *state);
             return 0;
         }
         if (id == kIdExportCsv) {
@@ -3754,7 +3782,8 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
             placeBody(state.btnVerifyNow, innerX, cy, half, rowH);
             placeBody(state.btnDoctor, innerX + half + gap, cy, innerW - half - gap, rowH);
             cy += rowH + gap;
-            placeBody(state.btnExportCsv, innerX, cy, innerW, rowH);
+            placeBody(state.btnConsistency, innerX, cy, half, rowH);
+            placeBody(state.btnExportCsv, innerX + half + gap, cy, innerW - half - gap, rowH);
             cy += rowH + gap;
             placeBody(state.btnStream, innerX, cy, innerW, S(scale, 28));
             cy += S(scale, 28) + S(scale, 10);
@@ -3765,7 +3794,9 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
             placeBody(state.btnDoctor, innerX + w1 + gap, cy, w2, rowH);
             placeBody(state.btnExportCsv, innerX + w1 + w2 + gap * 2, cy, innerW - w1 - w2 - gap * 2, rowH);
             cy += rowH + gap;
-            placeBody(state.btnStream, innerX, cy, innerW, S(scale, 28));
+            const int half = (innerW - gap) / 2;
+            placeBody(state.btnConsistency, innerX, cy, half, S(scale, 28));
+            placeBody(state.btnStream, innerX + half + gap, cy, innerW - half - gap, S(scale, 28));
             cy += S(scale, 28) + S(scale, 10);
         }
         const int metaW = S(scale, 170);
@@ -3970,6 +4001,7 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         hide(state.verifyStatus);
         hide(state.btnExportCsv);
         hide(state.btnDoctor);
+        hide(state.btnConsistency);
         hide(state.btnStream);
         hide(state.slotCombo);
         hide(state.btnSlotSave);
@@ -4091,7 +4123,7 @@ std::vector<int> guiControlIds()
         kIdLog, kIdSummary, kIdAdmin, kIdUpdate, kIdElevate, kIdCopyLog, kIdReport, kIdMaskedIds, kIdSaveLog, kIdSaveReport,
         kIdPreview, kIdUpdateApply, kIdTitle, kIdProfileLabel, kIdMode, kIdRgb, kIdTheme,
         kIdRotateToggle, kIdRotateHours, kIdRotateNow, kIdRotateStatus, kIdRotateTask,
-        kIdVerifyNow, kIdVerifyStatus, kIdExportCsv, kIdDoctor, kIdStream, kIdAccent,
+        kIdVerifyNow, kIdVerifyStatus, kIdExportCsv, kIdDoctor, kIdConsistency, kIdStream, kIdAccent,
         kIdSlotCombo, kIdSlotSave, kIdSlotRestore, kIdSlotDelete, kIdSlotStatus, kIdAllowSystem
     };
 }

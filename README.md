@@ -1,8 +1,23 @@
 # spectre
 
-[![Download spectre 1.70](https://img.shields.io/badge/Download-v1.70-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.71](https://img.shields.io/badge/Download-v1.71-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.71 changes
+
+- **Consistency check.** `spectre --consistency` checks that the IDs look real and agree with each
+  other. It checks the shape of each ID (plain vs braced GUID, v4 vs v5, ProductId, BIOS date,
+  hostname) and the pairs Windows keeps in sync (hostname mirrors, SMBIOS cache vs firmware, MAC
+  override vs the adapter OUI). `--json` prints one line for scripts. Exit code 3 means issues were
+  found. The GUI Drift check card has a **Check consistency** button.
+- **Better MAC spoofing.** When a NIC has no `PermanentAddress` value, spectre now asks Windows for
+  the live adapter MAC by `NetCfgInstanceId` and keeps the real vendor OUI. Before, it fell back to
+  a `02:` locally administered address, which is a spoof marker.
+- **Cleaner GUI status lines.** The Auto-rotate, Drift check and Backup slots status lines now paint
+  their own card background, so `--render-gui` captures no longer show dark boxes behind the text.
+- **Tests.** New pure tests cover the shape helpers, the adapter MAC match, the consistency check
+  and the GUI button. 2149 checks, 0 failures. Renders at docs/renders/spectre-1.71-*.png.
 
 ## What 1.70 changes
 
@@ -284,6 +299,7 @@ spectre --audit-export FILE    write the score history as CSV
 spectre --audit-stats          count, best, avg and last of the score history
 spectre --audit-last [N]       the last N recorded runs, newest first (default 10)
 spectre --audit-trend          score drift over the last 10 runs
+spectre --consistency          check that the IDs look real and agree with each other (--json supported)
 spectre --audit-save           save the current audit as the baseline --verify compares against
 spectre --profile-export FILE  write custom profiles (name|flags|description lines)
 spectre --profile-import FILE  merge custom profiles from a --profile-export file
@@ -686,7 +702,7 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 | `Tcpip\Parameters\Hostname` / `NV Hostname` | `HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters` | mirrors the spoofed hostname when present |
 | Launcher caches | `%LOCALAPPDATA%` / `%APPDATA%`: Ubisoft, Riot Client, Epic WebCache, Fortnite WebCache, Discord, Xbox | files removed (`cleanLauncherCaches`), skipped by `--no-caches` |
 | Volume serial | NTFS boot sector, offset `0x48` | new 32-bit serial, verified by re-reading the sector |
-| MAC address | `NetworkAddress` on real Ethernet/Wi-Fi NIC class entries only | real vendor OUI kept for universal NICs, last 3 bytes randomized; LAA NICs keep the LAA bit; virtual/VPN/Bluetooth/debug adapters skipped |
+| MAC address | `NetworkAddress` on real Ethernet/Wi-Fi NIC class entries only | real vendor OUI kept for universal NICs, last 3 bytes randomized; when `PermanentAddress` is missing the live adapter MAC is read by `NetCfgInstanceId`; LAA NICs keep the LAA bit; virtual/VPN/Bluetooth/debug adapters skipped |
 | Hostname (opt-in, `--hostname`) | `SetComputerNameExW` | `DESKTOP-XXXXXXX` |
 | Traces (`--traces`) | `%TEMP%`, `%LOCALAPPDATA%\Temp`, `C:\Windows\Temp`, `Prefetch`, `%LOCALAPPDATA%\D3DSCache`, `CrashDumps`, WER report archive/queue, `Recent`, `%LOCALAPPDATA%\Microsoft\Windows\Explorer\thumbcache_*.db` + `iconcache_*.db`, DNS, ARP, RDP MRU | best-effort delete + cache flush |
 | Registry traces | `RunMRU`, `RecentDocs`, `UserAssist`, `MountPoints2`, `bam\State\UserSettings\*` | values / keys removed (backup not needed, they are usage history) |
@@ -696,7 +712,7 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 Options: `--profile full,quick,stealth,security,guard`, `--only registry,smbios,mac,volume,hostname`, `--dry-run`, `--allow-system-volume`, `--traces`, `--new-identity`, `--tune-bounds`, `--guard`, `--cpu-id`, `--no-caches`, `--silent`.
 Auto-rotate: `--rotate-enable --rotate-hours N`, `--rotate-disable`, `--rotate-status`, `--rotate-run`, `--rotate-task-install`, `--rotate-task-remove`, `--rotate-task-status`.
 Restore preview: `--restore --dry-run` (reads only, writes nothing).
-Read-only: `--list`, `--audit`, `--audit-json`, `--audit-html FILE`, `--doctor`, `--verify`, `--backup-status`, `--rotate-status`.
+Read-only: `--list`, `--audit`, `--audit-json`, `--audit-html FILE`, `--consistency`, `--doctor`, `--verify`, `--backup-status`, `--rotate-status`.
 
 ## Safety
 
@@ -738,7 +754,7 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.70** (system volume opt-in, CHID count kept, hostname DNS + NetBIOS). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.71** (consistency check, better MAC spoofing, clean GUI captures). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 1/2/3/4/11/17), the validator,
   audit helpers, the HTML report, the auto-rotate task XML, the restore preview, the system
   volume guard, the CHID count parser, the hostname shape, UUID v4/v5 shape and vectors, MAC OUI
@@ -747,4 +763,4 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   against a throwaway `SPECTRE_DATA_DIR` under `%TEMP%`.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
 - Release assets are built by `.github/workflows/release.yml` on every `v*` tag: `spectre.exe`, `SHA256SUMS.txt` and the signed `SHA256SUMS.txt.sig`. The root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe`).
-- Test count: `build\spectre-tests.exe` prints `2096 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `2149 checks, 0 failures`.

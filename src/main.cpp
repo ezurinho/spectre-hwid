@@ -1,5 +1,6 @@
 #include "spoofer.hpp"
 #include "config.hpp"
+#include "consistency.hpp"
 #include "gui.hpp"
 #include "selfupdate.hpp"
 #include "util.hpp"
@@ -77,6 +78,7 @@ void usage()
         "  spectre --audit-last [N]      the last N recorded runs, newest first (default 10)\n"
         "  spectre --audit-trend          score drift over the last 10 runs\n"
         "  spectre --audit-html FILE      write the audit as a standalone HTML report (values masked)\n"
+        "  spectre --consistency          check that the IDs look real and agree with each other (--json supported)\n"
         "  spectre --spoof-report FILE  write the spoof report as JSON\n"
         "  spectre --history-streak     current/longest streak and active days over the run history\n"
         "  spectre --audit-save           save the current audit as the baseline --verify compares against\n"
@@ -908,6 +910,7 @@ int main(int argc, char** argv)
             auditHtmlPath = argv[++i];
             mode = "audit-html";
         }
+        else if (std::strcmp(arg, "--consistency") == 0) mode = "consistency"; // 1.71
         else if (std::strcmp(arg, "--audit-last") == 0) {
             // 1.62: an optional count rides the flag; a following non-number
             // (or nothing) keeps the default.
@@ -1117,6 +1120,17 @@ int main(int argc, char** argv)
         const std::vector<AuditEntry> entries = collectAudit();
         std::printf("%s", auditJson(entries).c_str());
         return 0;
+    }
+    if (mode == "consistency") { // 1.71: read-only shape + cross-field check
+        const ConsistencyReport report = consistencyCheck(collectConsistencyInput());
+        if (flagJson) {
+            std::printf("%s\n", consistencyJson(report).c_str());
+        } else {
+            std::printf("[consistency] %s\n", consistencySummaryLine(report).c_str());
+            for (const ConsistencyFinding& finding : report.findings)
+                std::printf("%s\n", consistencyLine(finding).c_str());
+        }
+        return report.clean() ? 0 : 3;
     }
     if (mode == "audit-html") { // 1.69: standalone HTML report, values masked
         const std::vector<AuditEntry> entries = collectAudit();

@@ -3,6 +3,7 @@
 #include "audit.hpp"
 #include <fstream>
 #include "config.hpp"
+#include "consistency.hpp"
 #include "gui.hpp"
 #include "selfupdate.hpp"
 #include "util.hpp"
@@ -1451,7 +1452,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.70");
+    CHECK(std::string(versionString()) == "1.71");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -2551,6 +2552,125 @@ int main()
 
         const std::vector<int> ids = guiControlIds();
         CHECK(std::find(ids.begin(), ids.end(), 141) != ids.end()); // kIdAllowSystem
+    }
+
+    // 1.71: shape helpers, adapter MAC match, consistency check, GUI button id.
+    {
+        CHECK(isGuidText("ab854d73-dfc5-409b-9b98-a54af9de45a7", false, false, 4));
+        CHECK(!isGuidText("{ab854d73-dfc5-409b-9b98-a54af9de45a7}", false, false, 4));
+        CHECK(isGuidText("{1ecaee83-fc65-4797-bc96-0d9defc5fea2}", true, false, 4));
+        CHECK(!isGuidText("{1ecaee83-fc65-4797-bc96-0d9defc5fea2}", true, true, 4));
+        CHECK(isGuidText("{0849AE4F-3E64-5C45-B083-B6524AA2BABB}", true, true, 5));
+        CHECK(!isGuidText("{0849AE4F-3E64-4C45-B083-B6524AA2BABB}", true, true, 5));
+        CHECK(!isGuidText("{0849AE4F-3E64-5C45-0083-B6524AA2BABB}", true, true, 5));
+        CHECK(!isGuidText("not-a-guid", false, false, 0));
+        CHECK(isGuidText("{14758628-1862-4841-812E-D0F1ED0A6838}", true, true, 0));
+
+        CHECK(isProductIdShape("22061-55908-45880-AA065"));
+        CHECK(!isProductIdShape("22061-55908-45880-AA06"));
+        CHECK(!isProductIdShape("22061-55908-45880-BB065"));
+        CHECK(isBiosDateShape("04/12/2023", 2026));
+        CHECK(!isBiosDateShape("13/12/2023", 2026));
+        CHECK(!isBiosDateShape("04/12/1999", 2026));
+        CHECK(!isBiosDateShape("04/12/2028", 2026));
+        CHECK(isHostnameShape("DESKTOP-KAGKOOO"));
+        CHECK(!isHostnameShape(""));
+        CHECK(!isHostnameShape("-BAD"));
+        CHECK(!isHostnameShape("THIS-NAME-IS-WAY-TOO-LONG"));
+        CHECK(!isHostnameShape("123456"));
+
+        const std::vector<std::pair<std::string, std::string>> adapters = {
+            { "{AAAAAAAA-1111-2222-3333-444444444444}", "001122334455" },
+            { "{BBBBBBBB-1111-2222-3333-444444444444}", "AABBCCDDEEFF" },
+        };
+        CHECK(matchAdapterMac(adapters, "bbbbbbbb-1111-2222-3333-444444444444") == "AABBCCDDEEFF");
+        CHECK(matchAdapterMac(adapters, "{BBBBBBBB-1111-2222-3333-444444444444}") == "AABBCCDDEEFF");
+        CHECK(matchAdapterMac(adapters, "{CCCCCCCC-1111-2222-3333-444444444444}").empty());
+        CHECK(matchAdapterMac(adapters, "").empty());
+
+        auto makeEntries = []() {
+            std::vector<AuditEntry> entries;
+            auto add = [&](const char* label, const char* value) {
+                entries.push_back(AuditEntry{ label, value, true });
+            };
+            add("registry MachineGuid", "ab854d73-dfc5-409b-9b98-a54af9de45a7");
+            add("registry HwProfileGuid", "{1ecaee83-fc65-4797-bc96-0d9defc5fea2}");
+            add("registry SQM MachineId", "{50872ca4-d1b2-49a0-b77d-3bae47b0ba23}");
+            add("registry SusClientId", "005f49b9-7905-426d-baec-c28ad3228cff");
+            add("registry ProductId", "22061-55908-45880-AA065");
+            add("registry ComputerHardwareId", "{14758628-1862-4841-812E-D0F1ED0A6838}");
+            add("registry BIOSReleaseDate", "04/12/2023");
+            add("smbios System UUID", "4C4C4544-0034-5A10-8047-B8C04F4E3232");
+            add("smbios cache vs firmware", "same");
+            return entries;
+        };
+        ConsistencyInput cleanInput;
+        cleanInput.entries = makeEntries();
+        cleanInput.chids = { "{0849AE4F-3E64-5C45-B083-B6524AA2BABB}", "{D0572C8B-7090-5492-94B5-E916EE452B41}" };
+        cleanInput.liveHostname = "DESKTOP-KAGKOOO";
+        cleanInput.tcpipHostname = "DESKTOP-KAGKOOO";
+        cleanInput.tcpipNvHostname = "DESKTOP-KAGKOOO";
+        cleanInput.pendingComputerName = "DESKTOP-KAGKOOO";
+        cleanInput.nowYear = 2026;
+        cleanInput.nics.push_back(NicMacInfo{ "Intel Ethernet", "001122334477", "001122334455", "001122334477" });
+        const ConsistencyReport cleanReport = consistencyCheck(cleanInput);
+        CHECK(cleanReport.clean());
+        CHECK(cleanReport.issues == 0);
+        CHECK(cleanReport.notes == 0);
+        CHECK(cleanReport.checks >= 10);
+        CHECK(consistencySummaryLine(cleanReport).find("clean") != std::string::npos);
+        CHECK(consistencyJson(cleanReport).find("\"clean\":\"true\"") != std::string::npos);
+
+        auto hasCode = [](const ConsistencyReport& report, const char* code) {
+            for (const ConsistencyFinding& f : report.findings) if (f.code == code) return true;
+            return false;
+        };
+
+        ConsistencyInput bad = cleanInput;
+        bad.entries[0].value = "{ab854d73-dfc5-409b-9b98-a54af9de45a7}";
+        bad.entries[4].value = "22061-55908-45880-AA06";
+        bad.entries[6].value = "13/40/2023";
+        bad.entries[7].value = "00000000-0000-0000-0000-000000000000";
+        bad.chids.push_back("{0849AE4F-3E64-4C45-B083-B6524AA2BABB}");
+        bad.liveHostname = "BAD HOST!";
+        bad.pendingComputerName = "DESKTOP-NEWNAME";
+        bad.tcpipNvHostname = "DESKTOP-OTHER";
+        bad.nics.push_back(NicMacInfo{ "Realtek", "021122334455", "001122334455", "" });
+        bad.nics.push_back(NicMacInfo{ "Same MAC", "001122334455", "001122334455", "" });
+        bad.nics.push_back(NicMacInfo{ "Multicast", "011122334455", "", "" });
+        bad.nics.push_back(NicMacInfo{ "Bad MAC", "ZZ", "", "" });
+        bad.nics.push_back(NicMacInfo{ "OUI change", "00AA11223344", "001122334455", "" });
+        const ConsistencyReport badReport = consistencyCheck(bad);
+        CHECK(!badReport.clean());
+        CHECK(hasCode(badReport, "machine-guid-shape"));
+        CHECK(hasCode(badReport, "product-id-shape"));
+        CHECK(hasCode(badReport, "bios-date-shape"));
+        CHECK(hasCode(badReport, "smbios-uuid-shape"));
+        CHECK(hasCode(badReport, "chid-shape"));
+        CHECK(hasCode(badReport, "hostname-shape"));
+        CHECK(hasCode(badReport, "hostname-pending-mismatch"));
+        CHECK(hasCode(badReport, "mac-override-laa"));
+        CHECK(hasCode(badReport, "mac-override-same"));
+        CHECK(hasCode(badReport, "mac-override-multicast"));
+        CHECK(hasCode(badReport, "mac-override-shape"));
+        CHECK(hasCode(badReport, "mac-override-oui"));
+        CHECK(consistencyJson(badReport).find("\"clean\":\"false\"") != std::string::npos);
+        CHECK(consistencyLine(badReport.findings[0]).rfind("  ! ", 0) == 0);
+
+        ConsistencyInput pending = cleanInput;
+        pending.pendingComputerName = "DESKTOP-NEWNAME";
+        pending.tcpipNvHostname = "DESKTOP-NEWNAME";
+        pending.entries[8].value = "DIFFERS (cache X vs fw Y)";
+        const ConsistencyReport pendingReport = consistencyCheck(pending);
+        CHECK(pendingReport.clean());
+        CHECK(pendingReport.notes == 2);
+        CHECK(hasCode(pendingReport, "hostname-pending-reboot"));
+        CHECK(hasCode(pendingReport, "smbios-cache-firmware"));
+        CHECK(consistencyLine(pendingReport.findings[0]).rfind("  . ", 0) == 0);
+        CHECK(consistencySummaryLine(pendingReport).find("note") != std::string::npos);
+
+        const std::vector<int> ids = guiControlIds();
+        CHECK(std::find(ids.begin(), ids.end(), 142) != ids.end()); // kIdConsistency
     }
 
     restoreDataDir();

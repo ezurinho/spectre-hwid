@@ -1,6 +1,8 @@
 #include "util.hpp"
 #include "selfupdate.hpp"
 
+#include <winsock2.h>
+#include <iphlpapi.h>
 #include <bcrypt.h>
 #include <shellapi.h>
 
@@ -365,6 +367,126 @@ std::wstring randomHostname()
     return L"DESKTOP-" + widen(randomAlnum(7));
 }
 
+// 1.71: pure shape checks for --consistency. They read text only, so the tests
+// can pin every rule without touching the registry or disk.
+bool isGuidText(const std::string& text, bool braced, bool upper, int requiredVersion)
+{
+    std::string body = text;
+    if (braced) {
+        if (body.size() != 38 || body.front() != '{' || body.back() != '}') return false;
+        body = body.substr(1, 36);
+    } else {
+        if (body.size() != 36) return false;
+    }
+    for (size_t i = 0; i < body.size(); ++i) {
+        const char c = body[i];
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (c != '-') return false;
+            continue;
+        }
+        const bool digit = c >= '0' && c <= '9';
+        const bool lowerHex = c >= 'a' && c <= 'f';
+        const bool upperHex = c >= 'A' && c <= 'F';
+        if (!digit && !(upper ? upperHex : lowerHex)) return false;
+    }
+    if (requiredVersion != 0) {
+        const char ver = body[14];
+        if (ver != static_cast<char>('0' + requiredVersion)) return false;
+        const char variant = body[19];
+        const char v = (variant >= 'A' && variant <= 'F') ? static_cast<char>(variant - 'A' + 'a') : variant;
+        if (v != '8' && v != '9' && v != 'a' && v != 'b') return false;
+    }
+    return true;
+}
+
+bool isProductIdShape(const std::string& text)
+{
+    if (text.size() != 23) return false;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (i == 5 || i == 11 || i == 17) {
+            if (c != '-') return false;
+        } else if (i == 18 || i == 19) {
+            if (c != 'A') return false;
+        } else if (c < '0' || c > '9') {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool isBiosDateShape(const std::string& text, int nowYear)
+{
+    if (text.size() != 10 || text[2] != '/' || text[5] != '/') return false;
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (i == 2 || i == 5) continue;
+        if (text[i] < '0' || text[i] > '9') return false;
+    }
+    const int month = (text[0] - '0') * 10 + (text[1] - '0');
+    const int day = (text[3] - '0') * 10 + (text[4] - '0');
+    const int year = (text[6] - '0') * 1000 + (text[7] - '0') * 100 + (text[8] - '0') * 10 + (text[9] - '0');
+    if (month < 1 || month > 12) return false;
+    if (day < 1 || day > 31) return false;
+    if (year < 2005 || year > nowYear + 1) return false;
+    return true;
+}
+
+bool isHostnameShape(const std::string& text)
+{
+    if (text.empty() || text.size() > 15) return false;
+    if (text.front() == '-' || text.back() == '-') return false;
+    bool hasLetter = false;
+    for (char c : text) {
+        if (c >= 'A' && c <= 'Z') hasLetter = true;
+        else if (c >= 'a' && c <= 'z') hasLetter = true;
+        else if (c >= '0' && c <= '9') {}
+        else if (c == '-') {}
+        else return false;
+    }
+    return hasLetter;
+}
+
+namespace {
+
+std::string guidKey(const std::string& text)
+{
+    std::string out;
+    for (char c : text) {
+        if (c == '{' || c == '}' || c == ' ' || c == '\t') continue;
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        out.push_back(c);
+    }
+    return out;
+}
+
+} // namespace
+
+std::string matchAdapterMac(const std::vector<std::pair<std::string, std::string>>& adapters,
+    const std::string& instanceId)
+{
+    const std::string key = guidKey(instanceId);
+    if (key.empty()) return {};
+    for (const auto& adapter : adapters) {
+        if (guidKey(adapter.first) == key) return adapter.second;
+    }
+    return {};
+}
+
+std::string adapterMacForInstance(const std::string& instanceId)
+{
+    if (instanceId.empty()) return {};
+    ULONG size = 0;
+    if (GetAdaptersInfo(nullptr, &size) != ERROR_BUFFER_OVERFLOW || size == 0) return {};
+    std::vector<uint8_t> buffer(size);
+    if (GetAdaptersInfo(reinterpret_cast<PIP_ADAPTER_INFO>(buffer.data()), &size) != NO_ERROR) return {};
+    std::vector<std::pair<std::string, std::string>> adapters;
+    for (PIP_ADAPTER_INFO info = reinterpret_cast<PIP_ADAPTER_INFO>(buffer.data()); info; info = info->Next) {
+        if (info->AddressLength != 6) continue;
+        adapters.emplace_back(info->AdapterName, formatMac(info->Address, false));
+    }
+    return matchAdapterMac(adapters, instanceId);
+}
+
 namespace {
 
 uint64_t fnv1a64(const std::string& text, uint64_t seed)
@@ -542,9 +664,7 @@ std::string deriveMacFromOriginal(const std::string& original, bool colon)
     for (int attempt = 0; attempt < 16; ++attempt) {
         uint8_t next[6]{};
         std::memcpy(next, mac, 3);
-        if (randomBytes(next + 3, 3)) {
-            next[3] = static_cast<uint8_t>(next[3] & 0x7F); // keep suffix printable-ish 7-bit? no: no constraint
-        } else {
+        if (!randomBytes(next + 3, 3)) {
             next[3] = static_cast<uint8_t>(randomU32() & 0xFF);
             next[4] = static_cast<uint8_t>(randomU32() & 0xFF);
             next[5] = static_cast<uint8_t>(randomU32() & 0xFF);

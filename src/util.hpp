@@ -57,6 +57,20 @@ std::string deriveMacFromOriginal(const std::string& original, bool colon);
 // 1.8: adapters a user-mode spoofer should never touch (virtual, VPN, tunnel,
 // Bluetooth, Wi-Fi Direct, Npcap, kernel debug, WAN miniport).
 bool shouldSpoofNic(const std::string& description);
+// 1.71: pure shape checks used by --consistency. They only look at the text,
+// never at the registry or disk. requiredVersion: 0 = any, 4 or 5 = that UUID
+// version nibble, plus the RFC 4122 variant nibble.
+bool isGuidText(const std::string& text, bool braced, bool upper, int requiredVersion);
+bool isProductIdShape(const std::string& text);
+bool isBiosDateShape(const std::string& text, int nowYear);
+bool isHostnameShape(const std::string& text);
+// 1.71: pick the adapter MAC whose GUID matches instanceId (braces and case
+// are ignored). Empty when nothing matches. Pure.
+std::string matchAdapterMac(const std::vector<std::pair<std::string, std::string>>& adapters,
+    const std::string& instanceId);
+// 1.71: live MAC of the adapter with this NetCfgInstanceId (GetAdaptersInfo).
+// Empty when the adapter is missing or the call fails.
+std::string adapterMacForInstance(const std::string& instanceId);
 std::string randomProductId();
 // 1.70: random CHID in the real Windows shape: uppercase UUID v5 in braces.
 std::string randomChid();

@@ -36,7 +36,7 @@ for the machine it runs on:
   launcher web caches, and NetworkList profile/signature keys. These are
   deletions, not restores.
 
-`--audit`, `--list` and `--dry-run` are read-only. Writing SMBIOS needs
+`--audit`, `--list`, `--consistency` and `--dry-run` are read-only. Writing SMBIOS needs
 read/write on `mssmbios\Data`, which requires an elevated prompt; the GUI
 relaunches itself through UAC. State lives in `%ProgramData%\Spectre`
 (overridable with `SPECTRE_DATA_DIR`): `backup.json` plus its `.sha256`
