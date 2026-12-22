@@ -1452,7 +1452,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.72");
+    CHECK(std::string(versionString()) == "1.73");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -2696,6 +2696,15 @@ int main()
             const int icon = guiControlIcon(id);
             CHECK(icon >= GuiIconNone && icon <= GuiIconLayout);
         }
+    }
+
+    // 1.73: Simple / Advanced switch in the header.
+    {
+        CHECK(guiControlIcon(119) == GuiIconLayout); // mode switch
+        CHECK(guiModeLabel(false) == "Mode: Simple");
+        CHECK(guiModeLabel(true) == "Mode: Advanced");
+        const std::vector<int> ids = guiControlIds();
+        CHECK(std::find(ids.begin(), ids.end(), 119) != ids.end());
     }
 
     restoreDataDir();

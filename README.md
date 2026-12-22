@@ -1,8 +1,19 @@
 # spectre
 
-[![Download spectre 1.72](https://img.shields.io/badge/Download-v1.72-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.73](https://img.shields.io/badge/Download-v1.73-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.73 changes
+
+- **Simple / Advanced switch in the header.** A two-part pill with a sliding thumb sits next to the
+  logo. The choice is saved in `ui.txt` and restored on the next start.
+- **Simple view** keeps the basic flow: profile, Spoof now, Preview, Restore backup, Clean traces,
+  Output, Recent runs and the Display card.
+- **Advanced view** shows the full set: dry run, allow system volume write, maintenance buttons,
+  Auto-rotate, Drift check, Backup slots and the Output tools.
+- **Display card:** the old Mode button is gone. The header switch replaces it.
+- **Tests.** 2209 checks, 0 failures. Renders at docs/renders/spectre-1.73-*.png.
 
 ## What 1.72 changes
 
@@ -772,7 +783,7 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.72** (UI polish: cards, buttons, icons, chips, hover states). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.73** (Simple / Advanced switch in the header). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 1/2/3/4/11/17), the validator,
   audit helpers, the HTML report, the auto-rotate task XML, the restore preview, the system
   volume guard, the CHID count parser, the hostname shape, UUID v4/v5 shape and vectors, MAC OUI
@@ -781,4 +792,4 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   against a throwaway `SPECTRE_DATA_DIR` under `%TEMP%`.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
 - Release assets are built by `.github/workflows/release.yml` on every `v*` tag: `spectre.exe`, `SHA256SUMS.txt` and the signed `SHA256SUMS.txt.sig`. The root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe`).
-- Test count: `build\spectre-tests.exe` prints `2205 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `2209 checks, 0 failures`.

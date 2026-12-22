@@ -318,6 +318,13 @@ struct GuiState {
     double pillBarX = -1.0, pillBarFrom = -1.0, pillBarTo = -1.0;
     double pillBarW = -1.0, pillBarFromW = -1.0, pillBarToW = -1.0;
     unsigned long long pillBarStart = 0;
+    // 1.73: Simple / Advanced switch in the header.
+    RECT modeTrackRect{};
+    RECT modeSegRects[2]{};
+    int hoverModeSeg = -1;
+    double modeBarX = -1.0, modeBarFrom = -1.0, modeBarTo = -1.0;
+    double modeBarW = -1.0, modeBarFromW = -1.0, modeBarToW = -1.0;
+    unsigned long long modeBarStart = 0;
     bool allowAnim = true;
 
     // 1.67: card layout, header/footer bands, scrolling and summary state.
@@ -1389,28 +1396,41 @@ void paintGlassBackdrop(HWND hwnd, HDC dc, int dpi)
     }
 }
 
-void notePillTarget(GuiState& state, int targetX, int targetW)
+void noteSlideTarget(double& x, double& w, double& from, double& fromW, double& to, double& toW,
+                     unsigned long long& start, int targetX, int targetW, bool allowAnim)
 {
     const double tx = static_cast<double>(targetX);
     const double tw = static_cast<double>(targetW);
     const unsigned long long nowMs = GetTickCount64();
-    if (state.pillBarTo < 0.0) {
-        state.pillBarFrom = state.pillBarTo = state.pillBarX = tx;
-        state.pillBarFromW = state.pillBarToW = state.pillBarW = tw;
-        state.pillBarStart = nowMs;
+    if (to < 0.0) {
+        from = to = x = tx;
+        fromW = toW = w = tw;
+        start = nowMs;
         return;
     }
-    if (std::fabs(state.pillBarTo - tx) > 0.5 || std::fabs(state.pillBarToW - tw) > 0.5) {
-        const double t = state.allowAnim ? guiAnimProgress(state.pillBarStart, nowMs, 160) : 1.0;
-        state.pillBarFrom = state.pillBarFrom + (state.pillBarTo - state.pillBarFrom) * t;
-        state.pillBarFromW = state.pillBarFromW + (state.pillBarToW - state.pillBarFromW) * t;
-        state.pillBarTo = tx;
-        state.pillBarToW = tw;
-        state.pillBarStart = nowMs;
+    if (std::fabs(to - tx) > 0.5 || std::fabs(toW - tw) > 0.5) {
+        const double t = allowAnim ? guiAnimProgress(start, nowMs, 160) : 1.0;
+        from = from + (to - from) * t;
+        fromW = fromW + (toW - fromW) * t;
+        to = tx;
+        toW = tw;
+        start = nowMs;
     }
-    const double t = state.allowAnim ? guiAnimProgress(state.pillBarStart, nowMs, 160) : 1.0;
-    state.pillBarX = state.pillBarFrom + (state.pillBarTo - state.pillBarFrom) * t;
-    state.pillBarW = state.pillBarFromW + (state.pillBarToW - state.pillBarFromW) * t;
+    const double t = allowAnim ? guiAnimProgress(start, nowMs, 160) : 1.0;
+    x = from + (to - from) * t;
+    w = fromW + (toW - fromW) * t;
+}
+
+void notePillTarget(GuiState& state, int targetX, int targetW)
+{
+    noteSlideTarget(state.pillBarX, state.pillBarW, state.pillBarFrom, state.pillBarFromW,
+        state.pillBarTo, state.pillBarToW, state.pillBarStart, targetX, targetW, state.allowAnim);
+}
+
+void noteModeTarget(GuiState& state, int targetX, int targetW)
+{
+    noteSlideTarget(state.modeBarX, state.modeBarW, state.modeBarFrom, state.modeBarFromW,
+        state.modeBarTo, state.modeBarToW, state.modeBarStart, targetX, targetW, state.allowAnim);
 }
 
 void drawTrackedText(HDC dc, HFONT font, const wchar_t* text, int x, int centerY, COLORREF color, int tracking)
@@ -1476,6 +1496,37 @@ void drawBrand(HDC dc, const GuiState& state)
         drawRoundRect(dc, vc, S(dpi, 11), BrAccentSubtle, true, BrHairline, 1);
         const std::wstring vt = L"v" + toWide(versionString());
         drawLabel(dc, state.monoFont ? state.monoFont : state.smallFont, vt.c_str(), vc, gColor[BrAccent], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+}
+
+// 1.73: Simple / Advanced switch in the header.
+void drawModeToggle(HDC dc, GuiState& state)
+{
+    const RECT track = state.modeTrackRect;
+    if (track.right <= track.left) return;
+    const int dpi = state.dpi;
+    const int inset = S(dpi, 3);
+    drawRoundRect(dc, track, S(dpi, 9), BrInput, true, BrHairline, 1);
+    const int active = state.advanced ? 1 : 0;
+    const RECT& target = state.modeSegRects[active];
+    noteModeTarget(state, target.left, target.right - target.left);
+    const int ax = static_cast<int>(state.modeBarX + 0.5);
+    const int aw = static_cast<int>(state.modeBarW + 0.5);
+    RECT thumb{ ax, track.top + inset, ax + aw, track.bottom - inset };
+    const COLORREF accent = gColor[BrAccent];
+    fillRoundGradient(dc, thumb, S(dpi, 7), guiBlendColor(accent, RGB(255, 255, 255), 0.18), guiBlendColor(accent, RGB(0, 0, 0), 0.18));
+    RECT hi{ thumb.left + S(dpi, 6), thumb.top + 1, thumb.right - S(dpi, 6), thumb.top + 2 };
+    HBRUSH hb = CreateSolidBrush(guiBlendColor(accent, RGB(255, 255, 255), 0.55));
+    FillRect(dc, &hi, hb);
+    DeleteObject(hb);
+    const wchar_t* labels[2] = { L"Simple", L"Advanced" };
+    for (int i = 0; i < 2; ++i) {
+        const bool on = i == active;
+        const bool hover = i == state.hoverModeSeg;
+        if (hover && !on) drawRoundRect(dc, state.modeSegRects[i], S(dpi, 7), BrSurfaceHover, false, BrHairline, 1);
+        drawLabel(dc, state.smallFont, labels[i], state.modeSegRects[i],
+            on ? gColor[BrOnAccent] : (hover ? gColor[BrText] : gColor[BrMuted]),
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
 }
 
@@ -2712,6 +2763,17 @@ bool selectProfileByName(HWND hwnd, GuiState& state, const std::string& name)
     return false;
 }
 
+// 1.73: switch between Simple and Advanced. Saves the choice in ui.txt.
+void applyMode(HWND hwnd, GuiState& state, bool advanced)
+{
+    if (state.advanced == advanced) return;
+    state.advanced = advanced;
+    state.scrollY = 0;
+    if (state.btnMode) SetWindowTextW(state.btnMode, toWide(guiModeLabel(state.advanced)).c_str());
+    saveUiMode(state.advanced);
+    updateSummaryAndControls(hwnd, state);
+}
+
 LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
@@ -3137,6 +3199,15 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     return 0;
                 }
             }
+            // 1.73: click the Simple / Advanced switch in the header.
+            for (int i = 0; i < 2; ++i) {
+                const RECT& r = state->modeSegRects[i];
+                if (r.right > r.left && x >= r.left && x < r.right && y >= r.top && y < r.bottom) {
+                    applyMode(hwnd, *state, i == 1);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+            }
             for (size_t i = 0; i < state->pillRects.size(); ++i) {
                 const RECT& r = state->pillRects[i];
                 if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) {
@@ -3234,6 +3305,16 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     state->hoverRecentRow = hoverRow;
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
+                // 1.73: hover highlight for the Simple / Advanced switch.
+                int hoverMode = -1;
+                for (int i = 0; i < 2; ++i) {
+                    const RECT& r = state->modeSegRects[i];
+                    if (r.right > r.left && cp.x >= r.left && cp.x < r.right && cp.y >= r.top && cp.y < r.bottom) { hoverMode = i; break; }
+                }
+                if (hoverMode != state->hoverModeSeg) {
+                    state->hoverModeSeg = hoverMode;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
             } else {
                 if (state->hoverPill != -1) {
                     state->hoverPill = -1;
@@ -3243,6 +3324,10 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     state->hoverRecentRow = -1;
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
+                if (state->hoverModeSeg != -1) {
+                    state->hoverModeSeg = -1;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
             }
             if (overScroll != state->hoverScroll) {
                 state->hoverScroll = overScroll;
@@ -3250,6 +3335,10 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             // 1.29: repaint while the accent segment slides to the new preset.
             if (state->allowAnim && state->pillBarFrom >= 0.0 && guiAnimProgress(state->pillBarStart, now, 160) < 1.0) {
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            // 1.73: repaint while the Simple / Advanced thumb slides.
+            if (state->allowAnim && state->modeBarFrom >= 0.0 && guiAnimProgress(state->modeBarStart, now, 160) < 1.0) {
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             // 1.67: fade the activity dot next to the Output title.
@@ -3441,6 +3530,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 FillRect(dc, &rc, gBrush[BrWindow]);
             }
             drawBrand(dc, *state);
+            drawModeToggle(dc, *state);
             drawChips(hwnd, *state, dc);
             if (state->headerRuleRect.right > state->headerRuleRect.left) {
                 FillRect(dc, &state->headerRuleRect, gBrush[BrHairline]);
@@ -3536,12 +3626,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         if (id == kIdMode) {
-            state->advanced = !state->advanced;
-            state->scrollY = 0;
-            if (state->btnMode)
-                SetWindowTextW(state->btnMode, toWide(guiModeLabel(state->advanced)).c_str());
-            saveUiMode(state->advanced);
-            updateSummaryAndControls(hwnd, *state);
+            applyMode(hwnd, *state, !state->advanced);
             return 0;
         }
         if (id == kIdDryRun) {
@@ -3963,6 +4048,9 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
     state.versionChipRect = RECT{ 0, 0, 0, 0 };
     state.brandMarkRect = RECT{ 0, 0, 0, 0 };
     state.headerRuleRect = RECT{ 0, 0, 0, 0 };
+    state.modeTrackRect = RECT{ 0, 0, 0, 0 };
+    state.modeSegRects[0] = RECT{ 0, 0, 0, 0 };
+    state.modeSegRects[1] = RECT{ 0, 0, 0, 0 };
     state.chipArea = RECT{ 0, 0, 0, 0 };
     state.chipsWrapped = false;
 
@@ -4010,21 +4098,47 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         }
     }
     const int chipH = S(scale, 26);
-    const bool inlineChips = !narrow && (brandW + S(scale, 24) + cl.total <= contentWidth);
-    if (inlineChips) {
+    // 1.73: Simple / Advanced switch sits in the header, right after the brand.
+    const int modeH = S(scale, 26);
+    int segW[2] = { S(scale, 64), S(scale, 78) };
+    {
+        HDC dc = GetDC(hwnd);
+        if (dc) {
+            HGDIOBJ old = state.smallFont ? SelectObject(dc, state.smallFont) : nullptr;
+            const wchar_t* labels[2] = { L"Simple", L"Advanced" };
+            for (int i = 0; i < 2; ++i) {
+                SIZE sz{};
+                GetTextExtentPoint32W(dc, labels[i], static_cast<int>(std::wcslen(labels[i])), &sz);
+                segW[i] = std::max(S(scale, 64), static_cast<int>(sz.cx) + S(scale, 24));
+            }
+            if (old) SelectObject(dc, old);
+            ReleaseDC(hwnd, dc);
+        }
+    }
+    const int modeInset = S(scale, 3);
+    const int modeW = segW[0] + segW[1] + modeInset * 2;
+    const bool inlineHeader = !narrow && (brandW + S(scale, 12) + modeW + S(scale, 16) + cl.total <= contentWidth);
+    int modeX = left + brandW + S(scale, 12);
+    int modeY = brandY + (brandH - modeH) / 2;
+    if (inlineHeader) {
         state.chipsWrapped = false;
         state.chipArea = RECT{ left + contentWidth - cl.total, brandY + (brandH - chipH) / 2,
                                left + contentWidth, brandY + (brandH - chipH) / 2 + chipH };
         state.headerBottom = brandY + brandH + S(scale, 14);
     } else {
         state.chipsWrapped = true;
-        const int chipTop = brandY + brandH + S(scale, 8);
+        modeX = left;
+        modeY = brandY + brandH + S(scale, 8);
+        const int chipTop = modeY + modeH + S(scale, 8);
         const int rows = guiChipRows(cl.widths, cl.gap, contentWidth);
         const int rowGap = S(scale, 6);
         const int chipsH = rows * chipH + (rows > 0 ? rows - 1 : 0) * rowGap;
         state.chipArea = RECT{ left, chipTop, left + contentWidth, chipTop + chipsH };
         state.headerBottom = chipTop + chipsH + S(scale, 14);
     }
+    state.modeTrackRect = RECT{ modeX, modeY, modeX + modeW, modeY + modeH };
+    state.modeSegRects[0] = RECT{ modeX + modeInset, modeY + modeInset, modeX + modeInset + segW[0], modeY + modeH - modeInset };
+    state.modeSegRects[1] = RECT{ state.modeSegRects[0].right, modeY + modeInset, modeX + modeW - modeInset, modeY + modeH - modeInset };
     state.headerRuleRect = RECT{ left, state.headerBottom - 1, left + contentWidth, state.headerBottom };
 
     // ---- footer (fixed) ----
@@ -4295,11 +4409,11 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         const int innerW = w - innerPad * 2;
         int cy = vy + cardHeader;
         const int rowH = S(scale, 30);
-        if (innerW >= S(scale, 400)) {
-            HWND btns[4] = { state.btnAccent, state.btnRgb, state.btnTheme, state.btnMode };
-            const int bw = (innerW - gap * 3) / 4;
-            for (int i = 0; i < 4; ++i) {
-                const int cw = (i == 3) ? innerW - i * (bw + gap) : bw;
+        if (innerW >= S(scale, 300)) {
+            HWND btns[3] = { state.btnAccent, state.btnRgb, state.btnTheme };
+            const int bw = (innerW - gap * 2) / 3;
+            for (int i = 0; i < 3; ++i) {
+                const int cw = (i == 2) ? innerW - i * (bw + gap) : bw;
                 placeBody(btns[i], innerX + i * (bw + gap), cy, cw, rowH);
             }
             cy += rowH + cardBottom;
@@ -4308,8 +4422,7 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
             placeBody(state.btnAccent, innerX, cy, half, rowH);
             placeBody(state.btnRgb, innerX + half + gap, cy, innerW - half - gap, rowH);
             cy += rowH + gap;
-            placeBody(state.btnTheme, innerX, cy, half, rowH);
-            placeBody(state.btnMode, innerX + half + gap, cy, innerW - half - gap, rowH);
+            placeBody(state.btnTheme, innerX, cy, innerW, rowH);
             cy += rowH + cardBottom;
         }
         addCard(x, vy, w, cy - vy, L"Display", L"");
@@ -4478,6 +4591,7 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
     if (state.adminFlag) hide(state.btnElevate);
     hide(state.profileLabel);
     hide(state.title);
+    hide(state.btnMode); // 1.73: the Simple / Advanced switch lives in the header now
 
     InvalidateRect(hwnd, nullptr, FALSE);
 }
