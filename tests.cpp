@@ -13,6 +13,7 @@
 #include <cstring>
 #include <cctype>
 #include <filesystem>
+#include <map>
 #include <sstream>
 #include <vector>
 
@@ -1450,7 +1451,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.67");
+    CHECK(std::string(versionString()) == "1.68");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -1514,12 +1515,15 @@ int main()
             R"("name":"spectre.exe","label":"","uploader":{"login":"u","id":1,"node_id":"U_x"},"content_type":"application/x-msdownload",)"
             R"("browser_download_url":"https://example.test/spectre.exe"},)"
             R"({"url":"https://api.github.com/repos/e/r/releases/assets/2","id":2,)"
-            R"("name":"SHA256SUMS.txt","uploader":{"login":"u"},"browser_download_url":"https://example.test/SHA256SUMS.txt"}]})";
+            R"("name":"SHA256SUMS.txt","uploader":{"login":"u"},"browser_download_url":"https://example.test/SHA256SUMS.txt"},)"
+            R"({"url":"https://api.github.com/repos/e/r/releases/assets/3","id":3,)"
+            R"("name":"SHA256SUMS.txt.sig","uploader":{"login":"u"},"browser_download_url":"https://example.test/SHA256SUMS.txt.sig"}]})";
         UpdateInfo real;
         CHECK(parseLatestRelease(feed2, real));
         CHECK(real.latest == "9.9");
         CHECK(real.exeUrl == "https://example.test/spectre.exe");
         CHECK(real.sumsUrl == "https://example.test/SHA256SUMS.txt");
+        CHECK(real.sigUrl == "https://example.test/SHA256SUMS.txt.sig");
         CHECK(real.available);
     }
     CHECK(!parseLatestRelease("{\"message\":\"Not Found\"}", info));
@@ -1537,6 +1541,300 @@ int main()
         CHECK(checksumFor(sums, "README.md") == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
         CHECK(checksumFor(sums, "missing.exe").empty());
         CHECK(checksumFor("short  spectre.exe", "spectre.exe").empty());
+    }
+
+    // 1.68: signed checksums, GitHub digest, redirect allowlist and the full
+    // update path with a fake HTTP getter (offline, no real network).
+    {
+        // ECDSA P-256 test vector (test key only; the real key is in selfupdate.cpp).
+        const unsigned char testKey[64] = {
+            0x62, 0x6a, 0xf8, 0x24, 0x34, 0x9e, 0x7f, 0x47, 0xb4, 0x75, 0x48, 0x7f, 0x69, 0x55, 0x7b, 0xda,
+            0x4b, 0xcb, 0x69, 0x08, 0xb9, 0xe6, 0xc2, 0xee, 0x05, 0x87, 0xa8, 0x15, 0x14, 0x14, 0x20, 0x11,
+            0x3a, 0x65, 0xc1, 0x7d, 0xb1, 0x9c, 0x85, 0x25, 0x55, 0xe5, 0x6d, 0x70, 0x4c, 0xfb, 0x3f, 0xc4,
+            0xb6, 0x18, 0x4e, 0x76, 0xf5, 0x00, 0x99, 0x0f, 0x5d, 0x2e, 0x8d, 0x43, 0xfc, 0x4a, 0xae, 0xf9,
+        };
+        const std::string exeBytes = "MZ" + std::string(120, 'x');
+        const std::string badExeBytes = "MZ" + std::string(120, 'y');
+        const std::string nonMzBytes = "XX" + std::string(120, 'x');
+        const std::string sumsA = "ede16680718b26806f4f2c3c2d01e2241dc7bb243e42ffa68cb8658c3d7923ee *spectre.exe\n";
+        const std::string sumsB = "c1a15b8c8b0dd300cdfde7198fddce41e185fcb81aa218931dfc713d374a4e7d *spectre.exe\n";
+        const std::string sigA = "2139be30cf82b6739798b1e103b8001e4dc40b0ec377dc6ae54371775e5096b6523b650c2511fc53eff2bbbfa7370643daf1310678ecbc932991440a64aea441";
+        const std::string sigB = "b9f58d819230a8ec20ec18d46159ddf7b92052dde4ad66129ff1b9dd1f11506e593833a4587b4f66a2a7abb6b015b2ec1db1cab69631acc3fea41112b2b91828";
+        // Signatures over the same fake checksum lines made with the real key.
+        const std::string realSigA = "a7fe10053cbf160ae67085ae8f4d700ccfcf5e25cde9de3ff346738dcfa6d88f61ddaa4ec5082c2b0e0cd2a8977270a48f3112d90e9e4793c3d83f7df57b377d";
+        const std::string realSigB = "58ec9e951de2cf37d5b568906d90d6bb833f75bde654f4e3431ccf0f20da822865f2a801992f6ecff3a0ff7d4aa47d982c0e47ba5f1219ca4f3c8b7dd7eec95c";
+        CHECK(sha256Hex(exeBytes) == "ede16680718b26806f4f2c3c2d01e2241dc7bb243e42ffa68cb8658c3d7923ee");
+        CHECK(sha256Hex(nonMzBytes) == "c1a15b8c8b0dd300cdfde7198fddce41e185fcb81aa218931dfc713d374a4e7d");
+        CHECK(verifySumsSignatureWithKey(sumsA, sigA, testKey, 64));
+        CHECK(verifySumsSignatureWithKey(sumsA, sigA + "\n", testKey, 64));
+        CHECK(verifySumsSignatureWithKey(sumsB, sigB, testKey, 64));
+        std::string upperSig = sigA;
+        for (char& c : upperSig) if (c >= 'a' && c <= 'f') c = static_cast<char>(c - 'a' + 'A');
+        CHECK(verifySumsSignatureWithKey(sumsA, upperSig, testKey, 64));
+        CHECK(!verifySumsSignatureWithKey(sumsA + "x", sigA, testKey, 64));
+        CHECK(!verifySumsSignatureWithKey(sumsA, sigB, testKey, 64));
+        CHECK(!verifySumsSignatureWithKey(sumsA, sigA.substr(0, 126), testKey, 64));
+        CHECK(!verifySumsSignatureWithKey(sumsA, "zz" + sigA.substr(2), testKey, 64));
+        CHECK(!verifySumsSignatureWithKey(sumsA, "", testKey, 64));
+        unsigned char badKey[64];
+        std::memcpy(badKey, testKey, 64);
+        badKey[0] ^= 0x01;
+        CHECK(!verifySumsSignatureWithKey(sumsA, sigA, badKey, 64));
+        CHECK(!verifySumsSignatureWithKey(sumsA, sigA, testKey, 32));
+        CHECK(!verifySumsSignature(sumsA, sigA)); // the real key is not the test key
+        CHECK(verifySumsSignature(sumsA, realSigA));
+        CHECK(verifySumsSignature(sumsB, realSigB));
+        CHECK(!verifySumsSignature(sumsA, realSigB));
+
+        // URL allowlist and redirects.
+        CHECK(isAllowedUpdateUrl(L"https://api.github.com/repos/ezurinho/spectre-hwid/releases/latest"));
+        CHECK(isAllowedUpdateUrl(L"https://github.com/ezurinho/spectre-hwid/releases/download/v1.68/spectre.exe"));
+        CHECK(isAllowedUpdateUrl(L"https://release-assets.githubusercontent.com/github-production-release-asset/1/x"));
+        CHECK(isAllowedUpdateUrl(L"https://objects.githubusercontent.com/x"));
+        CHECK(isAllowedUpdateUrl(L"https://github.com:443/x"));
+        CHECK(!isAllowedUpdateUrl(L"http://github.com/x"));
+        CHECK(!isAllowedUpdateUrl(L"https://evil.example/x"));
+        CHECK(!isAllowedUpdateUrl(L"https://github.com.evil.example/x"));
+        CHECK(!isAllowedUpdateUrl(L"https://evilgithubusercontent.com/x"));
+        CHECK(!isAllowedUpdateUrl(L"https://user@github.com/x"));
+        CHECK(!isAllowedUpdateUrl(L"https://github.com:8443/x"));
+        CHECK(!isAllowedUpdateUrl(L"file:///C:/spectre.exe"));
+        CHECK(!isAllowedUpdateUrl(L""));
+        std::wstring target;
+        CHECK(resolveRedirectTarget(L"https://github.com/a/b", L"https://release-assets.githubusercontent.com/x?y=1", target));
+        CHECK(target == L"https://release-assets.githubusercontent.com/x?y=1");
+        CHECK(resolveRedirectTarget(L"https://github.com/a/b", L"/new/path", target));
+        CHECK(target == L"https://github.com/new/path");
+        CHECK(resolveRedirectTarget(L"https://github.com/a/b", L"//objects.githubusercontent.com/x", target));
+        CHECK(target == L"https://objects.githubusercontent.com/x");
+        CHECK(!resolveRedirectTarget(L"https://github.com/a/b", L"http://github.com/x", target));
+        CHECK(!resolveRedirectTarget(L"https://github.com/a/b", L"https://evil.example/x", target));
+        CHECK(!resolveRedirectTarget(L"https://github.com/a/b", L"relative/path", target));
+        CHECK(!resolveRedirectTarget(L"https://github.com/a/b", L"", target));
+
+        // Release JSON: digest, size, sig asset and unicode escapes.
+        const std::string exeUrl = "https://github.com/ezurinho/spectre-hwid/releases/download/v9.9/spectre.exe";
+        const std::string sumsUrl = "https://github.com/ezurinho/spectre-hwid/releases/download/v9.9/SHA256SUMS.txt";
+        const std::string sigUrl = "https://github.com/ezurinho/spectre-hwid/releases/download/v9.9/SHA256SUMS.txt.sig";
+        const std::string feed =
+            "{\"tag_name\":\"v9.9\",\"name\":\"spectre 9.9\",\"body\":\"Line\\u2014one\\nNext \\u0041 \\uD83D\\uDE00\","
+            "\"assets\":["
+            "{\"name\":\"spectre.exe\",\"size\":122,\"digest\":\"sha256:EDE16680718B26806F4F2C3C2D01E2241DC7BB243E42FFA68CB8658C3D7923EE\","
+            "\"uploader\":{\"login\":\"u\"},\"browser_download_url\":\"" + exeUrl + "\"},"
+            "{\"name\":\"SHA256SUMS.txt\",\"size\":76,\"digest\":null,\"browser_download_url\":\"" + sumsUrl + "\"},"
+            "{\"name\":\"SHA256SUMS.txt.sig\",\"size\":129,\"browser_download_url\":\"" + sigUrl + "\"}]}";
+        UpdateInfo parsed;
+        CHECK(parseLatestRelease(feed, parsed));
+        CHECK(parsed.latest == "9.9" && parsed.available);
+        CHECK(parsed.exeUrl == exeUrl && parsed.sumsUrl == sumsUrl && parsed.sigUrl == sigUrl);
+        CHECK(parsed.exeDigest == "ede16680718b26806f4f2c3c2d01e2241dc7bb243e42ffa68cb8658c3d7923ee");
+        CHECK(parsed.exeSize == 122);
+        CHECK(parsed.notes.find("Line\xE2\x80\x94one\nNext A \xF0\x9F\x98\x80") != std::string::npos);
+
+        // Fake HTTP: every URL maps to a fixed body; unknown URLs are 404.
+        struct FakeHttp {
+            std::map<std::wstring, std::string> files;
+            bool offline = false;
+            bool get(const std::wstring& url, std::string& body, std::string& error, size_t maxBytes) const {
+                if (offline) { error = "offline"; return false; }
+                auto it = files.find(url);
+                if (it == files.end()) { error = "HTTP 404"; return false; }
+                if (it->second.size() > maxBytes) { error = "response too large"; return false; }
+                body = it->second;
+                return true;
+            }
+        };
+        FakeHttp http;
+        http.files[L"https://api.github.com/repos/ezurinho/spectre-hwid/releases/latest"] = feed;
+        http.files[widen(exeUrl)] = exeBytes;
+        http.files[widen(sumsUrl)] = sumsA;
+        http.files[widen(sigUrl)] = realSigA + "\n";
+        HttpGetFn getter = [&http](const std::wstring& url, std::string& body, std::string& error, size_t maxBytes) {
+            return http.get(url, body, error, maxBytes);
+        };
+
+        // Check: newer release with all assets is available.
+        const UpdateInfo found = checkForUpdateWith(getter, "1.67");
+        CHECK(found.checked && found.available && found.latest == "9.9");
+        CHECK(found.exeDigest == sha256Hex(exeBytes) && found.exeSize == exeBytes.size());
+        // Same version and older version are not updates.
+        UpdateInfo same = found;
+        same.current = "9.9";
+        CHECK(!isNewerVersion(same.latest, same.current));
+        UpdateInfo older = found;
+        older.current = "10.0";
+        CHECK(!isNewerVersion(older.latest, older.current));
+        // Offline check fails cleanly.
+        FakeHttp offline;
+        offline.offline = true;
+        const UpdateInfo down = checkForUpdateWith(
+            [&offline](const std::wstring& u, std::string& b, std::string& e, size_t m) { return offline.get(u, b, e, m); }, "1.67");
+        CHECK(!down.checked && down.error == "offline" && !down.available);
+        // Newer release missing the signature asset is not installable.
+        const std::string noSigFeed =
+            "{\"tag_name\":\"v9.9\",\"assets\":["
+            "{\"name\":\"spectre.exe\",\"browser_download_url\":\"" + exeUrl + "\"},"
+            "{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"" + sumsUrl + "\"}]}";
+        FakeHttp noSigHttp;
+        noSigHttp.files[L"https://api.github.com/repos/ezurinho/spectre-hwid/releases/latest"] = noSigFeed;
+        const UpdateInfo noSig = checkForUpdateWith(
+            [&noSigHttp](const std::wstring& u, std::string& b, std::string& e, size_t m) { return noSigHttp.get(u, b, e, m); }, "1.67");
+        CHECK(noSig.checked && !noSig.available);
+        CHECK(noSig.error.find("SHA256SUMS.txt.sig") != std::string::npos);
+
+        // Dry-run verify: valid release passes, bad pieces fail closed.
+        std::string msg;
+        CHECK(verifyUpdateWith(found, getter, msg));
+        CHECK(msg.find("verified 9.9") != std::string::npos);
+        CHECK(msg.find("sha256 ede16680718b") != std::string::npos);
+        {
+            FakeHttp bad = http;
+            bad.files[widen(sigUrl)] = realSigB + "\n"; // signature for another sums file
+            CHECK(!verifyUpdateWith(found, [&bad](const std::wstring& u, std::string& b, std::string& e, size_t m) { return bad.get(u, b, e, m); }, msg));
+            CHECK(msg.find("signature") != std::string::npos);
+        }
+        {
+            FakeHttp bad = http;
+            bad.files[widen(exeUrl)] = badExeBytes; // checksum mismatch
+            CHECK(!verifyUpdateWith(found, [&bad](const std::wstring& u, std::string& b, std::string& e, size_t m) { return bad.get(u, b, e, m); }, msg));
+            CHECK(msg.find("checksum mismatch") != std::string::npos);
+        }
+        {
+            UpdateInfo badDigest = found;
+            badDigest.exeDigest = std::string(64, '0');
+            CHECK(!verifyUpdateWith(badDigest, getter, msg));
+            CHECK(msg.find("digest mismatch") != std::string::npos);
+        }
+        {
+            UpdateInfo badSize = found;
+            badSize.exeSize = 999;
+            CHECK(!verifyUpdateWith(badSize, getter, msg));
+            CHECK(msg.find("size mismatch") != std::string::npos);
+        }
+        {
+            FakeHttp bad = http;
+            bad.files[widen(sumsUrl)] = sumsB;
+            bad.files[widen(sigUrl)] = realSigB + "\n";
+            bad.files[widen(exeUrl)] = nonMzBytes; // checksum ok, MZ missing
+            UpdateInfo nonMz = found;
+            nonMz.exeDigest = sha256Hex(nonMzBytes);
+            CHECK(!verifyUpdateWith(nonMz, [&bad](const std::wstring& u, std::string& b, std::string& e, size_t m) { return bad.get(u, b, e, m); }, msg));
+            CHECK(msg.find("MZ header") != std::string::npos);
+        }
+        {
+            UpdateInfo noSums = found;
+            noSums.sumsUrl.clear();
+            CHECK(!verifyUpdateWith(noSums, getter, msg));
+            CHECK(msg.find("SHA256SUMS") != std::string::npos);
+        }
+        {
+            UpdateInfo noSigUrl = found;
+            noSigUrl.sigUrl.clear();
+            CHECK(!verifyUpdateWith(noSigUrl, getter, msg));
+            CHECK(msg.find("SHA256SUMS.txt.sig") != std::string::npos);
+        }
+
+        // Full apply on a temp exe: swap, rollback, recovery.
+        const std::filesystem::path dir = std::filesystem::temp_directory_path() / "spectre-update-test";
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+        std::filesystem::create_directories(dir, ec);
+        const std::wstring exePath = (dir / "spectre.exe").wstring();
+        const std::wstring oldPath = exePath + L".old";
+        const std::wstring newPath = exePath + L".new";
+        auto writeFile = [](const std::wstring& path, const std::string& data) {
+            std::ofstream out(std::filesystem::path(path), std::ios::binary | std::ios::trunc);
+            out.write(data.data(), static_cast<std::streamsize>(data.size()));
+        };
+        auto readFile = [](const std::wstring& path) {
+            std::ifstream in(std::filesystem::path(path), std::ios::binary);
+            return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        };
+        const std::string oldBytes = "MZold-exe";
+        writeFile(exePath, oldBytes);
+        CHECK(applyUpdateWith(found, getter, exePath, msg));
+        CHECK(msg.find("updated 1.67 -> 9.9") != std::string::npos);
+        CHECK(readFile(exePath) == exeBytes);
+        CHECK(readFile(oldPath) == oldBytes);
+        CHECK(!std::filesystem::exists(std::filesystem::path(newPath)));
+        // Rollback puts the old exe back.
+        CHECK(rollbackUpdateAt(exePath, msg));
+        CHECK(readFile(exePath) == oldBytes);
+        CHECK(!std::filesystem::exists(std::filesystem::path(oldPath)));
+        CHECK(!std::filesystem::exists(std::filesystem::path(newPath)));
+        CHECK(!rollbackUpdateAt(exePath, msg)); // nothing left to roll back to
+        // Bad signature: nothing changes on disk.
+        {
+            FakeHttp bad = http;
+            bad.files[widen(sigUrl)] = realSigB + "\n";
+            CHECK(!applyUpdateWith(found, [&bad](const std::wstring& u, std::string& b, std::string& e, size_t m) { return bad.get(u, b, e, m); }, exePath, msg));
+            CHECK(readFile(exePath) == oldBytes);
+            CHECK(!std::filesystem::exists(std::filesystem::path(newPath)));
+            CHECK(!std::filesystem::exists(std::filesystem::path(oldPath)));
+        }
+        // Checksum mismatch: nothing changes on disk.
+        {
+            FakeHttp bad = http;
+            bad.files[widen(exeUrl)] = badExeBytes;
+            CHECK(!applyUpdateWith(found, [&bad](const std::wstring& u, std::string& b, std::string& e, size_t m) { return bad.get(u, b, e, m); }, exePath, msg));
+            CHECK(readFile(exePath) == oldBytes);
+            CHECK(!std::filesystem::exists(std::filesystem::path(newPath)));
+        }
+        // Non-MZ payload: nothing changes on disk.
+        {
+            FakeHttp bad = http;
+            bad.files[widen(sumsUrl)] = sumsB;
+            bad.files[widen(sigUrl)] = realSigB + "\n";
+            bad.files[widen(exeUrl)] = nonMzBytes;
+            UpdateInfo nonMz = found;
+            nonMz.exeDigest = sha256Hex(nonMzBytes);
+            CHECK(!applyUpdateWith(nonMz, [&bad](const std::wstring& u, std::string& b, std::string& e, size_t m) { return bad.get(u, b, e, m); }, exePath, msg));
+            CHECK(readFile(exePath) == oldBytes);
+            CHECK(!std::filesystem::exists(std::filesystem::path(newPath)));
+        }
+        // Downgrade is refused.
+        {
+            UpdateInfo old = found;
+            old.latest = "1.66";
+            CHECK(applyUpdateWith(old, getter, exePath, msg));
+            CHECK(msg.find("already up to date") != std::string::npos);
+            CHECK(readFile(exePath) == oldBytes);
+        }
+        // Interrupted swap recovery.
+        {
+            std::filesystem::remove(exePath, ec);
+            writeFile(newPath, exeBytes);
+            recoverInterruptedUpdateAt(exePath);
+            CHECK(readFile(exePath) == exeBytes);
+            CHECK(!std::filesystem::exists(std::filesystem::path(newPath)));
+        }
+        {
+            std::filesystem::remove(exePath, ec);
+            writeFile(oldPath, oldBytes);
+            recoverInterruptedUpdateAt(exePath);
+            CHECK(readFile(exePath) == oldBytes);
+            CHECK(!std::filesystem::exists(std::filesystem::path(oldPath)));
+        }
+        {
+            writeFile(exePath, oldBytes);
+            writeFile(newPath, exeBytes);
+            recoverInterruptedUpdateAt(exePath);
+            CHECK(readFile(exePath) == oldBytes);
+            CHECK(!std::filesystem::exists(std::filesystem::path(newPath)));
+        }
+        {
+            writeFile(exePath, oldBytes);
+            writeFile(oldPath, exeBytes);
+            recoverInterruptedUpdateAt(exePath);
+            CHECK(readFile(exePath) == oldBytes);
+            CHECK(readFile(oldPath) == exeBytes);
+        }
+        std::filesystem::remove_all(dir, ec);
+
+        // 1.68: GUI update button labels.
+        CHECK(guiUpdateButtonLabel(false, true, "1.68") == L"Update to 1.68");
+        CHECK(guiUpdateButtonLabel(true, false, "1.68") == L"Restart to use 1.68");
+        CHECK(guiUpdateButtonLabel(false, false, "1.68").empty());
     }
 
     // 1.7: dark GUI pure helpers (log tones, unique control ids, status chips).

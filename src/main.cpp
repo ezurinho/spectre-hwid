@@ -81,7 +81,7 @@ void usage()
         "  spectre --audit-save           save the current audit as the baseline --verify compares against\n"
         "  spectre --export FILE          export the identity seed bundle (portable, v1)\n"
         "  spectre --import FILE          import an identity seed bundle written by --export\n"
-        "  spectre --verify-update        check + download + SHA256 verify the latest exe, write nothing\n"
+        "  spectre --verify-update        check + download + verify the signed SHA256 of the latest exe, write nothing\n"
         "  spectre --spoof [options]      randomize IDs (backup is written first)\n"
         "      --profile <name>           full | quick | stealth | security | guard (ignored when --only is given)\n"
         "                                   full    registry, smbios, volume, mac, hostname, traces\n"
@@ -106,7 +106,8 @@ void usage()
         "  spectre --cli                  classic interactive terminal menu\n"
         "  spectre --version              print the version and exit\n"
         "  spectre --check-update         ask GitHub for the latest release and compare versions (read-only)\n"
-        "  spectre --update               download the latest spectre.exe, verify SHA256 and replace this exe\n"
+        "  spectre --update               download the latest spectre.exe, verify the signed SHA256 and replace this exe\n"
+        "  spectre --rollback-update      put the previous spectre.exe.old back in place\n"
         "  spectre --profiles             list built-in and saved custom profiles\n"
         "  spectre --profile-save NAME [--profile full|quick|stealth|security] [--only <list>] [--traces] [--hostname]\n"
         "                                 save the switches as a custom profile\n"
@@ -779,6 +780,8 @@ int interactive()
 
 int main(int argc, char** argv)
 {
+    // 1.68: heal a crashed update swap before anything else runs.
+    recoverInterruptedUpdate();
     // 1.12: double-clicking the exe (no arguments) opens the GUI directly.
     if (argc <= 1) return runGui();
     const bool guiOnly = argc == 2 && (std::strcmp(argv[1], "--gui") == 0 || std::strcmp(argv[1], "--cli") == 0);
@@ -913,6 +916,7 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--version") == 0) mode = "version";
         else if (std::strcmp(arg, "--check-update") == 0) mode = "check-update";
         else if (std::strcmp(arg, "--update") == 0) mode = "update";
+        else if (std::strcmp(arg, "--rollback-update") == 0) mode = "rollback-update";
         else if (std::strcmp(arg, "--profile-save") == 0) {
             if (i + 1 >= argc) { std::printf("[!] --profile-save needs a name\n"); return 1; }
             profileSave = argv[++i];
@@ -1316,6 +1320,12 @@ int main(int argc, char** argv)
     if (!profileSave.empty()) return doProfileSave(profileSave, opt);
     if (!profileDelete.empty()) return doProfileDelete(profileDelete);
 
+    if (mode == "rollback-update") {
+        std::string message;
+        const bool ok = rollbackUpdate(message);
+        std::printf("[update] %s\n", message.c_str());
+        return ok ? 0 : 1;
+    }
     if (mode == "check-update" || mode == "update") {
         const UpdateInfo info = checkForUpdate();
         if (!info.checked) {
@@ -1325,6 +1335,10 @@ int main(int argc, char** argv)
         std::printf("[update] current %s, latest release %s\n", info.current.c_str(),
             info.latest.empty() ? "?" : info.latest.c_str());
         if (!info.available) {
+            if (!info.error.empty()) {
+                std::printf("[update] %s\n", info.error.c_str());
+                return 1;
+            }
             std::printf("[update] already up to date\n");
             return 0;
         }
