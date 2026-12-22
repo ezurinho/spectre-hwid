@@ -1,8 +1,26 @@
 # spectre
 
-[![Download spectre 1.68](https://img.shields.io/badge/Download-v1.68-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.69](https://img.shields.io/badge/Download-v1.69-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.69 changes
+
+- **Auto-rotate now runs by itself.** `spectre --rotate-run` checks the schedule and spoofs with a
+  new identity only when it is due. `spectre --rotate-task-install` adds a hidden Windows task
+  (`SpectreAutoRotate`) that runs it at logon and every hour. `--rotate-task-remove` deletes the
+  task and `--rotate-task-status` shows if it is installed. `--silent` keeps the scheduled run
+  quiet (no console window). The task keeps the `--profile` / `--only` switches you pass at install
+  time. The GUI Auto-rotate card has an **Install task** / **Remove task** button.
+- **Restore preview.** `spectre --restore --dry-run` compares the backup with the current values
+  and prints what restore would change (`would restore ...`, `would delete ...`,
+  `already original ...`) without writing anything.
+- **HTML audit report.** `spectre --audit-html report.html` writes one standalone page with the
+  realism score, the counts and both ID tables. Values are masked (first and last characters only),
+  the page has no scripts and loads nothing from the internet.
+- **Tests.** New pure tests cover the task XML and command line, the HTML report (escaping and
+  masking), the restore preview and the GUI task button. 2075 checks, 0 failures. Renders at
+  docs/renders/spectre-1.69-*.png.
 
 ## What 1.68 changes
 
@@ -662,8 +680,10 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 | Network history | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkList\Profiles`, `Signatures\Unmanaged`, `Signatures\Managed` | subkeys removed (SSID / gateway MAC / timestamps); the machine reconnects as a new network profile. Not restored by `--restore` |
 | Event logs | Application, System | `ClearEventLog` best effort (Security is skipped; it needs extra rights) |
 
-Options: `--profile full,quick,stealth,security,guard`, `--only registry,smbios,mac,volume,hostname`, `--dry-run`, `--traces`, `--new-identity`, `--tune-bounds`, `--guard`, `--cpu-id`, `--no-caches`.
-Read-only: `--list`, `--audit`, `--audit-json`, `--doctor`, `--verify`, `--backup-status`, `--rotate-status`.
+Options: `--profile full,quick,stealth,security,guard`, `--only registry,smbios,mac,volume,hostname`, `--dry-run`, `--traces`, `--new-identity`, `--tune-bounds`, `--guard`, `--cpu-id`, `--no-caches`, `--silent`.
+Auto-rotate: `--rotate-enable --rotate-hours N`, `--rotate-disable`, `--rotate-status`, `--rotate-run`, `--rotate-task-install`, `--rotate-task-remove`, `--rotate-task-status`.
+Restore preview: `--restore --dry-run` (reads only, writes nothing).
+Read-only: `--list`, `--audit`, `--audit-json`, `--audit-html FILE`, `--doctor`, `--verify`, `--backup-status`, `--rotate-status`.
 
 ## Safety
 
@@ -703,11 +723,12 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.68** (auto-update: signed checksums, GitHub digest, host allowlist, auto install in the GUI, `--rollback-update`, release workflow). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.69** (auto-rotate Windows task, restore preview, HTML audit report). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 1/2/3/4/11/17), the validator,
-  audit helpers, UUID v4/v5 shape and vectors, MAC OUI helpers, CHID derivation, serial/product-id
-  generators and hex encoding. They do not touch the registry or the real `%ProgramData%\Spectre`
-  folder: file-path tests run against a throwaway `SPECTRE_DATA_DIR` under `%TEMP%`.
+  audit helpers, the HTML report, the auto-rotate task XML, the restore preview, UUID v4/v5 shape
+  and vectors, MAC OUI helpers, CHID derivation, serial/product-id generators and hex encoding.
+  They do not touch the registry or the real `%ProgramData%\Spectre` folder: file-path tests run
+  against a throwaway `SPECTRE_DATA_DIR` under `%TEMP%`.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
-- Release assets are built by `.github/workflows/release.yml` on every `v*` tag: `spectre.exe`, `SHA256SUMS.txt` and the signed `SHA256SUMS.txt.sig`. The root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe` and the matching `docs/renders/spectre-1.68-*.png`).
-- Test count: `build\spectre-tests.exe` prints `2018 checks, 0 failures`.
+- Release assets are built by `.github/workflows/release.yml` on every `v*` tag: `spectre.exe`, `SHA256SUMS.txt` and the signed `SHA256SUMS.txt.sig`. The root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe` and the matching `docs/renders/spectre-1.69-*.png`).
+- Test count: `build\spectre-tests.exe` prints `2075 checks, 0 failures`.

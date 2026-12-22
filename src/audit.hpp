@@ -35,6 +35,9 @@ AuditCounts auditSummarize(const std::vector<AuditEntry>& entries);
 std::string auditSummaryLine(const AuditCounts& counts);
 // 1.13: JSON snapshot of the audit for scripts/tooling (label, value, present, userMode).
 std::string auditJson(const std::vector<AuditEntry>& entries);
+// 1.69: masked form of an id: first and last characters stay, the rest becomes
+// a bullet. Shared by the GUI "Copy masked IDs" button and the HTML report.
+std::string auditMaskId(const std::string& value);
 // 1.13: 0-100 realism score: how natural the user-mode IDs look. Penalises
 // all-zero GUIDs, "Default string" serials, placeholder memory serials and
 // blank user-mode fields (everything a spoofer should have replaced).
@@ -46,6 +49,10 @@ struct AuditScore {
 };
 AuditScore auditScore(const std::vector<AuditEntry>& entries);
 std::string auditScoreLine(const AuditScore& score);
+// 1.69: standalone HTML audit report for --audit-html FILE. Self-contained
+// (inline CSS, no scripts, no external files), values masked. Pure, tested.
+std::string auditHtmlReport(const std::vector<AuditEntry>& entries, const AuditScore& score,
+    const std::string& version, long long epoch);
 // 1.14: compare two audits entry by entry (before / after spoof).
 // kind: "same" | "changed" | "added" | "removed"; drift counts changed/added/removed.
 struct AuditDiffLine {

@@ -986,6 +986,120 @@ SpoofReport runRestore(Backup& backup)
     return report;
 }
 
+std::string restoreValuePreview(DWORD type, const std::vector<uint8_t>& bytes)
+{
+    if (type == 0) return "(not set)";
+    if (type == REG_SZ || type == REG_EXPAND_SZ) {
+        std::wstring text;
+        const size_t chars = bytes.size() / sizeof(wchar_t);
+        const wchar_t* raw = reinterpret_cast<const wchar_t*>(bytes.data());
+        for (size_t i = 0; i < chars && raw[i] != L'\0'; ++i) text.push_back(raw[i]);
+        std::string out = utf8(text);
+        if (out.empty()) return "(empty)";
+        if (out.size() > 64) out = out.substr(0, 61) + "...";
+        return out;
+    }
+    if (type == REG_DWORD && bytes.size() >= 4) {
+        uint32_t value = 0;
+        std::memcpy(&value, bytes.data(), sizeof(value));
+        return std::to_string(value);
+    }
+    if (type == REG_MULTI_SZ) {
+        std::string out;
+        const size_t chars = bytes.size() / sizeof(wchar_t);
+        const wchar_t* raw = reinterpret_cast<const wchar_t*>(bytes.data());
+        size_t pos = 0;
+        while (pos < chars && raw[pos] != L'\0') {
+            size_t stop = pos;
+            while (stop < chars && raw[stop] != L'\0') ++stop;
+            if (!out.empty()) out += " | ";
+            out += utf8(std::wstring(raw + pos, stop - pos));
+            pos = stop + 1;
+        }
+        if (out.empty()) return "(empty)";
+        if (out.size() > 64) out = out.substr(0, 61) + "...";
+        return out;
+    }
+    return std::to_string(bytes.size()) + " bytes";
+}
+
+SpoofReport previewRestore(Backup& backup)
+{
+    SpoofReport report;
+    if (!backup.exists()) {
+        report.failed.push_back("no backup found at " + backup.path());
+        return report;
+    }
+    backup.loadOrCreate();
+    for (const auto& entry : backup.data["registry"]) {
+        const HKEY root = rootFromName(widen(entry.value("root", "HKLM")));
+        const std::wstring path = widen(entry.value("path", ""));
+        const std::wstring name = widen(entry.value("name", ""));
+        const DWORD type = static_cast<DWORD>(entry.value("type", 0));
+        const std::vector<uint8_t> original = hexDecode(entry.value("data", ""));
+        const std::string label = entry.value("root", "") + "\\" + entry.value("path", "")
+            + "\\" + entry.value("name", "");
+        DWORD currentType = 0;
+        std::vector<uint8_t> current;
+        const bool exists = regRead(root, path, name, currentType, current);
+        if (type == 0) {
+            if (exists)
+                report.applied.push_back("would delete " + label + " (now "
+                    + restoreValuePreview(currentType, current) + ")");
+            else
+                report.skipped.push_back("already original " + label + " (not set)");
+            continue;
+        }
+        if (exists && currentType == type && current == original) {
+            report.skipped.push_back("already original " + label + ": "
+                + restoreValuePreview(type, original));
+        } else {
+            report.applied.push_back("would restore " + label + ": "
+                + (exists ? restoreValuePreview(currentType, current) : std::string("(not set)"))
+                + " -> " + restoreValuePreview(type, original));
+        }
+    }
+    for (const auto& entry : backup.data["boot_sectors"]) {
+        const std::string volume = entry.value("volume", "");
+        if (volume.empty()) continue;
+        const std::vector<uint8_t> sector = hexDecode(entry.value("sector", ""));
+        if (sector.size() < 0x4C) {
+            report.failed.push_back("restore volume " + volume + ": bad backup");
+            continue;
+        }
+        uint32_t originalSerial = 0;
+        std::memcpy(&originalSerial, sector.data() + 0x48, sizeof(originalSerial));
+        VolumeInfo current;
+        std::string error;
+        if (!readVolumeInfo(static_cast<wchar_t>(volume[0]), current, error)) {
+            report.failed.push_back("restore volume " + volume + ": " + error);
+            continue;
+        }
+        char before[16]{};
+        char after[16]{};
+        std::snprintf(before, sizeof(before), "%08X", current.serial);
+        std::snprintf(after, sizeof(after), "%08X", originalSerial);
+        if (current.serial == originalSerial)
+            report.skipped.push_back("already original volume " + volume + " serial " + before);
+        else
+            report.applied.push_back("would restore volume " + volume + " serial "
+                + std::string(before) + " -> " + after);
+    }
+    if (backup.hasHostname()) {
+        const std::string original = backup.data["hostname"].get<std::string>();
+        wchar_t current[MAX_COMPUTERNAME_LENGTH + 1]{};
+        DWORD size = MAX_COMPUTERNAME_LENGTH + 1;
+        const std::string now = GetComputerNameExW(ComputerNamePhysicalDnsHostname, current, &size)
+            ? utf8(std::wstring(current, size)) : std::string();
+        if (!now.empty() && _wcsicmp(widen(now).c_str(), widen(original).c_str()) == 0)
+            report.skipped.push_back("already original hostname " + now);
+        else
+            report.applied.push_back("would restore hostname "
+                + (now.empty() ? std::string("(unknown)") : now) + " -> " + original);
+    }
+    return report;
+}
+
 void printIdentifiers()
 {
     printValue("MachineGuid", HKEY_LOCAL_MACHINE, kCryptography, L"MachineGuid");

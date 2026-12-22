@@ -76,6 +76,7 @@ void usage()
         "  spectre --audit-stats           count, best, avg and last of the score history\n"
         "  spectre --audit-last [N]      the last N recorded runs, newest first (default 10)\n"
         "  spectre --audit-trend          score drift over the last 10 runs\n"
+        "  spectre --audit-html FILE      write the audit as a standalone HTML report (values masked)\n"
         "  spectre --spoof-report FILE  write the spoof report as JSON\n"
         "  spectre --history-streak     current/longest streak and active days over the run history\n"
         "  spectre --audit-save           save the current audit as the baseline --verify compares against\n"
@@ -115,6 +116,7 @@ void usage()
         "  spectre --profile-export FILE  write custom profiles (name|flags|description lines)\n"
         "  spectre --profile-import FILE  merge custom profiles from a --profile-export file\n"
         "  spectre --restore              put back everything from the backup\n"
+        "      --dry-run                  with --restore: show what would change, write nothing\n"
         "  spectre --backup-status        show backup size, checksum state and contents (--json for machine output)\n"
         "  spectre --doctor               preflight: elevation, data folder, backup, SMBIOS key, disk (--json supported)\n"
         "  spectre --history              show the last spoof/restore/clean runs (--json for machine output)\n"
@@ -122,6 +124,11 @@ void usage()
         "  spectre --rotate-enable --rotate-hours N   auto-rotate every N hours (6-72)\n"
         "  spectre --rotate-disable       turn auto-rotate off\n"
         "  spectre --rotate-status        show the auto-rotate schedule\n"
+        "  spectre --rotate-run           rotate now if auto-rotate is due (run by the Windows task)\n"
+        "  spectre --rotate-task-install  install the Windows task: runs --rotate-run at logon and every hour\n"
+        "  spectre --rotate-task-remove   remove the Windows task\n"
+        "  spectre --rotate-task-status   show if the Windows task is installed (--json supported)\n"
+        "  spectre --silent               no console window (for scheduled runs)\n"
         "  spectre --backup-save NAME     snapshot the current backup under a name\n"
         "  spectre --backup-list          list saved backup profiles\n"
         "  spectre --backup-restore NAME  copy a saved snapshot over backup.json and restore it\n"
@@ -289,7 +296,7 @@ SpoofOptions parseOnly(const std::string& list, bool& valid)
 }
 
 bool doSpoof(const SpoofOptions& opt, const std::string& label = "custom",
-             const std::string& reportFile = "")
+             const std::string& reportFile = "", const std::string& action = "spoof")
 {
     Backup backup;
     backup.loadOrCreate();
@@ -317,7 +324,7 @@ bool doSpoof(const SpoofOptions& opt, const std::string& label = "custom",
         }
     }
     if (!opt.dryRun) {
-        appendSpoofHistory(timestamp(), report.ok() ? "spoof" : "spoof-failed", label, "");
+        appendSpoofHistory(timestamp(), report.ok() ? action : action + "-failed", label, "");
         // 1.26: snapshot the audit right after a real spoof so --verify can
         // measure drift from the moment the spoof landed.
         if (report.ok()) {
@@ -368,7 +375,7 @@ bool doBackupStatus(bool jsonOut)
     return true;
 }
 
-bool doRestore(bool force)
+bool doRestore(bool force, bool dryRun = false)
 {
     Backup backup;
     if (!backup.exists()) {
@@ -380,6 +387,13 @@ bool doRestore(bool force)
         std::printf("[!] %s changed since Spectre wrote it (checksum mismatch).\n", backup.path().c_str());
         std::printf("    Restoring a modified backup can write wrong values. Run --backup-status, or use --restore --force.\n");
         return false;
+    }
+    if (dryRun) {
+        const SpoofReport preview = previewRestore(backup);
+        printReport("restore dry run", preview);
+        std::printf("\n[restore] dry run: %zu would change, %zu already original\n",
+            preview.applied.size(), preview.skipped.size());
+        return preview.ok();
     }
     const SpoofReport report = runRestore(backup);
     printReport("restore", report);
@@ -589,10 +603,12 @@ bool doRotateStatus(bool jsonOut)
     RotateConfig c;
     loadRotateConfigFile(c);
     const long long now = static_cast<long long>(std::time(nullptr));
-    if (jsonOut) std::printf("%s\n", rotateStatusJson(c, now).c_str());
+    const bool task = rotateTaskInstalled();
+    if (jsonOut) std::printf("%s\n", rotateStatusJson(c, now, task).c_str());
     else {
         std::printf("[rotate] %s\n", rotateStatusLine(c, now).c_str());
-        if (rotateDue(c, now)) std::printf("  a rotation is due - run --spoof --new-identity\n");
+        if (rotateDue(c, now)) std::printf("  a rotation is due - run --rotate-run (or --spoof --new-identity)\n");
+        std::printf("  windows task: %s\n", rotateTaskStatusLine(task).c_str());
     }
     return true;
 }
@@ -612,6 +628,37 @@ bool doRotateEnable(bool enabled, int hours)
     if (!enabled) c.intervalHours = 0;
     saveRotateConfigFile(c);
     std::printf("[rotate] %s\n", rotateStatusLine(c, static_cast<long long>(std::time(nullptr))).c_str());
+    if (enabled) std::printf("  run --rotate-task-install to run it on schedule (Windows Task Scheduler)\n");
+    return true;
+}
+
+bool doRotateTaskInstall(const std::string& extraArgs)
+{
+    std::string error;
+    if (!installRotateTask(extraArgs, error)) {
+        std::printf("[rotate-task] %s\n", error.c_str());
+        return false;
+    }
+    std::printf("[rotate-task] installed %s: runs at logon and every hour\n", rotateTaskName().c_str());
+    RotateConfig c;
+    loadRotateConfigFile(c);
+    if (!c.enabled || c.intervalHours <= 0)
+        std::printf("  note: auto-rotate is off - turn it on with --rotate-enable --rotate-hours N\n");
+    return true;
+}
+
+bool doRotateTaskRemove()
+{
+    if (!rotateTaskInstalled()) {
+        std::printf("[rotate-task] %s is not installed\n", rotateTaskName().c_str());
+        return true;
+    }
+    std::string error;
+    if (!removeRotateTask(error)) {
+        std::printf("[rotate-task] %s\n", error.c_str());
+        return false;
+    }
+    std::printf("[rotate-task] removed %s\n", rotateTaskName().c_str());
     return true;
 }
 
@@ -784,14 +831,21 @@ int main(int argc, char** argv)
     recoverInterruptedUpdate();
     // 1.12: double-clicking the exe (no arguments) opens the GUI directly.
     if (argc <= 1) return runGui();
+    bool silentRun = false;
+    for (int i = 1; i < argc; ++i)
+        if (std::strcmp(argv[i], "--silent") == 0) silentRun = true;
     const bool guiOnly = argc == 2 && (std::strcmp(argv[1], "--gui") == 0 || std::strcmp(argv[1], "--cli") == 0);
-    attachConsole(!guiOnly);
+    attachConsole(!guiOnly && !silentRun);
     SetConsoleOutputCP(CP_UTF8);
     std::setvbuf(stdout, nullptr, _IONBF, 0);
 
     std::string auditExportPath; // 1.59
     size_t auditLastN = 10; // 1.62
     std::string spoofReportFile; // 1.65
+    std::string auditHtmlPath; // 1.69
+    bool flagRotateTaskInstall = false; // 1.69
+    bool flagRotateTaskRemove = false; // 1.69
+    bool flagRotateTaskStatus = false; // 1.69
 
     std::string mode;
     SpoofOptions opt;
@@ -847,6 +901,11 @@ int main(int argc, char** argv)
         }
         else if (std::strcmp(arg, "--audit-stats") == 0) mode = "audit-stats"; // 1.61
         else if (std::strcmp(arg, "--audit-trend") == 0) mode = "audit-trend"; // 1.63
+        else if (std::strcmp(arg, "--audit-html") == 0) { // 1.69
+            if (i + 1 >= argc) { std::printf("[!] --audit-html needs a file path\n"); return 1; }
+            auditHtmlPath = argv[++i];
+            mode = "audit-html";
+        }
         else if (std::strcmp(arg, "--audit-last") == 0) {
             // 1.62: an optional count rides the flag; a following non-number
             // (or nothing) keeps the default.
@@ -886,6 +945,11 @@ int main(int argc, char** argv)
             rotateHours = std::atoi(argv[++i]);
         }
         else if (std::strcmp(arg, "--rotate-status") == 0) mode = "rotate-status";
+        else if (std::strcmp(arg, "--rotate-run") == 0) mode = "rotate-run"; // 1.69
+        else if (std::strcmp(arg, "--rotate-task-install") == 0) flagRotateTaskInstall = true; // 1.69
+        else if (std::strcmp(arg, "--rotate-task-remove") == 0) flagRotateTaskRemove = true; // 1.69
+        else if (std::strcmp(arg, "--rotate-task-status") == 0) flagRotateTaskStatus = true; // 1.69
+        else if (std::strcmp(arg, "--silent") == 0) silentRun = true; // 1.69
         else if (std::strcmp(arg, "--watch-interval") == 0) {
             if (i + 1 >= argc) { std::printf("[!] --watch-interval needs seconds (30-3600)\n"); return 1; }
             watchInterval = std::atoi(argv[++i]);
@@ -1015,6 +1079,17 @@ int main(int argc, char** argv)
     if (flagTuneBounds) opt.tuneBounds = true;
     if (flagGuard) { opt.guard = true; opt.tuneBounds = true; }
 
+    // 1.69: the same switches ride into the Windows auto-rotate task.
+    std::string taskArgs;
+    if (hasOnly) taskArgs += " --only " + onlyList;
+    else if (!profile.empty()) taskArgs += " --profile " + profile;
+    if (opt.hostname) taskArgs += " --hostname";
+    if (opt.traces) taskArgs += " --traces";
+    if (opt.smbiosProcessorId) taskArgs += " --cpu-id";
+    if (!opt.cleanCaches) taskArgs += " --no-caches";
+    if (opt.tuneBounds) taskArgs += " --tune-bounds";
+    if (opt.guard) taskArgs += " --guard";
+
     if (mode == "version") {
         std::printf("spectre %s\n", versionString());
         return 0;
@@ -1036,6 +1111,28 @@ int main(int argc, char** argv)
     if (mode == "audit-json") {
         const std::vector<AuditEntry> entries = collectAudit();
         std::printf("%s", auditJson(entries).c_str());
+        return 0;
+    }
+    if (mode == "audit-html") { // 1.69: standalone HTML report, values masked
+        const std::vector<AuditEntry> entries = collectAudit();
+        const AuditScore score = auditScore(entries);
+        const std::string html = auditHtmlReport(entries, score, versionString(),
+            static_cast<long long>(std::time(nullptr)));
+        const std::filesystem::path outPath = std::filesystem::absolute(widen(auditHtmlPath));
+        ensureDir(outPath.parent_path().string());
+        std::ofstream out(widen(auditHtmlPath), std::ios::binary | std::ios::trunc);
+        if (!out) {
+            std::printf("[audit-html] cannot write %s\n", auditHtmlPath.c_str());
+            return 1;
+        }
+        out << html;
+        out.close();
+        if (!out) {
+            std::printf("[audit-html] cannot write %s\n", auditHtmlPath.c_str());
+            return 1;
+        }
+        std::printf("[audit-html] written to %s (score %d/100, %s)\n",
+            auditHtmlPath.c_str(), score.score, score.verdict.c_str());
         return 0;
     }
     // 1.27: baseline without spoofing. Writes the same audit-last.json file a
@@ -1431,6 +1528,42 @@ int main(int argc, char** argv)
         return doVerify(flagJson) ? 0 : 3;
     }
     if (mode == "rotate-status") return doRotateStatus(flagJson) ? 0 : 1;
+    if (mode == "rotate-run") { // 1.69: what the Windows task runs every hour
+        RotateConfig c;
+        loadRotateConfigFile(c);
+        const long long now = static_cast<long long>(std::time(nullptr));
+        if (!c.enabled || c.intervalHours <= 0) {
+            std::printf("[rotate] %s\n", rotateStatusLine(c, now).c_str());
+            return 0;
+        }
+        if (!rotateDue(c, now)) {
+            std::printf("[rotate] not due yet: %s\n", rotateStatusLine(c, now).c_str());
+            return 0;
+        }
+        if (!requireAdmin(argc, argv)) return isAdmin() ? 1 : 0;
+        opt.newIdentity = true;
+        const bool ok = doSpoof(opt, !profile.empty() ? profile : (hasOnly ? "custom" : "all"),
+            "", "rotate");
+        if (opt.dryRun) std::printf("[rotate] dry run - nothing written\n");
+        else std::printf("[rotate] %s\n", ok ? "done - identity rotated" : "failed");
+        return ok ? 0 : 1;
+    }
+    if (flagRotateTaskStatus) {
+        const bool installed = rotateTaskInstalled();
+        if (flagJson)
+            std::printf("%s\n", jsonObject({{"command", "rotate-task-status"},
+                {"task", rotateTaskName()}, {"installed", installed ? "true" : "false"}}).c_str());
+        else
+            std::printf("[rotate-task] %s: %s\n", rotateTaskName().c_str(),
+                rotateTaskStatusLine(installed).c_str());
+        return 0;
+    }
+    if (flagRotateTaskInstall || flagRotateTaskRemove) {
+        if (!requireAdmin(argc, argv)) return isAdmin() ? 1 : 0;
+        if (flagRotateTaskInstall) return doRotateTaskInstall(taskArgs) ? 0 : 1;
+        return doRotateTaskRemove() ? 0 : 1;
+    }
+    if (mode == "restore" && flagDryRun) return doRestore(flagForce, true) ? 0 : 1; // 1.69
     if (flagRotateEnable || flagRotateDisable) return doRotateEnable(flagRotateEnable, rotateHours) ? 0 : 1;
     if (mode == "backup-list") return doBackupList(flagJson) ? 0 : 1;
     if (!backupSaveName.empty()) return doBackupSave(backupSaveName) ? 0 : 1;

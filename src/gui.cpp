@@ -66,6 +66,7 @@ constexpr int kIdReport = 136; // 1.54: copy a plain-text bug report to the clip
 constexpr int kIdAccent = 137; // 1.55: fixed accent preset cycle (used when RGB is off)
 constexpr int kIdMaskedIds = 138; // 1.56: copy masked hardware ids (first/last characters only)
 constexpr int kIdSaveReport = 139; // 1.57: save the bug report as spectre-report-<stamp>.txt
+constexpr int kIdRotateTask = 140; // 1.69: install / remove the Windows auto-rotate task
 constexpr int kIdSlotCombo = 126;
 constexpr int kIdSlotSave = 127;
 constexpr int kIdSlotRestore = 128;
@@ -231,6 +232,7 @@ struct GuiState {
     HWND rotateHours = nullptr;
     HWND btnRotateNow = nullptr;
     HWND rotateStatus = nullptr;
+    HWND btnRotateTask = nullptr; // 1.69: install / remove the Windows task
     HWND btnVerifyNow = nullptr; // 1.28
     HWND verifyStatus = nullptr; // 1.28
     HWND btnExportCsv = nullptr; // 1.29
@@ -431,7 +433,7 @@ void applyFonts(HWND hwnd, GuiState& state)
         state.btnSpoof, state.btnPreview, state.btnClean, state.btnRestore,
         state.btnRefresh, state.btnUpdate, state.btnUpdateApply,
         state.btnCopyLog, state.btnReport, state.btnMasked, state.btnSaveLog, state.btnSaveReport, state.btnElevate, state.btnExit,
-        state.rotateToggle, state.rotateHours, state.btnRotateNow, state.rotateStatus,
+        state.rotateToggle, state.rotateHours, state.btnRotateNow, state.btnRotateTask, state.rotateStatus,
         state.slotCombo, state.btnSlotSave, state.btnSlotRestore, state.btnSlotDelete, state.slotStatus,
         state.btnMode, state.btnRgb, state.btnTheme, state.btnAccent, state.btnStream,
         state.btnVerifyNow, state.btnExportCsv, state.btnDoctor, state.verifyStatus
@@ -640,6 +642,10 @@ void refreshRotateStatus(GuiState& state)
     }
     SetWindowTextW(state.rotateStatus, toWide(text).c_str());
     InvalidateRect(state.rotateStatus, nullptr, FALSE);
+    if (state.btnRotateTask) {
+        SetWindowTextW(state.btnRotateTask, rotateTaskInstalled() ? L"Remove task" : L"Install task");
+        InvalidateRect(state.btnRotateTask, nullptr, FALSE);
+    }
 }
 
 void refreshVerifyStatus(GuiState& state)
@@ -2049,6 +2055,7 @@ void updateSummaryAndControls(HWND hwnd, GuiState& state)
     show(state.rotateToggle, adv);
     show(state.rotateHours, adv);
     show(state.btnRotateNow, adv);
+    show(state.btnRotateTask, adv);
     show(state.rotateStatus, adv);
     show(state.btnVerifyNow, adv); // 1.28
     show(state.verifyStatus, adv); // 1.28
@@ -2232,10 +2239,10 @@ void runAction(HWND hwnd, GuiState& state, const std::string& kind)
         for (const std::string& line : report.skipped) appendLog(state.log, "  . " + line);
         for (const std::string& line : report.failed) appendLog(state.log, "  ! " + line);
         if (!report.ok()) {
-            appendSpoofHistory(timestamp(), "spoof-failed", entry->name, "");
+            appendSpoofHistory(timestamp(), "rotate-failed", entry->name, "");
         } else {
             appendLog(state.log, "[i] original values saved to " + backup.path());
-            appendSpoofHistory(timestamp(), "spoof", entry->name, "");
+            appendSpoofHistory(timestamp(), "rotate", entry->name, "");
             ensureDir(dataDir());
             std::ofstream snapshot(widen(dataDir() + "\\audit-last.json"), std::ios::binary | std::ios::trunc);
             if (snapshot) snapshot << auditJson(collectAudit());
@@ -2373,6 +2380,8 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         state->btnRotateNow = make(L"BUTTON", L"Rotate now",
             BS_OWNERDRAW | WS_TABSTOP, kIdRotateNow);
         state->rotateStatus = make(L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE | SS_ENDELLIPSIS, kIdRotateStatus);
+        state->btnRotateTask = make(L"BUTTON", L"Install task",
+            BS_OWNERDRAW | WS_TABSTOP, kIdRotateTask);
         // 1.28: verify panel.
         state->btnVerifyNow = make(L"BUTTON", L"Verify now",
             BS_OWNERDRAW | WS_TABSTOP, kIdVerifyNow);
@@ -3068,6 +3077,29 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 c.intervalHours = 0;
             }
             saveRotateConfigFile(c);
+            if (c.enabled && !rotateTaskInstalled())
+                appendLog(state->log, "[i] auto-rotate on - Install task runs it in the background");
+            refreshRotateStatus(*state);
+            return 0;
+        }
+        if (id == kIdRotateTask) {
+            std::string error;
+            if (rotateTaskInstalled()) {
+                if (removeRotateTask(error))
+                    appendLog(state->log, "[rotate-task] removed Windows task " + rotateTaskName());
+                else
+                    appendLog(state->log, "[!] " + error);
+            } else if (!state->adminFlag) {
+                appendLog(state->log, "[!] run as administrator to install the Windows task");
+            } else if (installRotateTask("", error)) {
+                appendLog(state->log, "[rotate-task] installed: runs at logon and every hour");
+                RotateConfig taskConfig;
+                loadRotateConfigFile(taskConfig);
+                if (!taskConfig.enabled || taskConfig.intervalHours <= 0)
+                    appendLog(state->log, "[i] auto-rotate is off - turn it on so the task does something");
+            } else {
+                appendLog(state->log, "[!] " + error);
+            }
             refreshRotateStatus(*state);
             return 0;
         }
@@ -3670,23 +3702,29 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         const int innerW = w - innerPad * 2;
         int cy = vy + cardHeader;
         const int rowH = S(scale, 30);
+        const int taskW = S(scale, 120);
         if (narrow) {
             placeBody(state.rotateToggle, innerX, cy, innerW, S(scale, 26));
             cy += S(scale, 26) + gap;
             const int comboW = S(scale, 104);
             placeBody(state.rotateHours, innerX, cy, comboW, rowH);
             placeBody(state.btnRotateNow, innerX + comboW + gap, cy, innerW - comboW - gap, rowH);
+            cy += rowH + gap;
+            placeBody(state.btnRotateTask, innerX, cy, innerW, rowH);
             cy += rowH + S(scale, 8);
+            placeBody(state.rotateStatus, innerX, cy, innerW, S(scale, 16));
+            cy += S(scale, 16) + cardBottom;
         } else {
             const int comboW = S(scale, 104);
             const int btnW = S(scale, 120);
             placeBody(state.rotateToggle, innerX, cy + S(scale, 2), innerW - comboW - btnW - gap * 2, S(scale, 26));
             placeBody(state.rotateHours, innerX + innerW - btnW - gap - comboW, cy, comboW, rowH);
             placeBody(state.btnRotateNow, innerX + innerW - btnW, cy, btnW, rowH);
-            cy += rowH + S(scale, 8);
+            cy += rowH + gap;
+            placeBody(state.btnRotateTask, innerX, cy, taskW, rowH);
+            placeBody(state.rotateStatus, innerX + taskW + gap, cy, innerW - taskW - gap, rowH);
+            cy += rowH + cardBottom;
         }
-        placeBody(state.rotateStatus, innerX, cy, innerW, S(scale, 16));
-        cy += S(scale, 16) + cardBottom;
         addCard(x, vy, w, cy - vy, L"Auto-rotate", L"");
         return cy - vy;
     };
@@ -3910,6 +3948,7 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         hide(state.rotateToggle);
         hide(state.rotateHours);
         hide(state.btnRotateNow);
+        hide(state.btnRotateTask);
         hide(state.rotateStatus);
         hide(state.btnVerifyNow);
         hide(state.verifyStatus);
@@ -4035,7 +4074,7 @@ std::vector<int> guiControlIds()
         kIdProfile, kIdDryRun, kIdSpoof, kIdClean, kIdRestore, kIdRefresh, kIdExit,
         kIdLog, kIdSummary, kIdAdmin, kIdUpdate, kIdElevate, kIdCopyLog, kIdReport, kIdMaskedIds, kIdSaveLog, kIdSaveReport,
         kIdPreview, kIdUpdateApply, kIdTitle, kIdProfileLabel, kIdMode, kIdRgb, kIdTheme,
-        kIdRotateToggle, kIdRotateHours, kIdRotateNow, kIdRotateStatus,
+        kIdRotateToggle, kIdRotateHours, kIdRotateNow, kIdRotateStatus, kIdRotateTask,
         kIdVerifyNow, kIdVerifyStatus, kIdExportCsv, kIdDoctor, kIdStream, kIdAccent,
         kIdSlotCombo, kIdSlotSave, kIdSlotRestore, kIdSlotDelete, kIdSlotStatus
     };
@@ -4180,29 +4219,7 @@ std::string guiReportSavePath(const std::string& dir, const std::string& stamp)
 // carries a full serial. Non-ASCII bytes fold to '?'.
 std::string guiMaskId(const std::string& value)
 {
-    static const char* kMask = "\xE2\x80\xA2"; // U+2022 bullet
-    std::vector<std::pair<char, bool>> chars; // kept character + is alphanumeric
-    size_t n = 0;
-    for (unsigned char ch : value) {
-        const bool alnum = (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
-        if (alnum) { chars.push_back({ static_cast<char>(ch), true }); ++n; }
-        else if (ch >= 0x20 && ch < 0x7F) chars.push_back({ static_cast<char>(ch), false });
-        else chars.push_back({ '?', false });
-    }
-    size_t head = 0, tail = 0;
-    if (n >= 9) { head = 4; tail = 4; }
-    else if (n >= 5) { head = 2; tail = 2; }
-    else if (n >= 3) { head = 1; tail = 0; } // tiny ids: 1 or 2 characters hide whole
-    std::string out;
-    out.reserve(chars.size() * 2);
-    size_t ordinal = 0;
-    for (const auto& c : chars) {
-        if (!c.second) { out += c.first; continue; }
-        const bool visible = ordinal < head || (tail > 0 && ordinal >= n - tail);
-        out += visible ? std::string(1, c.first) : std::string(kMask);
-        ++ordinal;
-    }
-    return out;
+    return auditMaskId(value);
 }
 
 namespace {
@@ -4388,6 +4405,7 @@ int guiRunTone(const std::string& action)
     if (action.find("failed") != std::string::npos) return GuiToneDanger;
     if (action == "restore") return GuiToneSuccess;
     if (action == "spoof") return GuiToneAccent;
+    if (action == "rotate") return GuiToneAccent;
     if (action == "clean") return GuiToneWarning;
     return GuiToneMuted;
 }

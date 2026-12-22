@@ -1451,7 +1451,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.68");
+    CHECK(std::string(versionString()) == "1.69");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -2341,6 +2341,169 @@ int main()
         CHECK(names[5] == "spectre-1.53-1440x900-simple-accent.bmp");
         for (const std::string& n : names) CHECK(n.find("133") == std::string::npos);
         CHECK(guiRenderNames(versionString())[0].find(std::string("-") + versionString() + "-") != std::string::npos);
+    }
+
+    // 1.69: auto-rotate task builders (pure).
+    {
+        CHECK(rotateTaskName() == "SpectreAutoRotate");
+        CHECK(rotateTaskCommandLine("C:\\Apps\\spectre.exe")
+            == "\"C:\\Apps\\spectre.exe\" --rotate-run --silent");
+        CHECK(rotateTaskCommandLine("C:\\Apps\\spectre.exe", "--profile stealth")
+            == "\"C:\\Apps\\spectre.exe\" --rotate-run --silent --profile stealth");
+        const std::string xml = rotateTaskXml("C:\\Program Files\\Spectre & Co\\spectre.exe",
+            "PC\\user<1>", "--profile stealth");
+        CHECK(xml.rfind("<?xml version=\"1.0\" encoding=\"UTF-16\"?>", 0) == 0);
+        CHECK(xml.find("<LogonTrigger>") != std::string::npos);
+        CHECK(xml.find("<Interval>PT1H</Interval>") != std::string::npos);
+        CHECK(xml.find("<RunLevel>HighestAvailable</RunLevel>") != std::string::npos);
+        CHECK(xml.find("<Hidden>true</Hidden>") != std::string::npos);
+        CHECK(xml.find("<LogonType>InteractiveToken</LogonType>") != std::string::npos);
+        CHECK(xml.find("C:\\Program Files\\Spectre &amp; Co\\spectre.exe") != std::string::npos);
+        CHECK(xml.find("PC\\user&lt;1&gt;") != std::string::npos);
+        CHECK(xml.find("<Arguments>--rotate-run --silent --profile stealth</Arguments>") != std::string::npos);
+        CHECK(xml.find("<WorkingDirectory>C:\\Program Files\\Spectre &amp; Co</WorkingDirectory>") != std::string::npos);
+        CHECK(rotateTaskStatusLine(true) == "installed");
+        CHECK(rotateTaskStatusLine(false) == "not installed");
+        RotateConfig on;
+        on.enabled = true;
+        on.intervalHours = 6;
+        on.lastEpoch = 100;
+        CHECK(rotateStatusJson(on, 100, true).find("\"task\":\"installed\"") != std::string::npos);
+        CHECK(rotateStatusJson(on, 100).find("\"task\":\"not installed\"") != std::string::npos);
+    }
+
+    // 1.69: shared id mask + standalone HTML audit report (pure).
+    {
+        const std::string bullet = "\xE2\x80\xA2";
+        CHECK(auditMaskId("a1b2c3d4-e5f6-7890-abcd-ef1234567890")
+            == guiMaskId("a1b2c3d4-e5f6-7890-abcd-ef1234567890"));
+        CHECK(auditMaskId("ABC123") == "AB" + bullet + bullet + "23");
+        std::vector<AuditEntry> entries = {
+            { "registry MachineGuid", "a1b2c3d4-e5f6-7890-abcd-ef1234567890", true },
+            { "smbios System Serial", "ABC123456789", true },
+            { "Hostname", "", false },
+            { "disk0 serial", "DISK-SERIAL-123456", true },
+            { "TPM EK <bad> & \"x\"", "<script>alert(1)</script>", true },
+        };
+        const AuditScore score = auditScore(entries);
+        const std::string html = auditHtmlReport(entries, score, "1.69", 1766400000LL);
+        CHECK(html.rfind("<!DOCTYPE html>", 0) == 0);
+        CHECK(html.find("<title>spectre audit report</title>") != std::string::npos);
+        CHECK(html.find("version 1.69") != std::string::npos);
+        CHECK(html.find("2025-12-22") != std::string::npos);
+        CHECK(html.find("User-mode IDs") != std::string::npos);
+        CHECK(html.find("Hardware IDs") != std::string::npos);
+        CHECK(html.find("Realism score") != std::string::npos);
+        CHECK(html.find("a1b2" + bullet + bullet) != std::string::npos);
+        CHECK(html.find("ef1234567890") == std::string::npos);
+        CHECK(html.find("ABC123456789") == std::string::npos);
+        CHECK(html.find("DISK-SERIAL-123456") == std::string::npos);
+        CHECK(html.find("<script") == std::string::npos);
+        CHECK(html.find("<bad>") == std::string::npos);
+        CHECK(html.find("&lt;bad&gt; &amp; &quot;x&quot;") != std::string::npos);
+        CHECK(html.find("&lt;") != std::string::npos);
+        CHECK(html.find("http://") == std::string::npos);
+        CHECK(html.find("https://") == std::string::npos);
+        CHECK(html.find("(not set)") != std::string::npos);
+        const std::string empty = auditHtmlReport({}, auditScore({}), "1.69", 0);
+        CHECK(empty.find("no entries") != std::string::npos);
+        CHECK(empty.find("clean") != std::string::npos);
+    }
+
+    // 1.69: restore preview value text + dry-run preview (read-only).
+    {
+        auto utf16 = [](const std::wstring& text) {
+            std::vector<uint8_t> bytes;
+            for (wchar_t ch : text) {
+                bytes.push_back(static_cast<uint8_t>(ch & 0xFF));
+                bytes.push_back(static_cast<uint8_t>((ch >> 8) & 0xFF));
+            }
+            bytes.push_back(0);
+            bytes.push_back(0);
+            return bytes;
+        };
+        CHECK(restoreValuePreview(0, {}) == "(not set)");
+        CHECK(restoreValuePreview(REG_SZ, utf16(L"hello")) == "hello");
+        CHECK(restoreValuePreview(REG_SZ, utf16(L"")) == "(empty)");
+        const std::string longText(80, 'x');
+        CHECK(restoreValuePreview(REG_SZ, utf16(widen(longText))).size() == 64);
+        const std::vector<uint8_t> dword = { 0x2A, 0x00, 0x00, 0x00 };
+        CHECK(restoreValuePreview(REG_DWORD, dword) == "42");
+        CHECK(restoreValuePreview(REG_MULTI_SZ, utf16(std::wstring(L"one\0two", 7))) == "one | two");
+        CHECK(restoreValuePreview(REG_BINARY, { 1, 2, 3 }) == "3 bytes");
+
+        wchar_t hostBuf[MAX_COMPUTERNAME_LENGTH + 1]{};
+        DWORD hostLen = MAX_COMPUTERNAME_LENGTH + 1;
+        const std::string host = GetComputerNameExW(ComputerNamePhysicalDnsHostname, hostBuf, &hostLen)
+            ? utf8(std::wstring(hostBuf, hostLen)) : std::string();
+        nlohmann::json backupJson;
+        backupJson["version"] = 1;
+        backupJson["created"] = "20261222-120000";
+        backupJson["registry"] = nlohmann::json::array({
+            { {"root", "HKLM"}, {"path", "SOFTWARE\\SpectreTests\\NoSuchKey"},
+              {"name", "Fake"}, {"type", static_cast<int>(REG_SZ)},
+              {"data", hexEncode(utf16(L"ORIG"))} },
+            { {"root", "HKLM"}, {"path", "SOFTWARE\\Microsoft\\Cryptography"},
+              {"name", "MachineGuid"}, {"type", 0}, {"data", ""} },
+        });
+        backupJson["boot_sectors"] = nlohmann::json::array();
+        backupJson["hostname"] = host;
+        const std::string backupPath = dataDir() + "\\backup.json";
+        {
+            std::error_code ec;
+            std::filesystem::remove(std::filesystem::path(widen(dataDir() + "\\restore-last.txt")), ec);
+            std::ofstream out(widen(backupPath), std::ios::binary | std::ios::trunc);
+            out << backupJson.dump(2);
+        }
+        Backup backup;
+        CHECK(backup.exists());
+        const SpoofReport preview = previewRestore(backup);
+        CHECK(preview.ok());
+        bool sawRestore = false, sawDelete = false, sawHost = false;
+        for (const std::string& line : preview.applied) {
+            if (line.find("would restore HKLM\\SOFTWARE\\SpectreTests\\NoSuchKey\\Fake") == 0
+                && line.find("-> ORIG") != std::string::npos) sawRestore = true;
+            if (line.find("would delete HKLM\\SOFTWARE\\Microsoft\\Cryptography\\MachineGuid") == 0)
+                sawDelete = true;
+        }
+        for (const std::string& line : preview.skipped)
+            if (line.find("already original hostname") == 0) sawHost = true;
+        CHECK(sawRestore);
+        CHECK(sawDelete);
+        CHECK(sawHost);
+        {
+            std::ifstream in(widen(backupPath), std::ios::binary);
+            std::stringstream buf;
+            buf << in.rdbuf();
+            CHECK(buf.str() == backupJson.dump(2));
+        }
+        {
+            std::ifstream stamp(widen(dataDir() + "\\restore-last.txt"));
+            CHECK(!stamp.good());
+        }
+        backupJson["hostname"] = "OTHER-PC-1234";
+        {
+            std::ofstream out(widen(backupPath), std::ios::binary | std::ios::trunc);
+            out << backupJson.dump(2);
+        }
+        Backup backup2;
+        const SpoofReport preview2 = previewRestore(backup2);
+        bool sawHostChange = false;
+        for (const std::string& line : preview2.applied)
+            if (line.find("would restore hostname") != std::string::npos
+                && line.find("-> OTHER-PC-1234") != std::string::npos) sawHostChange = true;
+        CHECK(sawHostChange);
+        std::error_code ec;
+        std::filesystem::remove(std::filesystem::path(widen(backupPath)), ec);
+        std::filesystem::remove(std::filesystem::path(widen(backupPath + ".sha256")), ec);
+    }
+
+    // 1.69: GUI task button id + rotate run tone.
+    {
+        const std::vector<int> ids = guiControlIds();
+        CHECK(std::find(ids.begin(), ids.end(), 140) != ids.end()); // kIdRotateTask
+        CHECK(guiRunTone("rotate") == GuiToneAccent);
+        CHECK(guiRunTone("rotate-failed") == GuiToneDanger);
     }
 
     restoreDataDir();

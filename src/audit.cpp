@@ -1,6 +1,7 @@
 #include "audit.hpp"
 
 #include <cstdio>
+#include <ctime>
 #include <sstream>
 
 namespace spectre {
@@ -384,6 +385,159 @@ std::vector<std::string> auditHistoryTailLines(const std::vector<AuditHistoryEnt
                         "  " + e.verdict);
     }
     return lines;
+}
+
+std::string auditMaskId(const std::string& value)
+{
+    static const char* kMask = "\xE2\x80\xA2"; // U+2022 bullet
+    std::vector<std::pair<char, bool>> chars; // kept character + is alphanumeric
+    size_t n = 0;
+    for (unsigned char ch : value) {
+        const bool alnum = (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+        if (alnum) { chars.push_back({ static_cast<char>(ch), true }); ++n; }
+        else if (ch >= 0x20 && ch < 0x7F) chars.push_back({ static_cast<char>(ch), false });
+        else chars.push_back({ '?', false });
+    }
+    size_t head = 0, tail = 0;
+    if (n >= 9) { head = 4; tail = 4; }
+    else if (n >= 5) { head = 2; tail = 2; }
+    else if (n >= 3) { head = 1; tail = 0; } // tiny ids: 1 or 2 characters hide whole
+    std::string out;
+    out.reserve(chars.size() * 2);
+    size_t ordinal = 0;
+    for (const auto& c : chars) {
+        if (!c.second) { out += c.first; continue; }
+        const bool visible = ordinal < head || (tail > 0 && ordinal >= n - tail);
+        out += visible ? std::string(1, c.first) : std::string(kMask);
+        ++ordinal;
+    }
+    return out;
+}
+
+namespace {
+
+std::string htmlEscape(const std::string& text)
+{
+    std::string out;
+    out.reserve(text.size() + 16);
+    for (char c : text) {
+        switch (c) {
+        case '&': out += "&amp;"; break;
+        case '<': out += "&lt;"; break;
+        case '>': out += "&gt;"; break;
+        case '"': out += "&quot;"; break;
+        case '\'': out += "&#39;"; break;
+        default: out += c; break;
+        }
+    }
+    return out;
+}
+
+std::string utcStamp(long long epoch)
+{
+    const std::time_t t = static_cast<std::time_t>(epoch);
+    std::tm tm{};
+    if (gmtime_s(&tm, &t) != 0) return "unknown time";
+    char buf[32]{};
+    std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M UTC", &tm);
+    return buf;
+}
+
+void htmlRow(std::ostringstream& out, const AuditEntry& entry)
+{
+    const bool missing = !entry.present || auditValueMissing(entry.value);
+    out << "      <tr><td>" << htmlEscape(entry.label) << "</td>"
+        << "<td class=\"val" << (missing ? " missing" : "") << "\">"
+        << (missing ? std::string("(not set)") : htmlEscape(auditMaskId(entry.value)))
+        << "</td><td class=\"state\"><span class=\"dot " << (missing ? "off" : "on") << "\"></span>"
+        << (missing ? "missing" : "set") << "</td></tr>\n";
+}
+
+} // namespace
+
+std::string auditHtmlReport(const std::vector<AuditEntry>& entries, const AuditScore& score,
+    const std::string& version, long long epoch)
+{
+    const AuditCounts counts = auditSummarize(entries);
+    const std::string verdictClass = score.verdict == "clean" ? "good"
+        : (score.verdict == "mixed" ? "warn" : "bad");
+    int scoreValue = score.score;
+    if (scoreValue < 0) scoreValue = 0;
+    if (scoreValue > 100) scoreValue = 100;
+    const std::string safeVersion = version.empty() ? "?" : htmlEscape(version);
+    std::ostringstream out;
+    out << "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
+        << "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+        << "<title>spectre audit report</title>\n<style>\n"
+        << ":root { color-scheme: dark; }\n"
+        << "* { box-sizing: border-box; }\n"
+        << "body { margin: 0; background: #0a0e13; color: #e6edf3; font: 15px/1.5 \"Segoe UI\", system-ui, -apple-system, sans-serif; }\n"
+        << ".wrap { max-width: 920px; margin: 0 auto; padding: 32px 20px 48px; }\n"
+        << "header { display: flex; align-items: center; gap: 14px; margin-bottom: 24px; }\n"
+        << ".mark { width: 42px; height: 42px; border-radius: 13px; background: linear-gradient(135deg, #3ddc97, #1f9d6b); color: #06130d; font-weight: 800; font-size: 22px; display: grid; place-items: center; }\n"
+        << ".word { font-size: 22px; font-weight: 700; letter-spacing: 0.16em; }\n"
+        << ".sub { color: #8b98a5; font-size: 13px; }\n"
+        << ".card { background: #111821; border: 1px solid #1e2933; border-radius: 16px; padding: 20px 22px; margin-bottom: 18px; }\n"
+        << ".score { display: flex; flex-wrap: wrap; align-items: center; gap: 22px; }\n"
+        << ".big { font-size: 46px; font-weight: 700; line-height: 1; }\n"
+        << ".big small { font-size: 18px; color: #8b98a5; font-weight: 500; }\n"
+        << ".chip { display: inline-block; padding: 4px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; }\n"
+        << ".chip.good { background: rgba(61,220,151,0.14); color: #3ddc97; }\n"
+        << ".chip.warn { background: rgba(251,191,36,0.14); color: #fbbf24; }\n"
+        << ".chip.bad { background: rgba(248,113,113,0.14); color: #f87171; }\n"
+        << ".bar { height: 8px; border-radius: 999px; background: #1b2530; overflow: hidden; margin-top: 14px; }\n"
+        << ".bar span { display: block; height: 100%; background: linear-gradient(90deg, #1f9d6b, #3ddc97); border-radius: 999px; }\n"
+        << ".stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 16px; }\n"
+        << ".stat { background: #0d141c; border: 1px solid #1b2530; border-radius: 12px; padding: 10px 12px; }\n"
+        << ".stat b { display: block; font-size: 20px; }\n"
+        << ".stat span { color: #8b98a5; font-size: 12px; }\n"
+        << "h2 { font-size: 15px; margin: 0 0 4px; }\n"
+        << ".note { color: #8b98a5; font-size: 13px; margin: 0 0 14px; }\n"
+        << "table { width: 100%; border-collapse: collapse; font-size: 13.5px; }\n"
+        << "th { text-align: left; color: #8b98a5; font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; padding: 6px 8px; border-bottom: 1px solid #1e2933; }\n"
+        << "td { padding: 8px; border-bottom: 1px solid #161f28; vertical-align: top; }\n"
+        << "tr:last-child td { border-bottom: 0; }\n"
+        << "td.val { font-family: \"Cascadia Mono\", Consolas, monospace; font-size: 12.5px; color: #cfe3f5; word-break: break-all; }\n"
+        << "td.val.missing { color: #6b7785; font-style: italic; }\n"
+        << "td.state { white-space: nowrap; color: #8b98a5; }\n"
+        << ".dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }\n"
+        << ".dot.on { background: #3ddc97; }\n"
+        << ".dot.off { background: #f87171; }\n"
+        << "footer { color: #6b7785; font-size: 12px; text-align: center; margin-top: 22px; }\n"
+        << "@media (max-width: 560px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } .big { font-size: 38px; } }\n"
+        << "</style>\n</head>\n<body>\n<div class=\"wrap\">\n"
+        << "<header><div class=\"mark\">S</div><div><div class=\"word\">SPECTRE</div>"
+        << "<div class=\"sub\">Audit report &middot; version " << safeVersion
+        << " &middot; " << utcStamp(epoch) << "</div></div></header>\n"
+        << "<div class=\"card\">\n  <div class=\"score\">\n"
+        << "    <div class=\"big\">" << scoreValue << "<small>/100</small></div>\n"
+        << "    <div><div class=\"chip " << verdictClass << "\">" << htmlEscape(score.verdict)
+        << "</div><div class=\"sub\" style=\"margin-top:6px\">Realism score: how natural the user-mode IDs look.</div></div>\n"
+        << "  </div>\n  <div class=\"bar\"><span style=\"width:" << scoreValue << "%\"></span></div>\n"
+        << "  <div class=\"stats\">\n"
+        << "    <div class=\"stat\"><b>" << counts.present << "</b><span>present</span></div>\n"
+        << "    <div class=\"stat\"><b>" << counts.missing << "</b><span>missing</span></div>\n"
+        << "    <div class=\"stat\"><b>" << counts.userMode << "</b><span>user-mode</span></div>\n"
+        << "    <div class=\"stat\"><b>" << counts.hardware << "</b><span>hardware</span></div>\n"
+        << "  </div>\n</div>\n";
+    auto section = [&](const char* title, const char* note, bool userMode) {
+        out << "<div class=\"card\">\n  <h2>" << title << "</h2>\n"
+            << "  <p class=\"note\">" << note << "</p>\n"
+            << "  <table>\n    <thead><tr><th>ID</th><th>Value (masked)</th><th>State</th></tr></thead>\n    <tbody>\n";
+        int rows = 0;
+        for (const AuditEntry& entry : entries) {
+            if (auditIsUserMode(entry.label) != userMode) continue;
+            htmlRow(out, entry);
+            ++rows;
+        }
+        if (rows == 0) out << "      <tr><td colspan=\"3\" class=\"val missing\">no entries</td></tr>\n";
+        out << "    </tbody>\n  </table>\n</div>\n";
+    };
+    section("User-mode IDs", "These live in Windows. spectre can change them.", true);
+    section("Hardware IDs", "These come from firmware, disks and devices. A user-mode tool cannot change them.", false);
+    out << "<footer>Values are masked: only the first and last characters show. "
+        << "Run spectre --audit to see full values.</footer>\n</div>\n</body>\n</html>\n";
+    return out.str();
 }
 
 } // namespace spectre

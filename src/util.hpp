@@ -101,6 +101,9 @@ void saveDoctorStamp(int passed, int total);
 // Returns false when no stamp exists yet.
 bool loadDoctorStamp(int& passed, int& total, long long& epoch);
 bool runHidden(const std::wstring& commandLine);
+// 1.69: run a hidden command and get its exit code. Returns false when the
+// process cannot start or does not finish in time.
+bool runHiddenWait(const std::wstring& commandLine, DWORD& exitCode);
 
 // 1.24: preflight diagnostics. Pure formatting helpers so the checks can be
 // exercised without touching the registry or disk.
@@ -131,6 +134,21 @@ bool rotateDue(const RotateConfig& c, long long nowEpoch);
 std::string rotateStatusLine(const RotateConfig& c, long long nowEpoch);
 // 1.49: status-bar chip wording for the auto-rotate schedule. Pure.
 std::string rotateChipLine(const RotateConfig& c, long long nowEpoch);
+
+// 1.69: auto-rotate that runs on a schedule. The Windows task runs
+// "spectre.exe --rotate-run --silent" at logon and every hour; --rotate-run
+// only spoofs when rotateDue() says it is time. Pure builders so tests pin the
+// task XML and the command line without touching Task Scheduler.
+std::string rotateTaskName(); // "SpectreAutoRotate"
+std::string rotateTaskCommandLine(const std::string& exePath, const std::string& extraArgs = "");
+std::string rotateTaskXml(const std::string& exePath, const std::string& userId,
+    const std::string& extraArgs = "");
+std::string rotateTaskStatusLine(bool installed); // "installed" | "not installed"
+std::string currentExePath();
+std::string currentUserSam(); // DOMAIN\User
+bool rotateTaskInstalled();
+bool installRotateTask(const std::string& extraArgs, std::string& error);
+bool removeRotateTask(std::string& error);
 
 // 1.26: named backup profiles. Each slot stores a full copy of backup.json in
 // %ProgramData%\Spectreackups\<name>.json with its own sha256 sidecar.
@@ -229,7 +247,8 @@ std::vector<SpoofHistoryEntry> historySince(const std::vector<SpoofHistoryEntry>
 std::vector<AuditEntry> parseAuditSnapshotText(const std::string& text);
 
 // 1.30: machine-readable rotate status. Same fields the human line carries.
-std::string rotateStatusJson(const RotateConfig& c, long long nowEpoch);
+// 1.69: taskInstalled adds the Windows task state.
+std::string rotateStatusJson(const RotateConfig& c, long long nowEpoch, bool taskInstalled = false);
 
 // 1.30: tone bucket for the GUI verify chip from the last verify epoch:
 // 0 muted (never verified), 1 success (under 24 h), 2 warning (older).

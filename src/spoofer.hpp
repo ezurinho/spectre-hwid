@@ -34,6 +34,12 @@ struct SpoofReport {
 SpoofReport runSpoof(const SpoofOptions& options, Backup& backup);
 SpoofReport runRestore(Backup& backup);
 
+// 1.69: --restore --dry-run. Compares the backup with the current values and
+// reports what restore would change. Reads only, writes nothing.
+SpoofReport previewRestore(Backup& backup);
+// 1.69: short readable form of a backup value for the restore preview.
+std::string restoreValuePreview(DWORD type, const std::vector<uint8_t>& bytes);
+
 // 1.11: stable identity seed persisted in %ProgramData%\Spectre\identity.seed.
 // Every spoof reuses the same seed so all derived anchors (GUIDs, serials, MACs,
 // CHIDs, EFI ids) stay consistent run after run; --new-identity rotates it and

@@ -794,8 +794,9 @@ bool loadDoctorStamp(int& passed, int& total, long long& epoch)
     return true;
 }
 
-bool runHidden(const std::wstring& commandLine)
+bool runHiddenWait(const std::wstring& commandLine, DWORD& exitCode)
 {
+    exitCode = static_cast<DWORD>(-1);
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESHOWWINDOW;
@@ -805,10 +806,17 @@ bool runHidden(const std::wstring& commandLine)
     if (!CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE,
             CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
         return false;
-    WaitForSingleObject(pi.hProcess, 15000);
+    const DWORD waited = WaitForSingleObject(pi.hProcess, 15000);
+    if (waited == WAIT_OBJECT_0) GetExitCodeProcess(pi.hProcess, &exitCode);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
-    return true;
+    return waited == WAIT_OBJECT_0;
+}
+
+bool runHidden(const std::wstring& commandLine)
+{
+    DWORD exitCode = 0;
+    return runHiddenWait(commandLine, exitCode);
 }
 
 // ---- 1.24: doctor + spoof history -----------------------------------------
@@ -1011,6 +1019,199 @@ std::string rotateChipLine(const RotateConfig& c, long long nowEpoch)
     if (mins >= 60) std::snprintf(buf, sizeof(buf), "rotate: next in %dh%02dm", static_cast<int>(mins / 60), static_cast<int>(mins % 60));
     else std::snprintf(buf, sizeof(buf), "rotate: next in %dm", static_cast<int>(mins));
     return buf;
+}
+
+// ===== 1.69: auto-rotate task (Windows Task Scheduler) =====
+
+namespace {
+
+std::string xmlEscape(const std::string& text)
+{
+    std::string out;
+    out.reserve(text.size());
+    for (char c : text) {
+        switch (c) {
+        case '&': out += "&amp;"; break;
+        case '<': out += "&lt;"; break;
+        case '>': out += "&gt;"; break;
+        case '"': out += "&quot;"; break;
+        case '\'': out += "&apos;"; break;
+        default: out += c; break;
+        }
+    }
+    return out;
+}
+
+} // namespace
+
+std::string rotateTaskName()
+{
+    return "SpectreAutoRotate";
+}
+
+std::string rotateTaskCommandLine(const std::string& exePath, const std::string& extraArgs)
+{
+    size_t start = 0;
+    while (start < extraArgs.size() && extraArgs[start] == ' ') ++start;
+    const std::string extra = extraArgs.substr(start);
+    std::string out = "\"" + exePath + "\" --rotate-run --silent";
+    if (!extra.empty()) out += " " + extra;
+    return out;
+}
+
+std::string rotateTaskXml(const std::string& exePath, const std::string& userId,
+    const std::string& extraArgs)
+{
+    const size_t slash = exePath.find_last_of("\\/");
+    const std::string workDir = slash == std::string::npos ? std::string(".") : exePath.substr(0, slash);
+    size_t start = 0;
+    while (start < extraArgs.size() && extraArgs[start] == ' ') ++start;
+    const std::string extra = extraArgs.substr(start);
+    std::string args = "--rotate-run --silent";
+    if (!extra.empty()) args += " " + extra;
+    std::ostringstream out;
+    out << "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n"
+        << "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n"
+        << "  <RegistrationInfo>\r\n"
+        << "    <Author>spectre</Author>\r\n"
+        << "    <Description>Runs spectre auto-rotate when it is due.</Description>\r\n"
+        << "  </RegistrationInfo>\r\n"
+        << "  <Triggers>\r\n"
+        << "    <LogonTrigger>\r\n"
+        << "      <Enabled>true</Enabled>\r\n"
+        << "      <UserId>" << xmlEscape(userId) << "</UserId>\r\n"
+        << "      <Repetition>\r\n"
+        << "        <Interval>PT1H</Interval>\r\n"
+        << "        <StopAtDurationEnd>false</StopAtDurationEnd>\r\n"
+        << "      </Repetition>\r\n"
+        << "    </LogonTrigger>\r\n"
+        << "  </Triggers>\r\n"
+        << "  <Principals>\r\n"
+        << "    <Principal id=\"Author\">\r\n"
+        << "      <UserId>" << xmlEscape(userId) << "</UserId>\r\n"
+        << "      <LogonType>InteractiveToken</LogonType>\r\n"
+        << "      <RunLevel>HighestAvailable</RunLevel>\r\n"
+        << "    </Principal>\r\n"
+        << "  </Principals>\r\n"
+        << "  <Settings>\r\n"
+        << "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n"
+        << "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n"
+        << "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n"
+        << "    <AllowHardTerminate>true</AllowHardTerminate>\r\n"
+        << "    <StartWhenAvailable>true</StartWhenAvailable>\r\n"
+        << "    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\r\n"
+        << "    <IdleSettings>\r\n"
+        << "      <StopOnIdleEnd>false</StopOnIdleEnd>\r\n"
+        << "      <RestartOnIdle>false</RestartOnIdle>\r\n"
+        << "    </IdleSettings>\r\n"
+        << "    <AllowStartOnDemand>true</AllowStartOnDemand>\r\n"
+        << "    <Enabled>true</Enabled>\r\n"
+        << "    <Hidden>true</Hidden>\r\n"
+        << "    <RunOnlyIfIdle>false</RunOnlyIfIdle>\r\n"
+        << "    <WakeToRun>false</WakeToRun>\r\n"
+        << "    <ExecutionTimeLimit>PT10M</ExecutionTimeLimit>\r\n"
+        << "    <Priority>7</Priority>\r\n"
+        << "  </Settings>\r\n"
+        << "  <Actions Context=\"Author\">\r\n"
+        << "    <Exec>\r\n"
+        << "      <Command>\"" << xmlEscape(exePath) << "\"</Command>\r\n"
+        << "      <Arguments>" << xmlEscape(args) << "</Arguments>\r\n"
+        << "      <WorkingDirectory>" << xmlEscape(workDir) << "</WorkingDirectory>\r\n"
+        << "    </Exec>\r\n"
+        << "  </Actions>\r\n"
+        << "</Task>\r\n";
+    return out.str();
+}
+
+std::string rotateTaskStatusLine(bool installed)
+{
+    return installed ? "installed" : "not installed";
+}
+
+std::string currentExePath()
+{
+    wchar_t path[MAX_PATH]{};
+    const DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    return n ? utf8(std::wstring(path, n)) : std::string();
+}
+
+std::string currentUserSam()
+{
+    wchar_t domain[256]{};
+    wchar_t user[256]{};
+    if (GetEnvironmentVariableW(L"USERDOMAIN", domain, 256)
+        && GetEnvironmentVariableW(L"USERNAME", user, 256)) {
+        const std::string d = utf8(std::wstring(domain));
+        const std::string u = utf8(std::wstring(user));
+        if (!d.empty() && !u.empty()) return d + "\\" + u;
+    }
+    wchar_t name[256]{};
+    DWORD size = 256;
+    if (GetUserNameW(name, &size)) return utf8(std::wstring(name));
+    return ".";
+}
+
+bool rotateTaskInstalled()
+{
+    DWORD code = 0;
+    const std::wstring cmd = L"schtasks.exe /Query /TN \"" + widen(rotateTaskName()) + L"\"";
+    return runHiddenWait(cmd, code) && code == 0;
+}
+
+bool installRotateTask(const std::string& extraArgs, std::string& error)
+{
+    const std::string exe = currentExePath();
+    if (exe.empty()) {
+        error = "cannot find the spectre.exe path";
+        return false;
+    }
+    const std::string xml = rotateTaskXml(exe, currentUserSam(), extraArgs);
+    wchar_t tempBuf[MAX_PATH]{};
+    const DWORD tempLen = GetTempPathW(MAX_PATH, tempBuf);
+    const std::string tempDir = tempLen ? utf8(std::wstring(tempBuf, tempLen)) : ".";
+    const std::string xmlPath = tempDir + "spectre-rotate-task-"
+        + std::to_string(GetCurrentProcessId()) + ".xml";
+    {
+        std::ofstream out(widen(xmlPath), std::ios::binary | std::ios::trunc);
+        if (!out) {
+            error = "cannot write " + xmlPath;
+            return false;
+        }
+        const unsigned char bom[2] = { 0xFF, 0xFE };
+        out.write(reinterpret_cast<const char*>(bom), 2);
+        const std::wstring wideXml = widen(xml);
+        out.write(reinterpret_cast<const char*>(wideXml.data()),
+            static_cast<std::streamsize>(wideXml.size() * sizeof(wchar_t)));
+        out.flush();
+        if (!out.good()) {
+            out.close();
+            DeleteFileW(widen(xmlPath).c_str());
+            error = "cannot write " + xmlPath;
+            return false;
+        }
+    }
+    DWORD code = 0;
+    const std::wstring cmd = L"schtasks.exe /Create /TN \"" + widen(rotateTaskName())
+        + L"\" /XML \"" + widen(xmlPath) + L"\" /F";
+    const bool ran = runHiddenWait(cmd, code);
+    DeleteFileW(widen(xmlPath).c_str());
+    if (!ran || code != 0) {
+        error = "schtasks /Create failed (exit " + std::to_string(code) + ") - run as administrator";
+        return false;
+    }
+    return true;
+}
+
+bool removeRotateTask(std::string& error)
+{
+    DWORD code = 0;
+    const std::wstring cmd = L"schtasks.exe /Delete /TN \"" + widen(rotateTaskName()) + L"\" /F";
+    const bool ran = runHiddenWait(cmd, code);
+    if (!ran || code != 0) {
+        error = "schtasks /Delete failed (exit " + std::to_string(code) + ") - run as administrator";
+        return false;
+    }
+    return true;
 }
 
 // ===== 1.27: rotate.txt file I/O (shared by CLI and GUI panel) =====
@@ -1380,7 +1581,7 @@ std::vector<AuditEntry> parseAuditSnapshotText(const std::string& text)
     return out;
 }
 
-std::string rotateStatusJson(const RotateConfig& c, long long nowEpoch)
+std::string rotateStatusJson(const RotateConfig& c, long long nowEpoch, bool taskInstalled)
 {
     const bool due = rotateDue(c, nowEpoch);
     std::vector<std::pair<std::string, std::string>> fields = {
@@ -1388,6 +1589,7 @@ std::string rotateStatusJson(const RotateConfig& c, long long nowEpoch)
         {"enabled", c.enabled ? "true" : "false"},
         {"interval_hours", std::to_string(c.intervalHours)},
         {"due", due ? "true" : "false"},
+        {"task", taskInstalled ? "installed" : "not installed"},
     };
     fields.push_back({"last", std::to_string(c.lastEpoch)});
     std::string human = rotateStatusLine(c, nowEpoch);
