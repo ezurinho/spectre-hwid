@@ -1,10 +1,139 @@
-# Trace research notes (round 23, version 1.93)
+# Trace research notes (round 24, version 1.94)
 
 Date: 2026-12-23
 
-This file lists the public sources read for the 1.84 to 1.93 trace cleanup
+This file lists the public sources read for the 1.84 to 1.94 trace cleanup
 rounds, what spectre now clears, and what is left out on purpose.
 All checks on this PC were read-only (key and folder counts only).
+
+## 1.94 round (round 24)
+
+Sources read for 1.94:
+
+- EA forum thread 13894318: the EA app anti-cheat cache lives in
+  `%APPDATA%\EA\AC` (about 1.2 GB here), is safe to clear, and EA makes it
+  again.
+- `gmh5225/HWID-Full-Hwid-Spoofer-V6` DeepWiki 2.4 and raw `caches.cpp`:
+  `AppData\Roaming\EasyAntiCheat`, `D3DSCache`, `CryptnetUrlCache`,
+  `FortniteGame` caches and Xbox overlay caches.
+- `jlaiii/AC-Zero` (`ac-zero.py`), `morelli690/fortnite-ac-reversal-bypass`
+  docs/10 and `jhon2f/fortnite-ac-reversal` docs/10: EAC logs and caches,
+  Fortnite `Saved\webcache_*` and crash folders.
+- KyTech "Type-2 Hypervisor HWID Spoofers & Trace Cleaning Explained"
+  (2026-12-05): the cleaner clears EAC, BattlEye, Vanguard, Ricochet, FACEIT,
+  EA Javelin and ACE caches under ProgramData and AppData, plus event logs,
+  shader caches and GPU pipeline caches.
+- dcspeedtest article (2026-08 / 2026-11): USN journal, Prefetch, ShimCache
+  and hidden registry traces.
+- `Siselea/deltaforce-cleaner` README: ACE folders and services (left out:
+  program files and drivers).
+- VixenCleanerV2 `Cleaner/Traces/HWID.h` and Microsoft Q&A: OneDrive keeps
+  `UUID` and `UMID` under `HKCU\SOFTWARE\Microsoft\OneDrive\QoS`, plus
+  cached device ids under `HKCU\SOFTWARE\Microsoft\OneDrive`.
+- Microsoft `go-deviceid` (`devid_windows.go`), .NET `DevDeviceIDGetter.cs`
+  and vcpkg `system.deviceid.cpp`: `HKCU\SOFTWARE\Microsoft\DeveloperTools\deviceid`
+  is the Microsoft device id used by .NET, Go and vcpkg.
+- Sygnia blog "new Windows 11 PCA artifact" (Nov 2023) and pcaparser /
+  invictagroup articles: `C:\Windows\appcompat\pca\PcaAppLaunchDic.txt`,
+  `PcaGeneralDb0.txt` and `PcaGeneralDb1.txt` hold Program Compatibility
+  Assistant launch history.
+- UnknownCheats EAC breakdown (2026-12-18), RageByte "HWID Bans & Spoofers"
+  (2026-07-15), cracked.st Bombeu EAC list (June 2026), `01RG0/hwid-spoofer`,
+  `gd03gd031/Windows-GDID-Changer`, GamerGuru BattlEye page and Saturn HWID
+  spoofer explainer.
+
+Read-only counts on this PC (2026-12-23):
+
+| Target | Files or entries on this PC |
+|---|---:|
+| `%APPDATA%\EA\AC` | 4 files, 1,217.8 MB (`Cache` 3 files 899.5 MB + `EAAntiCheat.Installer.exe` 333,758,712 bytes) |
+| `%APPDATA%\EasyAntiCheat` | 28 files, 92.7 MB (`d5aef73140814104a978f7d4080cf060`, `e6bcca5b37d0457ca881aec508205542`, `prod-fn`, `service.log`) |
+| `CryptnetUrlCache` (user + system + LocalService + NetworkService) | 1,158 files, about 24 MB (user 814, systemprofile 328, LocalService 8, NetworkService 8) |
+| `%LOCALAPPDATA%\FortniteGame\Saved\webcache_7727` | 273 files, 18.4 MB |
+| `%LOCALAPPDATA%\Activision\*\crash_reports` | 5 files (`Call of Duty` 3, `bootstrapper` 1, `Call of Duty MWIII` 1) |
+| `C:\Windows\appcompat\pca` | missing on this PC |
+| `HKCU\SOFTWARE\Microsoft\DeveloperTools\deviceid` | `573d95ba-03c7-4bab-94a0-db95f19c5b95` |
+| OneDrive cached ids | 7 ids plus `MachineGuidCollection` (old MachineGuid `0cf47da9-7c58-47e1-9e2d-042e833e9797`) |
+| `%APPDATA%\EAAntiCheat.Installer.Tool`, `%LOCALAPPDATA%\EA\AC`, `%LOCALAPPDATA%\EasyAntiCheat*`, `C:\ProgramData\eaanticheat` | missing on this PC |
+| `C:\ProgramData\Activision\Call of Duty` | 6 files, 2.6 MB (program files, left out) |
+| `%LOCALAPPDATA%\FortniteGame\Saved\Config` | 11 files, 0.7 MB (user settings, left out) |
+| `%LOCALAPPDATA%\FortniteGame\Saved\PersistentDownloadDir` | 1,593 files, 5,522.7 MB (game data, left out) |
+| `--audit` | entries 191, present 150, missing 41, user-mode 182, hardware 9, realism 72/100; `trace EA AC cache` 4 files, `trace EAC roaming cache` 28 files, `trace Cryptnet cache` 1,158 files, `trace Fortnite webcache` 273 files, `trace Activision crashes` 5 files, `trace PCA logs` not set, `trace EAC ProgramData` / `trace EAC local cache` not set |
+| `--consistency` | 45 checks, 5 issues, 2 notes (one issue is the OneDrive MachineGuid copy that is older than the current MachineGuid on this PC) |
+| `--clean --dry-run --only anticheat` | 310 files (Fortnite webcache 273, EAC roaming 28, EA AC 4, Activision 5) and 13 EAC registry entries (10 + 3 service attestation) |
+| `--clean --dry-run --device-history --event-logs --reboot-delete --display-cache` | 126,536 files (was 119,021 in 1.93); Event logs 165 channels, 169 MB |
+| `--clean --dry-run --only caches` | 38,062 files (was 38,270 in 1.93) |
+
+What 1.94 adds:
+
+- `--spoof` rotates `HKCU\SOFTWARE\Microsoft\DeveloperTools\deviceid`
+  (plain lowercase UUID) and the OneDrive cached ids:
+  `MachineGuidCollection` gets the same new MachineGuid (braces and case
+  kept) and 7 more values (`DeviceIdForODC`, `OriginatorIdForODC`,
+  `BoxIdForOffice`, `OfficeOriginatorID`, `SCOOBECorrelationId`, `QoS\UUID`,
+  `QoS\UMID`) get new UUIDs with the same style. A missing value or a
+  different shape is skipped and reported. `--list` shows `DevTools deviceid`
+  and `OneDrive MachineGuid`. `--audit` adds `registry DeveloperTools deviceid`,
+  `registry OneDrive MachineGuid` and `registry OneDrive ids`.
+  `--consistency` adds `devtools-deviceid-shape`,
+  `onedrive-machine-guid-shape` and `onedrive-machine-guid-mismatch`.
+- `--clean` and `--traces` clear `%APPDATA%\EA\AC`, `%APPDATA%\EasyAntiCheat`,
+  the Cryptnet certificate cache for the user and the system, LocalService and
+  NetworkService profiles, all Fortnite `Saved\webcache_*` folders (fixes
+  `webcache_7727`), all `%LOCALAPPDATA%\Activision\*\crash_reports` folders
+  (adds `Call of Duty MWIII`) and the PCA launch logs
+  (`C:\Windows\appcompat\pca\PcaAppLaunchDic.txt`, `PcaGeneralDb0.txt`,
+  `PcaGeneralDb1.txt`). `--audit` adds `trace EA AC cache`,
+  `trace EAC roaming cache`, `trace Cryptnet cache` and `trace PCA logs`;
+  `trace EAC ProgramData` and `trace EAC local cache` count classic and EOS
+  folders together; `trace Fortnite webcache` and `trace Activision crashes`
+  use the new scans.
+- New `--clean --only anticheat` category (bit `kCleanAntiCheat`, not in
+  `kCleanAll`): clears only anti-cheat logs, caches and EAC registry keys
+  (EAC, BattlEye, Vanguard, EA AC, Fortnite, Call of Duty, VALORANT, Epic).
+  The EAC registry entries moved into `antiCheatRegistryTargets()`;
+  `traceRegistryTargets()` still returns 32 entries. `--all-users` also clears
+  the anti-cheat folders of the other profiles. `--clean --only files` still
+  clears the same folders because they are part of the trace target list.
+- `--help` lists the new trace sources, the new ids and the `anticheat`
+  category. The GUI demo log adds `registry DeveloperTools deviceid`,
+  `registry OneDrive ids` and a line for the new caches.
+
+What 1.94 leaves out on purpose:
+
+- Fortnite `Saved\Config` (game and user settings), `Saved\CrashReportClient`,
+  `Saved\PersistentDownloadDir` (game data), `Saved\Cloud`, `Saved\Demos`,
+  `Saved\LMS` and `AnalyticsLocalDB.json`: settings or user game data.
+- `%LOCALAPPDATA%\Activision\Call of Duty\players` (user and Steam data),
+  `C:\ProgramData\Activision\Call of Duty` (program files and DLLs) and the
+  `HKCU` / `HKLM` `Software\Activision` values: user data, program files or
+  unclear use.
+- `C:\Program Files\AntiCheatExpert` and the ACE services and drivers:
+  program files, not traces.
+- `WppRecorder_TraceGuid`: not present on this PC; it is an ETW / IFR tracing
+  id, not a hardware id.
+- `HKLM\SYSTEM\CurrentControlSet\Control\DevQuery\6` UUID: unclear use,
+  only seen in paste spoofers.
+- `HKCU\Software\Microsoft\Direct3D\WHQLClass` (51 bytes): small cache,
+  unclear use.
+- OneDrive `HostNameCollection`, `UserDomainCollection` and
+  `UserNameCollection`: user and session hints that can change the OneDrive
+  sign-in state.
+- `HKCU\...\CapabilityAccessManager\ConsentStore`: privacy settings, not
+  hardware ids.
+- `%LOCALAPPDATA%\Microsoft\Windows\AppCache` and `UnrealEngine` small
+  folders: not hardware ids.
+- Same as 1.84 to 1.93: shadow copies, Credential Manager tokens, the WMI
+  repository, the Windows Search index, SYSTEM.LOG1/2, pagefile, hiberfil,
+  swapfile, Windows.old, Appraiser, TelemetryController, Orchestrator,
+  AppRepository, UserChoice, OpenWithProgids, Search settings, GameDVR
+  settings, TPM quote key, EAC service settings and the `Security` blob, ReFS
+  volume serial, removable drive volume serials, `SleepStudy`,
+  `StartupApproved`, `BackgroundAccessApplications`, `MountedDevices`,
+  `DeviceContainers`, `DeviceClasses`, `PendingFileRenameOperations`,
+  `Enum\DISPLAY`, `Enum\STORAGE\VolumeSnapshot`, `Enum\PCI`, `Enum\ACPI`,
+  `Enum\ROOT`, browser cookies and history,
+  `%LOCALAPPDATA%\Microsoft\Windows\Clipboard`.
 
 ## 1.93 round (round 23)
 

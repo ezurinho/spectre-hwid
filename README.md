@@ -1,8 +1,45 @@
 # spectre
 
-[![Download spectre 1.93](https://img.shields.io/badge/Download-v1.93-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.94](https://img.shields.io/badge/Download-v1.94-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.94 changes
+
+- **DeveloperTools device id and OneDrive ids.** `--spoof` now also rotates
+  `HKCU\SOFTWARE\Microsoft\DeveloperTools\deviceid` (plain lowercase UUID) and
+  the OneDrive cached ids under `HKCU\SOFTWARE\Microsoft\OneDrive`: the
+  `MachineGuidCollection` value gets the same new MachineGuid (braces and case
+  kept) and 7 more ids (`DeviceIdForODC`, `OriginatorIdForODC`, `BoxIdForOffice`,
+  `OfficeOriginatorID`, `SCOOBECorrelationId`, `QoS\UUID`, `QoS\UMID`) get new
+  UUIDs with the same style. `--list` shows `DevTools deviceid` and
+  `OneDrive MachineGuid`. `--audit` adds `registry DeveloperTools deviceid`,
+  `registry OneDrive MachineGuid` and `registry OneDrive ids` (7 values on this
+  PC). `--consistency` adds `devtools-deviceid-shape`,
+  `onedrive-machine-guid-shape` and `onedrive-machine-guid-mismatch`.
+- **EA AC, EAC roaming and Cryptnet caches.** `--clean` and `--traces` now also
+  clear `%APPDATA%\EA\AC` (EA Javelin cache, 4 files, 1.2 GB on this PC),
+  `%APPDATA%\EasyAntiCheat` (28 files, 93 MB) and `CryptnetUrlCache` under
+  `LocalLow` and the system, LocalService and NetworkService profiles (1,158
+  files, 24 MB). `--audit` adds `trace EA AC cache`, `trace EAC roaming cache`,
+  `trace Cryptnet cache` and `trace PCA logs`; `trace EAC ProgramData` and
+  `trace EAC local cache` now count the classic and EOS folders together.
+- **Fortnite webcache, all CoD crash folders, PCA logs.** Fortnite
+  `Saved\webcache_*` folders are now found by a scan (fixes `webcache_7727`,
+  273 files, 18 MB on this PC), all `%LOCALAPPDATA%\Activision\*\crash_reports`
+  folders are cleared (adds `Call of Duty MWIII`, 5 files total) and the
+  Windows 11 PCA launch logs (`C:\Windows\appcompat\pca\Pca*.txt`) are targets
+  (not set on this PC). `--audit` counts all of them.
+- **`--clean --only anticheat`.** New focus category: clear only anti-cheat
+  logs, caches and EAC registry keys (EAC, BattlEye, Vanguard, EA AC, Fortnite,
+  Call of Duty, VALORANT, Epic). It is not part of the default `--clean`.
+  `--all-users` also clears the anti-cheat folders of other profiles. `--help`
+  lists the new category and targets.
+- **GUI.** The demo log adds `registry DeveloperTools deviceid`,
+  `registry OneDrive ids` and a line for the new caches (46 lines).
+- **Research.** `docs/TRACE-RESEARCH.md` has the round 24 sources and what is
+  left out.
+- **Tests.** 3765 checks, 0 failures. Renders at docs/renders/spectre-1.94-*.png.
 
 ## What 1.93 changes
 

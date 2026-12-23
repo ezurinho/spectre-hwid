@@ -220,6 +220,27 @@ ConsistencyReport consistencyCheck(const ConsistencyInput& input)
             issue("hwcache-guid-shape", std::string(label) + " is not a plain GUID");
     }
 
+    // 1.94: DeveloperTools deviceid and OneDrive MachineGuidCollection are
+    // plain GUIDs. OneDrive also caches the MachineGuid and must match it.
+    const std::string devToolsId = entryValue(input.entries, "registry DeveloperTools deviceid");
+    if (!devToolsId.empty()) {
+        ++report.checks;
+        if (!isGuidText(devToolsId, false, false, 0) && !isGuidText(devToolsId, false, true, 0))
+            issue("devtools-deviceid-shape", "DeveloperTools deviceid is not a plain GUID");
+    }
+    const std::string oneDriveGuid = entryValue(input.entries, "registry OneDrive MachineGuid");
+    if (!oneDriveGuid.empty()) {
+        ++report.checks;
+        if (!isGuidText(oneDriveGuid, false, false, 0) && !isGuidText(oneDriveGuid, false, true, 0))
+            issue("onedrive-machine-guid-shape", "OneDrive MachineGuidCollection is not a plain GUID");
+        const std::string registryMachineGuid = entryValue(input.entries, "registry MachineGuid");
+        if (!registryMachineGuid.empty()) {
+            ++report.checks;
+            if (!sameTextNoCase(oneDriveGuid, registryMachineGuid))
+                issue("onedrive-machine-guid-mismatch", "OneDrive MachineGuidCollection does not match the registry MachineGuid");
+        }
+    }
+
     // 1.81: WAT MachineId is letters, digits and - _ { } only.
     const std::string watMachineId = entryValue(input.entries, "registry WAT MachineId");
     if (!watMachineId.empty()) {

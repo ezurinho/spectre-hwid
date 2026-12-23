@@ -112,9 +112,12 @@ constexpr unsigned kCleanRegistry = 2u;
 constexpr unsigned kCleanNetwork = 4u;
 constexpr unsigned kCleanLogs = 8u;
 constexpr unsigned kCleanCaches = 16u;
+// 1.94: anticheat is a focus category: only anti-cheat traces (EAC, BattlEye,
+// Vanguard, EA AC, Fortnite, Call of Duty, VALORANT, Epic). Not in kCleanAll.
+constexpr unsigned kCleanAntiCheat = 32u;
 constexpr unsigned kCleanAll = kCleanFiles | kCleanRegistry | kCleanNetwork | kCleanLogs | kCleanCaches;
 
-// 1.83: parse a --clean --only list (files, registry, network, logs, caches, all). Pure, tested.
+// 1.83: parse a --clean --only list (files, registry, network, logs, caches, anticheat, all). Pure, tested.
 unsigned parseCleanCategories(const std::string& list, bool& valid);
 // 1.83: readable list for the --clean --only line. Pure, tested.
 std::string cleanCategoryList(unsigned categories);
@@ -277,6 +280,18 @@ std::vector<std::pair<std::string, std::string>> traceSystemFiles(const std::str
 // 1.83: folders that --clean clears, built from the env paths. Pure, tested.
 std::vector<std::string> traceDirTargets(const std::string& temp, const std::string& local,
     const std::string& appdata, const std::string& programData);
+// 1.94: LocalLow folder next to LocalAppData (CryptnetUrlCache). Pure, tested.
+std::string localLowFromLocal(const std::string& localAppData);
+// 1.94: Fortnite Saved\webcache* folders (webcache_7727 and WebCache). Read-only. Tested.
+std::vector<std::string> fortniteWebCacheDirs(const std::string& savedDir);
+// 1.94: Activision crash_reports folders under LocalAppData\Activision. Read-only. Tested.
+std::vector<std::string> activisionCrashDirs(const std::string& localAppData);
+// 1.94: anti-cheat trace folders (EAC, BattlEye, Vanguard, EA AC, Fortnite,
+// Call of Duty, VALORANT, Epic). Pure, tested.
+std::vector<std::string> antiCheatTraceDirs(const std::string& localAppData, const std::string& appData,
+    const std::string& programData);
+// 1.94: anti-cheat trace folders of one other user profile. Pure, tested.
+std::vector<std::string> otherUserAntiCheatDirs(const std::string& profileDir);
 
 // 1.84: registry trace targets that --clean clears. kTraceValues clears every
 // value, kTraceMru keeps the MRU list headers, kTraceTree deletes the key tree,
@@ -295,6 +310,8 @@ struct TraceRegTarget {
 // 1.86: app toasts, StreamMRU, Search recent apps, ReadyBoost and portable
 // devices. 1.88: autoplay handlers and TrayNotify. Pure, tested.
 std::vector<TraceRegTarget> traceRegistryTargets();
+// 1.94: anti-cheat registry trace targets (EAC keys, HKLM + HKCU). Pure, tested.
+std::vector<TraceRegTarget> antiCheatRegistryTargets();
 
 // 1.9: clears game launcher caches (Ubisoft, Riot, Epic, Discord, Xbox) that
 // cache machine ids. Returns files removed; notes gets one line per entry.

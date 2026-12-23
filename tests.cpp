@@ -1544,7 +1544,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.93");
+    CHECK(std::string(versionString()) == "1.94");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -3595,7 +3595,7 @@ int main()
     // 1.82: PowerShell history, setupapi logs, Explorer history traces.
     {
         const auto withAppData = traceFileTargets("C:\\Users\\me\\AppData\\Roaming");
-        CHECK(withAppData.size() == 5);
+        CHECK(withAppData.size() == 8);
         CHECK(withAppData[0].first == "PowerShell history");
         CHECK(withAppData[0].second == "C:\\Users\\me\\AppData\\Roaming\\Microsoft\\Windows\\PowerShell\\PSReadLine\\ConsoleHost_history.txt");
         CHECK(withAppData[1].first == "setupapi logs");
@@ -3607,9 +3607,11 @@ int main()
         CHECK(withAppData[4].first == "setupapi logs");
         CHECK(withAppData[4].second == "C:\\Windows\\INF\\setupapi.offline.log");
         const auto noAppData = traceFileTargets("");
-        CHECK(noAppData.size() == 4);
+        CHECK(noAppData.size() == 7);
         CHECK(noAppData[0].first == "setupapi logs");
-        CHECK(traceFileTargets("C:\\short").size() == 4);
+        CHECK(noAppData[4].first == "PCA logs");
+        CHECK(noAppData[4].second == "C:\\Windows\\appcompat\\pca\\PcaAppLaunchDic.txt");
+        CHECK(traceFileTargets("C:\\short").size() == 7);
 
         CHECK(auditIsUserMode("trace PowerShell history"));
         CHECK(auditIsUserMode("trace setupapi log"));
@@ -3716,7 +3718,7 @@ int main()
         CHECK(hasDir("C:\\Users\\me\\AppData\\Local\\Microsoft\\Windows\\Notifications"));
         const auto emptyDirs = traceDirTargets("", "", "", "");
         for (const std::string& d : emptyDirs) CHECK(d.rfind("\\\\", 0) != 0);
-        CHECK(emptyDirs.size() == 49);
+        CHECK(emptyDirs.size() == 52);
 
         CHECK(auditIsUserMode("trace MuiCache"));
         CHECK(auditIsUserMode("trace ShellBags"));
@@ -3775,7 +3777,7 @@ int main()
         CHECK(hasDir("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Temp"));
         CHECK(hasDir("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Temp"));
         const auto emptyDirs = traceDirTargets("", "", "", "");
-        CHECK(emptyDirs.size() == 49);
+        CHECK(emptyDirs.size() == 52);
         for (const std::string& d : emptyDirs) CHECK(d.rfind("\\\\", 0) != 0);
 
         const auto regTargets = traceRegistryTargets();
@@ -4203,7 +4205,7 @@ int main()
         CHECK(hasDir("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\D3DSCache"));
         CHECK(hasDir("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\Caches"));
         const auto emptyDirs = traceDirTargets("", "", "", "");
-        CHECK(emptyDirs.size() == 49);
+        CHECK(emptyDirs.size() == 52);
         for (const std::string& d : emptyDirs) CHECK(d.rfind("\\\\", 0) != 0);
 
         const auto regTargets = traceRegistryTargets();
@@ -4749,6 +4751,167 @@ int main()
         CHECK(verifyDeviceClass("trace WinSAT") == "other");
         CHECK(verifyDeviceClass("trace Vanguard logs") == "other");
         CHECK(verifyDeviceClass("trace BattlEye logs") == "other");
+    }
+
+    // 1.94: anti-cheat caches, Cryptnet cache, PCA logs, DeveloperTools
+    // device id, OneDrive ids and --clean --only anticheat.
+    {
+        auto hasPath = [](const std::vector<std::string>& list, const std::string& path) {
+            return std::find(list.begin(), list.end(), path) != list.end();
+        };
+        auto hasTarget = [](const std::vector<TraceRegTarget>& list, const char* label, HKEY root,
+                const std::wstring& path, TraceRegKind kind) {
+            for (const TraceRegTarget& t : list) {
+                if (std::string(t.label) == label && t.root == root && path == t.path && t.kind == kind)
+                    return true;
+            }
+            return false;
+        };
+
+        const std::string styled = randomUuidStyled("{bde17c01-2377-73e8-103c-7552030ef42c}");
+        CHECK(styled.size() == 38 && styled.front() == '{' && styled.back() == '}');
+        CHECK(isGuidText(styled.substr(1, 36), false, false, 0));
+        CHECK(styled != "{bde17c01-2377-73e8-103c-7552030ef42c}");
+        const std::string styledUpper = randomUuidStyled("{BDE17C01-2377-73E8-103C-7552030EF42C}");
+        CHECK(styledUpper.size() == 38 && isGuidText(styledUpper.substr(1, 36), false, true, 0));
+        const std::string styledPlain = randomUuidStyled("bde17c01-2377-73e8-103c-7552030ef42c");
+        CHECK(styledPlain.size() == 36 && isGuidText(styledPlain, false, false, 0));
+        CHECK(randomUuidStyled("").empty());
+        CHECK(randomUuidStyled("not-a-guid").empty());
+
+        const std::string mg = "ab854d73-dfc5-409b-9b98-a54af9de45a7";
+        const std::string mgUpper = "AB854D73-DFC5-409B-9B98-A54AF9DE45A7";
+        CHECK(guidTextLike(mg, "0cf47da9-7c58-47e1-9e2d-042e833e9797") == mg);
+        CHECK(guidTextLike(mg, "{0CF47DA9-7C58-47E1-9E2D-042E833E9797}") == "{" + mgUpper + "}");
+        CHECK(guidTextLike("bad", "0cf47da9-7c58-47e1-9e2d-042e833e9797").empty());
+
+        CHECK(localLowFromLocal("C:\\Users\\me\\AppData\\Local") == "C:\\Users\\me\\AppData\\LocalLow");
+        CHECK(localLowFromLocal("C:\\Users\\me\\AppData\\Local\\") == "C:\\Users\\me\\AppData\\LocalLow");
+        CHECK(localLowFromLocal("C:\\Users\\me\\AppData\\Roaming").empty());
+        CHECK(localLowFromLocal("").empty());
+        CHECK(localLowFromLocal("C:\\short").empty());
+
+        const auto dirs = traceDirTargets("C:\\Temp", "C:\\Users\\me\\AppData\\Local",
+            "C:\\Users\\me\\AppData\\Roaming", "C:\\ProgramData");
+        CHECK(hasPath(dirs, "C:\\Users\\me\\AppData\\LocalLow\\Microsoft\\CryptnetUrlCache"));
+        CHECK(hasPath(dirs, "C:\\Windows\\System32\\config\\systemprofile\\AppData\\LocalLow\\Microsoft\\CryptnetUrlCache"));
+        CHECK(hasPath(dirs, "C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\LocalLow\\Microsoft\\CryptnetUrlCache"));
+        CHECK(hasPath(dirs, "C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\LocalLow\\Microsoft\\CryptnetUrlCache"));
+        CHECK(hasPath(dirs, "C:\\Users\\me\\AppData\\Roaming\\EA\\AC"));
+        CHECK(hasPath(dirs, "C:\\Users\\me\\AppData\\Roaming\\EasyAntiCheat"));
+
+        CHECK(fortniteWebCacheDirs("").empty());
+        CHECK(fortniteWebCacheDirs("Z:\\no-such-folder-194").empty());
+        CHECK(activisionCrashDirs("").empty());
+        CHECK(activisionCrashDirs("Z:\\no-such-folder-194").empty());
+        const std::string root = dataDir() + "\\test194";
+        std::error_code ec;
+        std::filesystem::remove_all(std::filesystem::path(widen(root)), ec);
+        const std::string local = root + "\\local";
+        const std::string roaming = root + "\\roaming";
+        const std::string saved = local + "\\FortniteGame\\Saved";
+        std::filesystem::create_directories(std::filesystem::path(widen(saved + "\\webcache_7727")), ec);
+        std::filesystem::create_directories(std::filesystem::path(widen(saved + "\\WebCache")), ec);
+        std::filesystem::create_directories(std::filesystem::path(widen(saved + "\\Config")), ec);
+        const auto webCaches = fortniteWebCacheDirs(saved);
+        CHECK(webCaches.size() == 2);
+        CHECK(hasPath(webCaches, saved + "\\webcache_7727"));
+        CHECK(hasPath(webCaches, saved + "\\WebCache"));
+        std::filesystem::create_directories(std::filesystem::path(widen(local + "\\Activision\\Call of Duty MWIII\\crash_reports")), ec);
+        std::filesystem::create_directories(std::filesystem::path(widen(local + "\\Activision\\bootstrapper\\crash_reports")), ec);
+        std::filesystem::create_directories(std::filesystem::path(widen(local + "\\Activision\\Call of Duty\\players")), ec);
+        const auto crashes = activisionCrashDirs(local);
+        CHECK(crashes.size() == 2);
+        CHECK(hasPath(crashes, local + "\\Activision\\Call of Duty MWIII\\crash_reports"));
+        CHECK(hasPath(crashes, local + "\\Activision\\bootstrapper\\crash_reports"));
+        const auto acDirs = antiCheatTraceDirs(local, roaming, root + "\\programData");
+        CHECK(hasPath(acDirs, saved + "\\webcache_7727"));
+        CHECK(hasPath(acDirs, local + "\\Activision\\Call of Duty MWIII\\crash_reports"));
+        CHECK(hasPath(acDirs, roaming + "\\EA\\AC"));
+        CHECK(hasPath(acDirs, roaming + "\\EasyAntiCheat"));
+        CHECK(hasPath(acDirs, root + "\\programData\\EasyAntiCheat_EOS"));
+        CHECK(hasPath(acDirs, "C:\\Program Files\\Riot Vanguard\\Logs"));
+        std::filesystem::remove_all(std::filesystem::path(widen(root)), ec);
+
+        const auto otherAc = otherUserAntiCheatDirs("D:\\Users\\bob");
+        CHECK(hasPath(otherAc, "D:\\Users\\bob\\AppData\\Local\\FortniteGame\\Saved\\Logs"));
+        CHECK(hasPath(otherAc, "D:\\Users\\bob\\AppData\\Roaming\\EA\\AC"));
+        CHECK(hasPath(otherAc, "D:\\Users\\bob\\AppData\\Roaming\\EasyAntiCheat"));
+        CHECK(!hasPath(otherAc, "C:\\Program Files\\Riot Vanguard\\Logs"));
+        CHECK(otherUserAntiCheatDirs("").empty());
+        const auto otherTrace = otherUserTraceDirs("D:\\Users\\bob");
+        CHECK(hasPath(otherTrace, "D:\\Users\\bob\\AppData\\Roaming\\EA\\AC"));
+        CHECK(hasPath(otherTrace, "D:\\Users\\bob\\AppData\\Roaming\\EasyAntiCheat"));
+        CHECK(hasPath(otherTrace, "D:\\Users\\bob\\AppData\\LocalLow\\Microsoft\\CryptnetUrlCache"));
+
+        bool valid = false;
+        CHECK(parseCleanCategories("anticheat", valid) == kCleanAntiCheat && valid);
+        CHECK(parseCleanCategories("FILES,Anticheat", valid) == (kCleanFiles | kCleanAntiCheat) && valid);
+        CHECK(parseCleanCategories("anticheat,bogus", valid) == 0 && !valid);
+        CHECK(parseCleanCategories("all", valid) == kCleanAll && valid);
+        CHECK(cleanCategoryList(kCleanAntiCheat) == "anticheat");
+        CHECK(cleanCategoryList(kCleanFiles | kCleanAntiCheat) == "files, anticheat");
+        CHECK(cleanCategoryList(kCleanAll) == "files, registry, network, logs, caches");
+        CHECK((kCleanAll & kCleanAntiCheat) == 0);
+        CHECK(cleanJson(true, kCleanAntiCheat, 2, { "x" }).find("\"categories\":\"anticheat\"") != std::string::npos);
+
+        const auto acReg = antiCheatRegistryTargets();
+        CHECK(acReg.size() == 7);
+        CHECK(hasTarget(acReg, "EAC EOS registry", HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\EasyAntiCheat_EOS", kTraceValues));
+        CHECK(hasTarget(acReg, "EAC EOS attestation", HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\EasyAntiCheat_EOS\\Attestation", kTraceValues));
+        CHECK(hasTarget(acReg, "EAC EOS service attestation", HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\EasyAntiCheat_EOS\\Attestation", kTraceValues));
+        CHECK(hasTarget(acReg, "EAC registry", HKEY_LOCAL_MACHINE, L"SOFTWARE\\EasyAntiCheat", kTraceValues));
+        CHECK(hasTarget(acReg, "EAC registry (WOW64)", HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\EasyAntiCheat", kTraceValues));
+        CHECK(hasTarget(acReg, "EAC user registry", HKEY_CURRENT_USER, L"Software\\EasyAntiCheat", kTraceValues));
+        CHECK(hasTarget(acReg, "EAC service attestation", HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\EasyAntiCheat\\Attestation", kTraceValues));
+        CHECK(traceRegistryTargets().size() == 32);
+
+        CHECK(auditIsUserMode("trace EA AC cache"));
+        CHECK(auditIsUserMode("trace EAC roaming cache"));
+        CHECK(auditIsUserMode("trace Cryptnet cache"));
+        CHECK(auditIsUserMode("trace PCA logs"));
+        CHECK(auditIsUserMode("registry DeveloperTools deviceid"));
+        CHECK(auditIsUserMode("registry OneDrive MachineGuid"));
+        CHECK(auditIsUserMode("registry OneDrive ids"));
+        CHECK(verifyDeviceClass("trace EA AC cache") == "other");
+        CHECK(verifyDeviceClass("trace EAC roaming cache") == "other");
+        CHECK(verifyDeviceClass("trace Cryptnet cache") == "other");
+        CHECK(verifyDeviceClass("trace PCA logs") == "other");
+        CHECK(verifyDeviceClass("registry DeveloperTools deviceid") == "registry");
+        CHECK(verifyDeviceClass("registry OneDrive MachineGuid") == "registry");
+        CHECK(verifyDeviceClass("registry OneDrive ids") == "registry");
+
+        auto hasCode = [](const ConsistencyReport& report, const char* code) {
+            for (const ConsistencyFinding& f : report.findings) if (f.code == code) return true;
+            return false;
+        };
+        const std::string devId = "573d95ba-03c7-4bab-94a0-db95f19c5b95";
+        {
+            ConsistencyInput in;
+            in.entries.push_back(AuditEntry{ "registry MachineGuid", mg, true });
+            in.entries.push_back(AuditEntry{ "registry DeveloperTools deviceid", devId, true });
+            in.entries.push_back(AuditEntry{ "registry OneDrive MachineGuid", mg, true });
+            const ConsistencyReport ok = consistencyCheck(in);
+            CHECK(ok.clean());
+            CHECK(ok.checks == 4);
+
+            ConsistencyInput mismatch;
+            mismatch.entries.push_back(AuditEntry{ "registry MachineGuid", mg, true });
+            mismatch.entries.push_back(AuditEntry{ "registry DeveloperTools deviceid", devId, true });
+            mismatch.entries.push_back(AuditEntry{ "registry OneDrive MachineGuid", "0cf47da9-7c58-47e1-9e2d-042e833e9797", true });
+            const ConsistencyReport r = consistencyCheck(mismatch);
+            CHECK(hasCode(r, "onedrive-machine-guid-mismatch"));
+            CHECK(r.checks == 4);
+
+            ConsistencyInput bad;
+            bad.entries.push_back(AuditEntry{ "registry MachineGuid", mg, true });
+            bad.entries.push_back(AuditEntry{ "registry DeveloperTools deviceid", "not-a-guid", true });
+            bad.entries.push_back(AuditEntry{ "registry OneDrive MachineGuid", "not-a-guid", true });
+            const ConsistencyReport b = consistencyCheck(bad);
+            CHECK(hasCode(b, "devtools-deviceid-shape"));
+            CHECK(hasCode(b, "onedrive-machine-guid-shape"));
+            CHECK(hasCode(b, "onedrive-machine-guid-mismatch"));
+        }
     }
 
     restoreDataDir();
