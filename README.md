@@ -1,8 +1,37 @@
 # spectre
 
-[![Download spectre 1.91](https://img.shields.io/badge/Download-v1.91-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.92](https://img.shields.io/badge/Download-v1.92-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.92 changes
+
+- **GDID round 2.** `--spoof` now also rotates the GDID `Property` values under
+  `HKCU\SOFTWARE\Microsoft\IdentityCRL\Immersive\production\Property` (the value name is the
+  GDID, the data stays) and the machine `LID` copies under `HKEY_USERS\.DEFAULT` and
+  `HKEY_USERS\S-1-5-18`. `--list` shows `GDID Property` and `GDID machine LID`, `--audit`
+  adds `registry GDID Property` and `registry GDID machine LID`, `--consistency` adds
+  `gdid-machine-lid-shape` and `gdid-property-shape`, and `--restore` puts the old names and
+  values back.
+- **GDID logs and TokenBroker cache.** `--clean` now clears the GDID negative cache
+  (`HKLM\SOFTWARE\Microsoft\IdentityCRL\NegativeCache`), the GDID device logs under
+  `HKEY_USERS\.DEFAULT` and `HKEY_USERS\S-1-5-18` and the TokenBroker cache
+  (`%LOCALAPPDATA%\Microsoft\TokenBroker\Cache`). `--audit` adds `trace GDID negative cache`,
+  `trace GDID device logs` and `trace TokenBroker cache`.
+- **InstallationID.** `--spoof` rotates
+  `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\InstallationID` when it is a plain GUID.
+  `--list` and `--audit` show it, and `--consistency` adds `installation-id-shape`.
+- **More launcher and game traces.** `--clean caches` and `--traces` now also clear Discord
+  `logs`, `GPUCache` and shader caches, Riot Client `Logs`, Windows Store `LocalCache` and
+  `EBWebView`, Activision crash reports (not `players`), VALORANT `Saved\Logs` /
+  `Saved\Crashes` and Epic `Saved\Crashes`. `--audit` adds `trace Discord logs`,
+  `trace Activision crashes`, `trace VALORANT logs` and `trace Epic crashes`.
+- **`--spoof --run <exe>`.** New switch: after the spoof, start one app and restore the backup
+  when the app exits. `--dry-run` only prints what it would start.
+- **GUI.** The demo log line now mentions GDID logs.
+- **Help.** `--help` lists `--run`, the new GDID targets, InstallationID and the new traces.
+- **Research.** `docs/TRACE-RESEARCH.md` has the round 22 sources and what is left out.
+- **Tests.** 3630 checks, 0 failures. Renders at docs/renders/spectre-1.92-*.png.
 
 ## What 1.91 changes
 

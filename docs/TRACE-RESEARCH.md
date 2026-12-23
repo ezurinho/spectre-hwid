@@ -1,10 +1,113 @@
-# Trace research notes (round 21, version 1.91)
+# Trace research notes (round 22, version 1.92)
 
 Date: 2026-12-23
 
-This file lists the public sources read for the 1.84 to 1.91 trace cleanup
+This file lists the public sources read for the 1.84 to 1.92 trace cleanup
 rounds, what spectre now clears, and what is left out on purpose.
 All checks on this PC were read-only (key and folder counts only).
+
+## 1.92 round (round 22)
+
+Sources read for 1.92:
+
+- DaVinciRE Labs "Windows Global Device Identifier"
+  (`davincire.blog/articles/windows-global-device-id/`, 2026-10-29): the GDID
+  is stored under HKCU in three places: `ExtendedProperties\LID`,
+  `Immersive\production\Token\<name>\DeviceId` and
+  `Immersive\production\Property` (one value per GDID; the value name is the
+  identifier, the data is a 346 byte blob). It also names
+  `HKLM\SOFTWARE\Microsoft\IdentityCRL\GlobalDeviceUpdateTime` (not present on
+  this PC).
+- `yegors/deGDID` (`degdid.ps1`): clears the HKCU copies plus the machine
+  copies under `HKEY_USERS\.DEFAULT` and `HKEY_USERS\S-1-5-18`
+  (`DeviceIdentities\production` and `ExtendedProperties\LID`),
+  `HKLM\...\IdentityCRL\NegativeCache`,
+  `%LOCALAPPDATA%\Microsoft\TokenBroker\Cache` and
+  `%LOCALAPPDATA%\ConnectedDevicesPlatform`.
+- `SmtimesIWndr/gdid-reversal`, `someguy0110/gdid-privacy`, `Korben00/no-gdid`
+  and the breached.company GDID article: the GDID is server assigned, the `g:`
+  form is the internal format, and deleting `DeviceTicket` blobs can break
+  Store or Microsoft Account sign-in.
+- `01RG0/hwid-spoofer` README, `boshyxd/HWIDInspector`,
+  `semihcevik/hwidspoofer` and the hwidchecker.com serials table:
+  InstallationID, the TokenBroker cache, Discord / Riot / Windows Store caches
+  and game crash report folders.
+- `tracexhwidspoofer.com` anti-cheat detection page and the `skycheats.com`
+  cleaner page: Discord `logs`, `GPUCache` and shader caches, Riot Client
+  `Logs`, Activision and Activision bootstrapper crash reports, VALORANT logs.
+- `tech2geek.net` deGDID article: what deGDID clears and what it leaves.
+
+Read-only counts on this PC (2026-12-23):
+
+| Target | Files or entries on this PC |
+|---|---:|
+| `HKCU\...\IdentityCRL\Immersive\production\Property` | 19 values, each name a GDID hex (346 bytes each) |
+| `HKEY_USERS\.DEFAULT\...\ExtendedProperties` `LID` | `0018C0173E8C927D` |
+| `HKEY_USERS\S-1-5-18\...\ExtendedProperties` `LID` | `0018C0173E8C927D` |
+| `HKLM\...\IdentityCRL\NegativeCache` | 4 subkeys, 71 keys in the tree |
+| `HKEY_USERS\.DEFAULT` and `S-1-5-18` `DeviceIdentities\production\Logs` | 52 + 52 subkeys (104) |
+| `%LOCALAPPDATA%\Microsoft\TokenBroker\Cache` | 19 files, 0.2 MB |
+| `%APPDATA%\Discord` `logs` / `GPUCache` / `DawnGraphiteCache` / `DawnWebGPUCache` / `GrShaderCache` / `GPUPersistentCache` / `Service Worker` | 19 / 5 / 5 / 5 / 140 / 3 / 44 files |
+| `%LOCALAPPDATA%\Riot Games\Riot Client\Logs` | 0 files |
+| `%LOCALAPPDATA%\Packages\Microsoft.WindowsStore_8wekyb3d8bbwe` `LocalCache` / `LocalState\EBWebView` | 67 / 213 files |
+| `%LOCALAPPDATA%\Activision` crash reports | 4 files (2 zips, 1 bin, 1 csv; `players` stays) |
+| `%LOCALAPPDATA%\VALORANT\Saved` `Logs` / `Crashes` | 0 / 0 files |
+| `%LOCALAPPDATA%\EpicGamesLauncher\Saved\Crashes` | missing |
+| `HKLM\...\CurrentVersion\InstallationID` | not set |
+| `--audit` | entries 178, present 139, missing 39, user-mode 169, hardware 9, realism 70/100; `registry GDID Property` 19 entries, `registry GDID machine LID` `0018C0173E8C927D`, `trace GDID negative cache` 71 entries, `trace GDID device logs` 104 entries, `trace TokenBroker cache` 19 files, `trace Discord logs` 19 files, `trace Activision crashes` 4 files, `trace InstallationID` not set |
+| `--clean --dry-run --only caches` | 38,276 files (was 37,802 in 1.91) |
+| `--clean --dry-run --device-history --event-logs --reboot-delete --display-cache` | 116,101 files (was 112,305 in 1.91); GDID negative cache 71 entries, GDID device logs 104 entries |
+
+What 1.92 adds:
+
+- `--spoof` rotates the GDID `Property` value names (new random GDID-like
+  names, same data) and the machine `LID` copies under `HKEY_USERS\.DEFAULT`
+  and `HKEY_USERS\S-1-5-18` (admin may not write `S-1-5-18`; the run reports
+  the skip and keeps going). `--restore` puts the old names and values back.
+- `--list` shows `GDID Property` and `GDID machine LID`; `--audit` adds
+  `registry GDID Property` and `registry GDID machine LID`; `--consistency`
+  adds `gdid-property-shape` and `gdid-machine-lid-shape`.
+- `--clean` clears `HKLM\...\IdentityCRL\NegativeCache` subkeys and the GDID
+  device logs under `HKEY_USERS\.DEFAULT` and `HKEY_USERS\S-1-5-18`.
+  `--audit` adds `trace GDID negative cache` and `trace GDID device logs`.
+- `--clean` clears `%LOCALAPPDATA%\Microsoft\TokenBroker\Cache`; `--audit`
+  adds `trace TokenBroker cache`.
+- `--spoof` rotates `InstallationID` under
+  `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` when it is a plain GUID.
+  `--list` and `--audit` show it; `--consistency` adds
+  `installation-id-shape`.
+- `--clean caches` and `--traces` clear Discord `logs`, `GPUCache` and shader
+  caches, Riot Client `Logs`, Windows Store `LocalCache` and `EBWebView`,
+  Activision crash reports, VALORANT `Saved\Logs` / `Saved\Crashes` and Epic
+  `Saved\Crashes`. `--audit` adds `trace Discord logs`, `trace Activision
+  crashes`, `trace VALORANT logs` and `trace Epic crashes`.
+- `--spoof --run <exe>` starts one app after the spoof and restores the backup
+  when the app exits. `--dry-run` prints the plan and starts nothing.
+
+What 1.92 leaves out on purpose:
+
+- GDID `DeviceTicket` blobs and the `DeviceIdentities\production` parent key
+  stay: the tickets are DPAPI wrapped and server issued, and the parent key
+  only holds `Logs` subkeys (those are cleared).
+- `HKLM\...\IdentityCRL\GlobalDeviceUpdateTime` is absent on this PC, so it is
+  not touched.
+- Discord user data (`IndexedDB`, `Local Storage`, `Network`, `Crashpad`,
+  `sentry`), Activision `players` (Steam and user ids), and Roblox
+  `rbx-storage` stay: user data, not hardware ids.
+- `DiagTrack` settings and namespaces, `WindowsUpdate` `ClientCache` / `SLS`
+  GUIDs, `ContentDeliveryManager\IdentityProvider` and the `EventCache.v2`
+  cache stay: no device ids found on this PC or service-owned ids.
+- Same as 1.84 to 1.91: shadow copies, Credential Manager tokens, the WMI
+  repository, the Windows Search index, `SoftwareDistribution\DataStore`,
+  SYSTEM.LOG1/2, pagefile, hiberfil, swapfile, Windows.old, Appraiser,
+  TelemetryController, Orchestrator, AppRepository, UserChoice,
+  OpenWithProgids, Search settings, GameDVR settings, TPM quote key, EAC
+  service settings and the `Security` blob, ReFS volume serial, removable drive
+  volume serials, `SleepStudy`, `StartupApproved`, `BackgroundAccessApplications`,
+  `MountedDevices`, `DeviceContainers`, `DeviceClasses`,
+  `PendingFileRenameOperations`, `Enum\DISPLAY`, `Enum\STORAGE\VolumeSnapshot`,
+  `Enum\PCI`, `Enum\ACPI`, `Enum\ROOT`, browser cookies and history,
+  `%LOCALAPPDATA%\Microsoft\Windows\Clipboard`.
 
 ## 1.91 round (round 21)
 

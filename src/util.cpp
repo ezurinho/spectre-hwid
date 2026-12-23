@@ -1255,11 +1255,31 @@ std::vector<std::wstring> regSubkeys(HKEY root, const std::wstring& subkey)
     return names;
 }
 
+// 1.92: value names of one key (GDID Property names are the identifiers).
+std::vector<std::wstring> regValueNames(HKEY root, const std::wstring& subkey)
+{
+    std::vector<std::wstring> names;
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(root, subkey.c_str(), 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &key) != ERROR_SUCCESS)
+        return names;
+
+    for (DWORD index = 0;; ++index) {
+        wchar_t name[512]{};
+        DWORD length = 512;
+        const LONG status = RegEnumValueW(key, index, name, &length, nullptr, nullptr, nullptr, nullptr);
+        if (status != ERROR_SUCCESS) break;
+        names.emplace_back(name, length);
+    }
+    RegCloseKey(key);
+    return names;
+}
+
 std::wstring rootName(HKEY root)
 {
     if (root == HKEY_LOCAL_MACHINE) return L"HKLM";
     if (root == HKEY_CURRENT_USER) return L"HKCU";
     if (root == HKEY_CLASSES_ROOT) return L"HKCR";
+    if (root == HKEY_USERS) return L"HKU"; // 1.92: machine GDID LID backup
     return L"HKLM";
 }
 
@@ -1267,6 +1287,7 @@ HKEY rootFromName(const std::wstring& name)
 {
     if (name == L"HKCU") return HKEY_CURRENT_USER;
     if (name == L"HKCR") return HKEY_CLASSES_ROOT;
+    if (name == L"HKU") return HKEY_USERS; // 1.92
     return HKEY_LOCAL_MACHINE;
 }
 

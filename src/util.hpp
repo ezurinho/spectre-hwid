@@ -184,6 +184,8 @@ bool regReadString(HKEY root, const std::wstring& subkey, const std::wstring& va
 bool regWriteString(HKEY root, const std::wstring& subkey, const std::wstring& value,
     const std::wstring& text);
 std::vector<std::wstring> regSubkeys(HKEY root, const std::wstring& subkey);
+// 1.92: value names of one key. Read-only.
+std::vector<std::wstring> regValueNames(HKEY root, const std::wstring& subkey);
 std::wstring rootName(HKEY root);
 HKEY rootFromName(const std::wstring& name);
 

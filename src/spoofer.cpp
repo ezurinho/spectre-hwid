@@ -45,7 +45,10 @@ const wchar_t* kSystemInformation = L"SYSTEM\\CurrentControlSet\\Control\\System
 const wchar_t* kTcpip6 = L"SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters";
 const wchar_t* kIdentityExtended = L"SOFTWARE\\Microsoft\\IdentityCRL\\ExtendedProperties"; // 1.91
 const wchar_t* kIdentityToken = L"SOFTWARE\\Microsoft\\IdentityCRL\\Immersive\\production\\Token"; // 1.91
+const wchar_t* kIdentityProperty = L"SOFTWARE\\Microsoft\\IdentityCRL\\Immersive\\production\\Property"; // 1.92
 const wchar_t* kTcpip = L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters";
+
+} // namespace
 
 std::vector<uint8_t> stringBytes(const std::wstring& text)
 {
@@ -62,6 +65,26 @@ bool writeRegValue(Backup& backup, HKEY root, const std::wstring& path, const st
     if (dryRun) return true;
     return regWrite(root, path, name, type, data);
 }
+
+// 1.92: renames a registry value (same type and data). Records the old value
+// and the new name so --restore puts both back. Writes the new value first,
+// then deletes the old one; if the delete fails the new value is removed.
+bool renameRegValue(Backup& backup, HKEY root, const std::wstring& path, const std::wstring& oldName,
+    const std::wstring& newName, DWORD type, const std::vector<uint8_t>& data, bool dryRun)
+{
+    if (oldName == newName) return true;
+    backup.recordRegistry(root, path, oldName);
+    backup.recordRegistry(root, path, newName);
+    if (dryRun) return true;
+    if (!regWrite(root, path, newName, type, data)) return false;
+    if (!regDelete(root, path, oldName)) {
+        regDelete(root, path, newName);
+        return false;
+    }
+    return true;
+}
+
+namespace {
 
 int deleteKeyTree(HKEY parent, const std::wstring& path, bool dryRun);
 
@@ -303,6 +326,50 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
             report.skipped.push_back("GDID LID: not present");
         }
     }
+    // 1.92: GDID Property values. Each value name is a GDID; the data stays.
+    {
+        int renamed = 0;
+        for (const std::wstring& name : regValueNames(HKEY_CURRENT_USER, kIdentityProperty)) {
+            const std::string oldName = utf8(name);
+            if (!isGdidHex(oldName)) continue;
+            DWORD type = 0;
+            std::vector<uint8_t> data;
+            if (!regRead(HKEY_CURRENT_USER, kIdentityProperty, name.c_str(), type, data)) continue;
+            const std::string newName = randomGdidLike(oldName);
+            if (renameRegValue(backup, HKEY_CURRENT_USER, kIdentityProperty, name, widen(newName), type, data, opt.dryRun))
+                ++renamed;
+            else
+                report.failed.push_back("registry GDID Property: " + winError());
+        }
+        if (renamed > 0)
+            report.applied.push_back("registry GDID Property -> " + std::to_string(renamed) + " value(s)");
+    }
+    // 1.92: machine GDID LID copies under HKEY_USERS (.DEFAULT and S-1-5-18).
+    {
+        const wchar_t* kMachineSids[] = { L".DEFAULT", L"S-1-5-18" };
+        const std::string oldMachineLid = readGdidMachineLid();
+        if (oldMachineLid.empty()) {
+            report.skipped.push_back("GDID machine LID: not present");
+        } else if (!isGdidHex(oldMachineLid)) {
+            report.skipped.push_back("GDID machine LID: shape kept");
+        } else {
+            const std::string newMachineLid = randomGdidLike(oldMachineLid);
+            int written = 0;
+            for (const wchar_t* sid : kMachineSids) {
+                const std::wstring path = std::wstring(sid) + L"\\" + kIdentityExtended;
+                std::wstring lid;
+                if (!regReadString(HKEY_USERS, path, L"LID", lid)) continue;
+                if (!isGdidHex(utf8(lid))) continue;
+                if (writeRegValue(backup, HKEY_USERS, path, L"LID", REG_SZ,
+                        stringBytes(widen(newMachineLid)), opt.dryRun))
+                    ++written;
+                else
+                    report.skipped.push_back("GDID machine LID: access denied on " + utf8(sid));
+            }
+            if (written > 0)
+                report.applied.push_back("registry GDID machine LID -> " + newMachineLid);
+        }
+    }
 
     // 1.78: BuildGUID. Windows writes a GUID here (all f's on many retail
     // installs, a real GUID on some builds). Keep the same shape.
@@ -317,6 +384,29 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
                 report.failed.push_back("registry BuildGUID: " + winError());
         } else {
             report.skipped.push_back("BuildGUID: not present");
+        }
+    }
+
+    // 1.92: Windows InstallationID (plain GUID on installs that have one).
+    {
+        std::wstring installId;
+        if (!regReadString(HKEY_LOCAL_MACHINE, kCurrentVersion, L"InstallationID", installId)) {
+            report.skipped.push_back("InstallationID: not present");
+        } else if (installId.empty()) {
+            report.skipped.push_back("InstallationID: not set");
+        } else {
+            const std::string oldId = utf8(installId);
+            const bool shapeOk = isGuidText(oldId, false, false, 0) || isGuidText(oldId, false, true, 0);
+            if (!shapeOk) {
+                report.skipped.push_back("InstallationID: shape kept");
+            } else {
+                const std::string next = randomGuidPlain();
+                if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kCurrentVersion, L"InstallationID", REG_SZ,
+                        stringBytes(widen(next)), opt.dryRun))
+                    report.applied.push_back("registry InstallationID -> " + next);
+                else
+                    report.failed.push_back("registry InstallationID: " + winError());
+            }
         }
     }
     // 1.78: NVIDIA ChipsetMatchID (CoProcManager). Decimal id, same length.
@@ -1350,6 +1440,8 @@ void restoreFiles(Backup& backup, SpoofReport& report)
     }
 }
 
+} // namespace
+
 void restoreRegistry(Backup& backup, SpoofReport& report)
 {
     for (const auto& entry : backup.data["registry"]) {
@@ -1370,6 +1462,8 @@ void restoreRegistry(Backup& backup, SpoofReport& report)
         else report.failed.push_back("restore " + label + ": " + winError());
     }
 }
+
+namespace {
 
 void restoreBootSectors(Backup& backup, SpoofReport& report)
 {
@@ -2162,6 +2256,23 @@ void printIdentifiers()
     printValue("WU SusClientId", HKEY_LOCAL_MACHINE, kWindowsUpdate, L"SusClientId");
     printValue("WU TraceId", HKEY_LOCAL_MACHINE, kWindowsUpdate, L"TraceId"); // 1.89
     printValue("GDID LID", HKEY_CURRENT_USER, kIdentityExtended, L"LID"); // 1.91
+    {
+        // 1.92: GDID Property value names and the machine LID copies.
+        const int props = scanGdidProperties();
+        if (props > 0) std::printf("  %-20s: %d value(s)\n", "GDID Property", props);
+        else std::printf("  %-20s: (not set)\n", "GDID Property");
+        const std::string machineLid = readGdidMachineLid();
+        if (!machineLid.empty()) std::printf("  %-20s: %s\n", "GDID machine LID", machineLid.c_str());
+        else std::printf("  %-20s: (not set)\n", "GDID machine LID");
+    }
+    {
+        // 1.92: Windows InstallationID (plain GUID, empty on many installs).
+        std::wstring installId;
+        if (regReadString(HKEY_LOCAL_MACHINE, kCurrentVersion, L"InstallationID", installId) && !installId.empty())
+            std::printf("  %-20s: %s\n", "InstallationID", utf8(installId).c_str());
+        else
+            std::printf("  %-20s: (not set)\n", "InstallationID");
+    }
     printValue("BIOSReleaseDate", HKEY_LOCAL_MACHINE, kSystemInformation, L"BIOSReleaseDate"); // 1.75
     printValue("NVIDIA ClientUUID", HKEY_LOCAL_MACHINE, kNvidiaGlobal, L"ClientUUID"); // 1.77
     printValue("NVIDIA PersistId", HKEY_LOCAL_MACHINE, kNvidiaGlobal, L"PersistenceIdentifier");
@@ -2454,6 +2565,24 @@ int countRegTree(HKEY root, const std::wstring& path)
     return count;
 }
 
+// 1.92: count of keys in a key tree (same count deleteKeyTree reports).
+int countRegKeys(HKEY root, const std::wstring& path)
+{
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(root, path.c_str(), 0, KEY_READ, &key) != ERROR_SUCCESS) return 0;
+    std::vector<std::wstring> subs;
+    for (DWORD index = 0;; ++index) {
+        wchar_t name[512]{};
+        DWORD length = 512;
+        if (RegEnumKeyExW(key, index, name, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+        subs.emplace_back(name);
+    }
+    RegCloseKey(key);
+    int count = 1;
+    for (const std::wstring& sub : subs) count += countRegKeys(root, path + L"\\" + sub);
+    return count;
+}
+
 // 1.84: read-only count of FileExts\*\OpenWithList values (last apps used per
 // file type).
 int countOpenWithListValues()
@@ -2547,6 +2676,13 @@ std::vector<AuditEntry> collectAudit()
         const int gdidTokens = scanGdidTokens();
         addAuditEntry(out, "registry GDID tokens", gdidTokens > 0 ? entryCountText(gdidTokens) : "");
     }
+    {
+        // 1.92: GDID Property value names and the machine LID copies.
+        const int gdidProps = scanGdidProperties();
+        addAuditEntry(out, "registry GDID Property", gdidProps > 0 ? entryCountText(gdidProps) : "");
+        addAuditEntry(out, "registry GDID machine LID", readGdidMachineLid());
+    }
+    regString("registry InstallationID", HKEY_LOCAL_MACHINE, kCurrentVersion, L"InstallationID"); // 1.92
     regString("registry NVIDIA ClientUUID", HKEY_LOCAL_MACHINE, kNvidiaGlobal, L"ClientUUID"); // 1.77
     regString("registry NVIDIA PersistenceId", HKEY_LOCAL_MACHINE, kNvidiaGlobal, L"PersistenceIdentifier");
     // 1.78: BuildGUID, NVIDIA ChipsetMatchID, GPU driver GUID, WU client ids,
@@ -3070,6 +3206,10 @@ std::vector<AuditEntry> collectAudit()
             // 1.91: Roblox client logs.
             { "trace Roblox logs", local + L"\\Roblox\\logs" },
             { "trace Epic device id cache", local + L"\\EpicGamesLauncher\\Saved\\DeviceIdCache" },
+            // 1.92: TokenBroker cache, Discord logs and Epic crash reports.
+            { "trace TokenBroker cache", local + L"\\Microsoft\\TokenBroker\\Cache" },
+            { "trace Discord logs", appdata + L"\\Discord\\logs" },
+            { "trace Epic crashes", local + L"\\EpicGamesLauncher\\Saved\\Crashes" },
             { "trace PowerShell history", appdata + L"\\Microsoft\\Windows\\PowerShell\\PSReadLine\\ConsoleHost_history.txt" },
             { "trace setupapi log", L"C:\\Windows\\INF\\setupapi.dev.log" },
             // 1.90: offline setup log and UPnP device cache.
@@ -3123,6 +3263,21 @@ std::vector<AuditEntry> collectAudit()
         for (const DirProbe& probe : dirs) {
             if (probe.path.size() <= 12) continue;
             addAuditEntry(out, probe.label, fileCountText(countFilesIn(probe.path)));
+        }
+        // 1.92: game crash reports and logs (Activision, VALORANT).
+        {
+            int activision = 0;
+            for (const wchar_t* sub : { L"\\Activision\\Call of Duty\\crash_reports", L"\\Activision\\bootstrapper\\crash_reports" }) {
+                const int n = countFilesIn(local + sub);
+                if (n > 0) activision += n;
+            }
+            addAuditEntry(out, "trace Activision crashes", fileCountText(activision));
+            int valorant = 0;
+            for (const wchar_t* sub : { L"\\VALORANT\\Saved\\Logs", L"\\VALORANT\\Saved\\Crashes" }) {
+                const int n = countFilesIn(local + sub);
+                if (n > 0) valorant += n;
+            }
+            addAuditEntry(out, "trace VALORANT logs", fileCountText(valorant));
         }
         // 1.84: NVIDIA telemetry, service profile traces and the Recycle Bin.
         {
@@ -3402,6 +3557,11 @@ std::vector<AuditEntry> collectAudit()
                 const int upnpFiles = countFilesIn(local + L"\\Microsoft\\Windows\\UPnP");
                 if (upnpFiles > 0) upnp += upnpFiles;
                 addAuditEntry(out, "trace UPnP devices", upnp > 0 ? entryCountText(upnp) : "");
+                // 1.92: GDID negative cache and device logs.
+                const int gdidNegCache = scanGdidNegativeCache();
+                addAuditEntry(out, "trace GDID negative cache", gdidNegCache > 0 ? entryCountText(gdidNegCache) : "");
+                const int gdidLogs = scanGdidDeviceLogs();
+                addAuditEntry(out, "trace GDID device logs", gdidLogs > 0 ? entryCountText(gdidLogs) : "");
                 int amcacheFiles = 0;
                 uint64_t amcacheBytes = 0;
                 for (const char* path : { "C:\\Windows\\AppCompat\\Programs\\Amcache.hve",
@@ -3591,6 +3751,7 @@ int cleanLauncherCaches(std::vector<std::string>& notes, bool dryRun, CleanQuara
         dirs.push_back(local + "\\FortniteGame\\Saved\\Logs");
         dirs.push_back(local + "\\FortniteGame\\Saved\\Crashes");
         dirs.push_back(local + "\\Discord\\Cache");
+        dirs.push_back(local + "\\Discord\\GPUCache"); // 1.92
         dirs.push_back(local + "\\Packages\\Microsoft.XboxApp_8wekyb3d8bbwe\\LocalState\\Cache");
         // 1.79: more caches that hold machine ids (btbd/hwid list).
         dirs.push_back(local + "\\NVIDIA Corporation\\GfeSDK");
@@ -3604,6 +3765,7 @@ int cleanLauncherCaches(std::vector<std::string>& notes, bool dryRun, CleanQuara
     if (!appdata.empty() && appdata.size() > 10) {
         dirs.push_back(appdata + "\\Discord\\Cache");
         dirs.push_back(appdata + "\\Discord\\Code Cache");
+        dirs.push_back(appdata + "\\Discord\\GPUCache"); // 1.92
     }
     return cleanCachePaths(dirs, files, notes, dryRun, quarantine);
 }
@@ -4246,12 +4408,22 @@ std::vector<std::string> launcherWebCacheDirs(const std::string& localAppData, c
                  "\\Packages\\Microsoft.GamingApp_8wekyb3d8bbwe\\LocalState\\EBWebView",
                  "\\Packages\\Microsoft.GamingApp_8wekyb3d8bbwe\\LocalState\\Logs",
                  "\\Packages\\Microsoft.GamingApp_8wekyb3d8bbwe\\LocalState\\DiagOutputDir",
-                 "\\Ubisoft Game Launcher\\logs" }) {
+                 "\\Ubisoft Game Launcher\\logs",
+                 // 1.92: Riot Client logs, Windows Store cache and Discord logs.
+                 "\\Riot Games\\Riot Client\\Logs",
+                 "\\Packages\\Microsoft.WindowsStore_8wekyb3d8bbwe\\LocalCache",
+                 "\\Packages\\Microsoft.WindowsStore_8wekyb3d8bbwe\\LocalState\\EBWebView",
+                 "\\Discord\\logs" }) {
             dirs.push_back(localAppData + rel);
         }
     }
     if (appData.size() > 10) {
-        for (const char* rel : { "\\Battle.net\\Cache", "\\Battle.net\\Logs" }) dirs.push_back(appData + rel);
+        for (const char* rel : { "\\Battle.net\\Cache", "\\Battle.net\\Logs",
+                 // 1.92: Discord logs and shader caches (user data stays).
+                 "\\Discord\\logs", "\\Discord\\DawnGraphiteCache", "\\Discord\\DawnWebGPUCache",
+                 "\\Discord\\GrShaderCache", "\\Discord\\GPUPersistentCache", "\\Discord\\Service Worker" }) {
+            dirs.push_back(appData + rel);
+        }
     }
     return dirs;
 }
@@ -4405,6 +4577,13 @@ std::vector<std::string> traceDirTargets(const std::string& temp, const std::str
         // 1.91: Roblox logs and the per-user UPnP device cache.
         dirs.push_back(local + "\\Roblox\\logs");
         dirs.push_back(local + "\\Microsoft\\Windows\\UPnP");
+        // 1.92: TokenBroker cache, game crash reports and VALORANT logs.
+        dirs.push_back(local + "\\Microsoft\\TokenBroker\\Cache");
+        dirs.push_back(local + "\\Activision\\Call of Duty\\crash_reports");
+        dirs.push_back(local + "\\Activision\\bootstrapper\\crash_reports");
+        dirs.push_back(local + "\\VALORANT\\Saved\\Logs");
+        dirs.push_back(local + "\\VALORANT\\Saved\\Crashes");
+        dirs.push_back(local + "\\EpicGamesLauncher\\Saved\\Crashes");
     }
     if (programData.size() > 5) {
         dirs.push_back(programData + "\\Epic\\EpicGamesLauncher\\Data\\Logs");
@@ -4526,6 +4705,8 @@ std::vector<TraceRegTarget> traceRegistryTargets()
         { "Windows Update TraceId", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate", kTraceValue, L"TraceId" },
         // 1.90: UPnP device cache (devices seen on the local network).
         { "UPnP devices", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\UPnP Device Host\\Devices", kTraceSubkeys, nullptr },
+        // 1.92: GDID negative cache (failed device id lookups per device).
+        { "GDID negative cache", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\IdentityCRL\\NegativeCache", kTraceSubkeys, nullptr },
     };
 }
 
@@ -4827,6 +5008,71 @@ int scanGdidTokens()
         if (regRead(HKEY_CURRENT_USER, std::wstring(kIdentityToken) + L"\\" + sub, L"DeviceId", type, data)) ++count;
     }
     return count;
+}
+
+// 1.92: GDID Property value names (one value per GDID). Read-only.
+std::vector<std::string> gdidPropertyNames()
+{
+    std::vector<std::string> names;
+    for (const std::wstring& name : regValueNames(HKEY_CURRENT_USER, kIdentityProperty)) {
+        const std::string text = utf8(name);
+        if (!text.empty()) names.push_back(text);
+    }
+    return names;
+}
+
+int scanGdidProperties()
+{
+    int count = 0;
+    for (const std::string& name : gdidPropertyNames()) {
+        if (isGdidHex(name)) ++count;
+    }
+    return count;
+}
+
+// 1.92: machine GDID LID copy (HKEY_USERS .DEFAULT or S-1-5-18). Read-only.
+std::string readGdidMachineLid()
+{
+    for (const wchar_t* sid : { L".DEFAULT", L"S-1-5-18" }) {
+        std::wstring lid;
+        if (regReadString(HKEY_USERS, std::wstring(sid) + L"\\" + kIdentityExtended, L"LID", lid) && !lid.empty())
+            return utf8(lid);
+    }
+    return std::string();
+}
+
+// 1.92: count of GDID NegativeCache keys (same count --clean reports). Read-only.
+int scanGdidNegativeCache()
+{
+    const int keys = countRegKeys(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\IdentityCRL\\NegativeCache");
+    return keys > 0 ? keys - 1 : 0;
+}
+
+// 1.92: count of GDID DeviceIdentities log subkeys (system profiles). Read-only.
+int scanGdidDeviceLogs()
+{
+    int count = 0;
+    for (const wchar_t* sid : { L".DEFAULT", L"S-1-5-18" }) {
+        const std::wstring base = std::wstring(sid)
+            + L"\\Software\\Microsoft\\IdentityCRL\\DeviceIdentities\\production\\Logs";
+        count += static_cast<int>(regSubkeys(HKEY_USERS, base).size());
+    }
+    return count;
+}
+
+// 1.92: --spoof --run note lines. Pure, tested.
+std::string runStartNote(const std::string& command)
+{
+    if (command.empty()) return std::string();
+    return "[run] starting " + command + " - the backup is restored when it exits";
+}
+
+std::string runTargetNote(const std::string& command, bool dryRun)
+{
+    if (command.empty()) return std::string();
+    if (dryRun)
+        return "[run] dry run: would start " + command + " after the spoof and restore the backup when it exits";
+    return "[run] " + command + " exited - restoring original IDs";
 }
 
 // 1.90: count of LogonUI last-user values and SessionData subkeys. Read-only.
@@ -5348,6 +5594,18 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
             }
             if (entries > 0)
                 notes.push_back(std::string(target.label) + ": " + entryCountText(entries));
+        }
+
+        // 1.92: GDID device logs under the system profiles (HKEY_USERS).
+        {
+            int entries = 0;
+            for (const wchar_t* sid : { L".DEFAULT", L"S-1-5-18" }) {
+                const std::wstring base = std::wstring(sid)
+                    + L"\\Software\\Microsoft\\IdentityCRL\\DeviceIdentities\\production\\Logs";
+                for (const std::wstring& sub : regSubkeys(HKEY_USERS, base))
+                    entries += deleteKeyTree(HKEY_USERS, base + L"\\" + sub, dryRun);
+            }
+            if (entries > 0) notes.push_back("GDID device logs: " + entryCountText(entries));
         }
 
         // 1.87: monitor display cache (GraphicsDrivers Configuration,
