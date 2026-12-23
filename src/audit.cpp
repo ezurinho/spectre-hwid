@@ -173,6 +173,9 @@ AuditScore auditScore(const std::vector<AuditEntry>& entries)
     int bad = 0;
     for (const AuditEntry& e : entries) {
         if (!auditIsUserMode(e.label)) continue;
+        // 1.83: trace entries are not identifiers. A clean PC has no EAC logs or
+        // crash dumps, so a missing trace must not lower the realism score.
+        if (startsWith(e.label, "trace")) continue;
         ++userMode;
         const bool missing = !e.present || auditValueMissing(e.value);
         if (missing) { ++out.missing; continue; }

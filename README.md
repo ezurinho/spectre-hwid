@@ -1,8 +1,37 @@
 # spectre
 
-[![Download spectre 1.82](https://img.shields.io/badge/Download-v1.82-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.83](https://img.shields.io/badge/Download-v1.83-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.83 changes
+
+- **More trace cleanup.** `--clean` and `--traces` now also clear:
+  - Jump Lists (`%APPDATA%\Microsoft\Windows\Recent\AutomaticDestinations` and `CustomDestinations`);
+  - MuiCache (`HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache`, one
+    value per program the user ran);
+  - ShellBags (`HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\BagMRU` and
+    `Bags`, plus the legacy `Shell\BagMRU` / `Shell\Bags` and `ShellNoRoam` keys);
+  - AppCompatFlags (`Compatibility Assistant\Persisted`, `AppCompatFlags\Custom` and
+    `AppCompatFlags\InstalledSDB`) and the `BitBucket` `LastEnum` value;
+  - WER temp files (`C:\ProgramData\Microsoft\Windows\WER\Temp`), kernel crash dumps
+    (`C:\Windows\LiveKernelReports`, `C:\Windows\Minidump`), telemetry logs
+    (`C:\ProgramData\Microsoft\Diagnosis\ETLLogs` and `EventTranscript`), CBS logs
+    (`C:\Windows\Logs\CBS`), activity history (`%LOCALAPPDATA%\ConnectedDevicesPlatform`),
+    old IE history (`%LOCALAPPDATA%\Microsoft\Windows\History`), notifications
+    (`%LOCALAPPDATA%\Microsoft\Windows\Notifications`), the old icon cache
+    (`%LOCALAPPDATA%\IconCache.db`) and `RecentFileCache.bcf`.
+- **`--clean --only <list>`.** Pick what to clear: `files`, `registry`, `network`, `logs` (or
+  `all`). For example `spectre --clean --only registry` clears only registry traces, and
+  `spectre --clean --only files --dry-run` previews the file cleanup.
+- **Audit.** `--audit` now lists the new trace sources: `trace MuiCache`, `trace ShellBags`,
+  `trace Jump Lists`, `trace AppCompatFlags`, `trace WER temp`, `trace LiveKernelReports`,
+  `trace ETLLogs`, `trace RecentFileCache`, `trace ActivityHistory`, `trace IconCache`,
+  `trace CBS logs`, `trace Notifications` and `trace History`.
+- **Realism score fix.** The realism score no longer counts `trace ...` entries. A clean PC has
+  no EAC logs or crash dumps, so a missing trace no longer lowers the score.
+- **GUI.** The demo log in the dialog shows the new trace cleanup line.
+- **Tests.** 2833 checks, 0 failures. Renders at docs/renders/spectre-1.83-*.png.
 
 ## What 1.82 changes
 
@@ -944,12 +973,12 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 | Volume serial | NTFS boot sector, offset `0x48` | new 32-bit serial, verified by re-reading the sector |
 | MAC address | `NetworkAddress` on real Ethernet/Wi-Fi NIC class entries only | real vendor OUI kept for universal NICs, last 3 bytes randomized; when `PermanentAddress` is missing the live adapter MAC is read by `NetCfgInstanceId`; LAA NICs keep the LAA bit; virtual/VPN/Bluetooth/debug adapters skipped |
 | Hostname (opt-in, `--hostname`) | `SetComputerNameExW` | `DESKTOP-XXXXXXX` |
-| Traces (`--traces`) | `%TEMP%`, `%LOCALAPPDATA%\Temp`, `C:\Windows\Temp`, `Prefetch`, `%LOCALAPPDATA%\D3DSCache`, `CrashDumps`, WER report archive/queue, `Recent`, `%LOCALAPPDATA%\Microsoft\Windows\Explorer\thumbcache_*.db` + `iconcache_*.db`, DNS, ARP, RDP MRU | best-effort delete + cache flush |
-| Registry traces | `RunMRU`, `RecentDocs`, `UserAssist`, `MountPoints2`, `bam\State\UserSettings\*`, `DiagTrack\SettingsRequests`, `Dfrg\Statistics`, `BitBucket\Volume`, `MountPoints2\CPC\Volume` | values / keys removed (backup not needed, they are usage history) |
+| Traces (`--traces`) | `%TEMP%`, `%LOCALAPPDATA%\Temp`, `C:\Windows\Temp`, `Prefetch`, `%LOCALAPPDATA%\D3DSCache`, `CrashDumps`, WER report archive/queue + `WER\Temp`, `Recent` + Jump Lists (`AutomaticDestinations`, `CustomDestinations`), `%LOCALAPPDATA%\Microsoft\Windows\Explorer\thumbcache_*.db` + `iconcache_*.db`, `%LOCALAPPDATA%\IconCache.db`, `ConnectedDevicesPlatform`, `Windows\History`, `Windows\Notifications`, `LiveKernelReports`, `Minidump`, `Diagnosis\ETLLogs` + `EventTranscript`, `Logs\CBS`, `RecentFileCache.bcf`, PowerShell history, setupapi logs, DNS, ARP, USN journal | best-effort delete + cache flush; `--clean --only files,registry,network,logs` picks what to clear |
+| Registry traces | `RunMRU`, `RecentDocs`, `UserAssist`, `MountPoints2`, `bam\State\UserSettings\*`, `DiagTrack\SettingsRequests`, `Dfrg\Statistics`, `BitBucket\Volume` + `LastEnum`, `MountPoints2\CPC\Volume`, `Compatibility Assistant\Store` + `Persisted`, `FeatureUsage`, `ComDlg32`, `TypedPaths`, `WordWheelQuery`, `MuiCache`, `ShellBags` (`BagMRU` + `Bags`), `AppCompatFlags\Custom` + `InstalledSDB`, ShimCache | values / keys removed (backup not needed, they are usage history) |
 | Network history | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkList\Profiles`, `Signatures\Unmanaged`, `Signatures\Managed` | subkeys removed (SSID / gateway MAC / timestamps); the machine reconnects as a new network profile. Not restored by `--restore` |
 | Event logs | Application, System | `ClearEventLog` best effort (Security is skipped; it needs extra rights) |
 
-Options: `--profile full,quick,stealth,security,guard`, `--only registry,smbios,edid,mac,volume,hostname`, `--skip registry,smbios,edid,mac,volume,hostname,traces,caches`, `--dry-run`, `--allow-system-volume`, `--temporary`, `--traces`, `--new-identity`, `--tune-bounds`, `--guard`, `--cpu-id`, `--no-caches`, `--silent`.
+Options: `--profile full,quick,stealth,security,guard`, `--only registry,smbios,edid,mac,volume,hostname`, `--skip registry,smbios,edid,mac,volume,hostname,traces,caches`, `--dry-run`, `--allow-system-volume`, `--temporary`, `--traces`, `--new-identity`, `--tune-bounds`, `--guard`, `--cpu-id`, `--no-caches`, `--silent`. `--clean --only files,registry,network,logs` picks what to clear.
 Auto-rotate: `--rotate-enable --rotate-hours N`, `--rotate-disable`, `--rotate-status`, `--rotate-run`, `--rotate-task-install`, `--rotate-task-remove`, `--rotate-task-status`.
 Restore preview: `--restore --dry-run` (reads only, writes nothing).
 Read-only: `--list`, `--audit`, `--audit-json`, `--audit-html FILE`, `--consistency`, `--doctor`, `--verify`, `--backup-status`, `--rotate-status`, `--clean --dry-run`.
@@ -994,7 +1023,7 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.82** (PowerShell history, setupapi logs, WER reports, Explorer history traces, audit trace entries). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.83** (Jump Lists, MuiCache, ShellBags, WER temp, kernel dumps, telemetry logs, --clean --only, realism score fix). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 0/1/2/3/4/11/17), the validator,
   audit helpers, the HTML report, the auto-rotate task XML, the restore preview, the system
   volume guard, the CHID count parser, the hostname shape, UUID v4/v5 shape and vectors, MAC OUI
@@ -1003,4 +1032,4 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   against a throwaway `SPECTRE_DATA_DIR` under `%TEMP%`.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
 - Release assets are built by `.github/workflows/release.yml` on every `v*` tag: `spectre.exe`, `SHA256SUMS.txt` and the signed `SHA256SUMS.txt.sig`. The root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe`).
-- Test count: `build\spectre-tests.exe` prints `2764 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `2833 checks, 0 failures`.

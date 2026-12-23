@@ -1475,7 +1475,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.82");
+    CHECK(std::string(versionString()) == "1.83");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -3553,6 +3553,100 @@ int main()
         CHECK(traceCounts.missing == 1);
         CHECK(traceCounts.userMode == 6);
         CHECK(traceCounts.hardware == 0);
+    }
+
+    // 1.83: trace cleanup round 2, --clean --only, realism score skips traces.
+    {
+        bool valid = false;
+        CHECK(parseCleanCategories("files", valid) == kCleanFiles);
+        CHECK(valid);
+        CHECK(parseCleanCategories("registry", valid) == kCleanRegistry);
+        CHECK(valid);
+        CHECK(parseCleanCategories("network", valid) == kCleanNetwork);
+        CHECK(valid);
+        CHECK(parseCleanCategories("logs", valid) == kCleanLogs);
+        CHECK(valid);
+        CHECK(parseCleanCategories("files,registry", valid) == (kCleanFiles | kCleanRegistry));
+        CHECK(valid);
+        CHECK(parseCleanCategories(" files , logs ", valid) == (kCleanFiles | kCleanLogs));
+        CHECK(valid);
+        CHECK(parseCleanCategories("FILES", valid) == kCleanFiles);
+        CHECK(valid);
+        CHECK(parseCleanCategories("all", valid) == kCleanAll);
+        CHECK(valid);
+        CHECK(parseCleanCategories("", valid) == 0);
+        CHECK(!valid);
+        CHECK(parseCleanCategories("bogus", valid) == 0);
+        CHECK(!valid);
+        CHECK(parseCleanCategories("files,bogus", valid) == 0);
+        CHECK(!valid);
+        CHECK(parseCleanCategories("files,", valid) == 0);
+        CHECK(!valid);
+        CHECK(parseCleanCategories(",files", valid) == 0);
+        CHECK(!valid);
+
+        CHECK(cleanCategoryList(kCleanAll) == "files, registry, network, logs");
+        CHECK(cleanCategoryList(kCleanFiles) == "files");
+        CHECK(cleanCategoryList(kCleanRegistry | kCleanLogs) == "registry, logs");
+        CHECK(cleanCategoryList(kCleanNetwork) == "network");
+        CHECK(cleanCategoryList(0) == "none");
+
+        const auto sysFiles = traceSystemFiles("C:\\Users\\me\\AppData\\Local");
+        CHECK(sysFiles.size() == 2);
+        CHECK(sysFiles[0].first == "IconCache");
+        CHECK(sysFiles[0].second == "C:\\Users\\me\\AppData\\Local\\IconCache.db");
+        CHECK(sysFiles[1].first == "RecentFileCache");
+        CHECK(sysFiles[1].second == "C:\\Windows\\AppCompat\\Programs\\RecentFileCache.bcf");
+        CHECK(traceSystemFiles("").size() == 1);
+        CHECK(traceSystemFiles("C:\\short").size() == 1);
+
+        const auto dirs = traceDirTargets("C:\\Temp", "C:\\Users\\me\\AppData\\Local",
+            "C:\\Users\\me\\AppData\\Roaming", "C:\\ProgramData");
+        auto hasDir = [&dirs](const std::string& path) {
+            for (const std::string& d : dirs) if (d == path) return true;
+            return false;
+        };
+        CHECK(hasDir("C:\\Temp"));
+        CHECK(hasDir("C:\\Users\\me\\AppData\\Local\\Temp"));
+        CHECK(hasDir("C:\\Windows\\Prefetch"));
+        CHECK(hasDir("C:\\Users\\me\\AppData\\Roaming\\Microsoft\\Windows\\Recent\\AutomaticDestinations"));
+        CHECK(hasDir("C:\\Users\\me\\AppData\\Roaming\\Microsoft\\Windows\\Recent\\CustomDestinations"));
+        CHECK(hasDir("C:\\ProgramData\\Microsoft\\Windows\\WER\\Temp"));
+        CHECK(hasDir("C:\\ProgramData\\Microsoft\\Diagnosis\\ETLLogs"));
+        CHECK(hasDir("C:\\ProgramData\\Microsoft\\Diagnosis\\EventTranscript"));
+        CHECK(hasDir("C:\\Windows\\LiveKernelReports"));
+        CHECK(hasDir("C:\\Windows\\Minidump"));
+        CHECK(hasDir("C:\\Windows\\Logs\\CBS"));
+        CHECK(hasDir("C:\\Users\\me\\AppData\\Local\\ConnectedDevicesPlatform"));
+        CHECK(hasDir("C:\\Users\\me\\AppData\\Local\\Microsoft\\Windows\\History"));
+        CHECK(hasDir("C:\\Users\\me\\AppData\\Local\\Microsoft\\Windows\\Notifications"));
+        const auto emptyDirs = traceDirTargets("", "", "", "");
+        for (const std::string& d : emptyDirs) CHECK(d.rfind("\\\\", 0) != 0);
+        CHECK(emptyDirs.size() == 5);
+
+        CHECK(auditIsUserMode("trace MuiCache"));
+        CHECK(auditIsUserMode("trace ShellBags"));
+        CHECK(auditIsUserMode("trace Jump Lists"));
+        CHECK(auditIsUserMode("trace AppCompatFlags"));
+        CHECK(verifyDeviceClass("trace MuiCache") == "other");
+
+        std::vector<AuditEntry> withTraces = {
+            AuditEntry{ "registry MachineGuid", "ab854d73-dfc5-409b-9b98-a54af9de45a7", true },
+            AuditEntry{ "trace EAC logs", "", false },
+            AuditEntry{ "trace Fortnite logs", "", false },
+            AuditEntry{ "trace MuiCache", "561 entries", true },
+        };
+        const AuditScore traceScore = auditScore(withTraces);
+        CHECK(traceScore.missing == 0);
+        CHECK(traceScore.suspicious == 0);
+        CHECK(traceScore.score == 100);
+        CHECK(traceScore.verdict == "clean");
+        std::vector<AuditEntry> onlyTraces = {
+            AuditEntry{ "trace EAC logs", "", false },
+        };
+        const AuditScore noIds = auditScore(onlyTraces);
+        CHECK(noIds.score == 0);
+        CHECK(noIds.missing == 0);
     }
 
     restoreDataDir();

@@ -70,13 +70,31 @@ void printIdentifiers();
 // overrides, hostname, CHIDs). No elevation required; nothing is written.
 std::vector<AuditEntry> collectAudit();
 
+// 1.83: --clean categories. Pick what to clear with --clean --only files,registry.
+constexpr unsigned kCleanFiles = 1u;
+constexpr unsigned kCleanRegistry = 2u;
+constexpr unsigned kCleanNetwork = 4u;
+constexpr unsigned kCleanLogs = 8u;
+constexpr unsigned kCleanAll = kCleanFiles | kCleanRegistry | kCleanNetwork | kCleanLogs;
+
+// 1.83: parse a --clean --only list (files, registry, network, logs, all). Pure, tested.
+unsigned parseCleanCategories(const std::string& list, bool& valid);
+// 1.83: readable list for the --clean --only line. Pure, tested.
+std::string cleanCategoryList(unsigned categories);
+
 // Clears common local traces (temp files, prefetch, DNS/ARP caches, RDP MRU).
 // 1.79: dryRun counts what would be removed and deletes nothing.
-int cleanTraces(std::vector<std::string>& notes, bool dryRun = false);
+// 1.83: categories picks what to clear (kCleanAll by default).
+int cleanTraces(std::vector<std::string>& notes, bool dryRun = false, unsigned categories = kCleanAll);
 
 // 1.82: files that --clean removes: PowerShell history and setupapi logs.
 // Each entry is { label, path }. Pure, tested.
 std::vector<std::pair<std::string, std::string>> traceFileTargets(const std::string& appdata);
+// 1.83: extra trace files: the old icon cache and RecentFileCache.bcf. Pure, tested.
+std::vector<std::pair<std::string, std::string>> traceSystemFiles(const std::string& localAppData);
+// 1.83: folders that --clean clears, built from the env paths. Pure, tested.
+std::vector<std::string> traceDirTargets(const std::string& temp, const std::string& local,
+    const std::string& appdata, const std::string& programData);
 
 // 1.9: clears game launcher caches (Ubisoft, Riot, Epic, Discord, Xbox) that
 // cache machine ids. Returns files removed; notes gets one line per entry.
