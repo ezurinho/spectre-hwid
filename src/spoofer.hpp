@@ -24,6 +24,7 @@ struct SpoofOptions {
     bool guard = false;       // 1.19: guard mode, rotates the identity seed on every spoof
     bool allowSystemVolume = false; // 1.70: opt-in raw write to the running Windows volume
     bool temporary = false; // 1.74: install a one-shot logon task that restores the backup
+    bool edid = true;       // 1.77: monitor EDID serial in the registry cache
 };
 
 struct SpoofReport {

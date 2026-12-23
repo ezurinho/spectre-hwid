@@ -1,4 +1,5 @@
 #include "consistency.hpp"
+#include "edid.hpp"
 #include "spoofer.hpp"
 #include "util.hpp"
 
@@ -238,6 +239,14 @@ ConsistencyReport consistencyCheck(const ConsistencyInput& input)
         }
     }
 
+    // 1.77: monitor EDID cache. A bad base block checksum means a tool or a
+    // spoof wrote bytes without fixing byte 0x7F.
+    for (const EdidInfo& edid : input.edids) {
+        ++report.checks;
+        if (!edid.checksumOk)
+            issue("edid-checksum", "monitor EDID " + edid.id + " checksum is not valid");
+    }
+
     const std::string cacheVsFirmware = entryValue(input.entries, "smbios cache vs firmware");
     if (cacheVsFirmware.rfind("DIFFERS", 0) == 0) {
         ++report.checks;
@@ -343,6 +352,32 @@ ConsistencyInput collectConsistencyInput()
         if (regReadString(HKEY_LOCAL_MACHINE, path, L"NetCfgInstanceId", value))
             nic.adapterMac = adapterMacForInstance(utf8(value));
         input.nics.push_back(nic);
+    }
+
+    // 1.77: monitor EDID cache entries (one per monitor model).
+    {
+        const wchar_t* kDisplayEnum = L"SYSTEM\\CurrentControlSet\\Enum\\DISPLAY";
+        for (const std::wstring& mon : regSubkeys(HKEY_LOCAL_MACHINE, kDisplayEnum)) {
+            const std::wstring monPath = std::wstring(kDisplayEnum) + L"\\" + mon;
+            for (const std::wstring& inst : regSubkeys(HKEY_LOCAL_MACHINE, monPath)) {
+                const std::wstring dpPath = monPath + L"\\" + inst + L"\\Device Parameters";
+                DWORD type = 0;
+                std::vector<uint8_t> edid;
+                if (!regRead(HKEY_LOCAL_MACHINE, dpPath, L"EDID", type, edid)
+                    || type != REG_BINARY || !isEdidBase(edid))
+                    continue;
+                const std::string id = utf8(mon);
+                bool seen = false;
+                for (const EdidInfo& e : input.edids) if (e.id == id) { seen = true; break; }
+                if (seen) continue;
+                EdidInfo info;
+                info.id = id;
+                info.serial = edidNumericSerial(edid);
+                info.text = edidTextSerial(edid);
+                info.checksumOk = edidChecksumOk(edid);
+                input.edids.push_back(info);
+            }
+        }
     }
     return input;
 }

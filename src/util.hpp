@@ -76,6 +76,9 @@ std::string matchAdapterMac(const std::vector<std::pair<std::string, std::string
 // Empty when the adapter is missing or the call fails.
 std::string adapterMacForInstance(const std::string& instanceId);
 std::string randomProductId();
+// 1.77: NVIDIA ClientUUID / PersistenceIdentifier look like 4 digit groups
+// joined by dashes (for example 2564-19497-7326-359023337). Pure, tested.
+std::string randomNvidiaId();
 // 1.70: random CHID in the real Windows shape: uppercase UUID v5 in braces.
 std::string randomChid();
 // 1.70: count entries in a REG_MULTI_SZ ComputerHardwareIds value. Empty or

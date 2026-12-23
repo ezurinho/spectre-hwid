@@ -92,7 +92,7 @@ void usage()
         "                                   stealth registry, smbios, volume, mac, traces (keeps hostname)\n"
         "                                   security same IDs, no traces, BIOS date kept within +-3 years\n"
         "                                   guard    security + traces, rotates the identity every run\n"
-        "      --only <list>              comma list: registry,smbios,mac,volume,hostname\n"
+        "      --only <list>              comma list: registry,smbios,edid,mac,volume,hostname\n"
         "      --hostname                 also rename the computer\n"
         "      --traces                   also clean local traces after spoofing\n"
         "      --dry-run                  report what would change, write nothing\n"
@@ -182,6 +182,7 @@ bool applyProfile(const std::string& name, SpoofOptions& opt)
 {
     if (name == "full") {
         opt.registry = opt.smbios = opt.mac = opt.volume = true;
+        opt.edid = true; // 1.77
         opt.hostname = true;
         opt.traces = true;
         return true;
@@ -189,10 +190,12 @@ bool applyProfile(const std::string& name, SpoofOptions& opt)
     if (name == "quick") {
         opt.registry = opt.mac = opt.volume = true;
         opt.smbios = opt.hostname = opt.traces = false;
+        opt.edid = false; // 1.77: quick skips hardware tables like SMBIOS
         return true;
     }
     if (name == "stealth") {
         opt.registry = opt.smbios = opt.mac = opt.volume = true;
+        opt.edid = true; // 1.77
         opt.hostname = false;
         opt.traces = true;
         opt.tuneBounds = false;
@@ -202,6 +205,7 @@ bool applyProfile(const std::string& name, SpoofOptions& opt)
         // 1.16: same coverage as stealth without trace cleaning (keeps logs for
         // troubleshooting) and with the BIOS date kept within +-3 years.
         opt.registry = opt.smbios = opt.mac = opt.volume = true;
+        opt.edid = true; // 1.77
         opt.hostname = false;
         opt.traces = false;
         opt.cleanCaches = true;
@@ -232,6 +236,7 @@ std::string optionsSummary(const SpoofOptions& o)
     };
     add(o.registry, "registry");
     add(o.smbios, "smbios");
+    add(o.edid, "edid"); // 1.77
     add(o.volume, "volume");
     add(o.mac, "mac");
     add(o.hostname, "hostname");
@@ -281,12 +286,14 @@ SpoofOptions parseOnly(const std::string& list, bool& valid)
     valid = true;
     SpoofOptions opt;
     opt.registry = opt.smbios = opt.mac = opt.volume = false;
+    opt.edid = false; // 1.77
     size_t start = 0;
     while (start <= list.size()) {
         const size_t comma = list.find(',', start);
         const std::string token = list.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
         if (token == "registry") opt.registry = true;
         else if (token == "smbios") opt.smbios = true;
+        else if (token == "edid") opt.edid = true; // 1.77
         else if (token == "mac") opt.mac = true;
         else if (token == "volume") opt.volume = true;
         else if (token == "hostname") opt.hostname = true;
@@ -1060,6 +1067,7 @@ int main(int argc, char** argv)
         }
         opt.registry = parsed.registry;
         opt.smbios = parsed.smbios;
+        opt.edid = parsed.edid; // 1.77
         opt.mac = parsed.mac;
         opt.volume = parsed.volume;
         opt.hostname = flagHostname || parsed.hostname;

@@ -11,7 +11,7 @@ namespace spectre {
 namespace {
 
 SpoofOptions makeOptions(bool registry, bool smbios, bool volume, bool mac,
-    bool hostname, bool traces, bool dryRun)
+    bool hostname, bool traces, bool dryRun, bool edid = true)
 {
     SpoofOptions opt;
     opt.registry = registry;
@@ -21,6 +21,7 @@ SpoofOptions makeOptions(bool registry, bool smbios, bool volume, bool mac,
     opt.hostname = hostname;
     opt.traces = traces;
     opt.dryRun = dryRun;
+    opt.edid = edid; // 1.77
     return opt;
 }
 
@@ -63,16 +64,18 @@ std::string encodeOptions(const SpoofOptions& o)
     out += o.efi ? 'e' : '-';
     out += o.tuneBounds ? 'b' : '-';
     out += o.guard ? 'g' : '-';
+    out += o.edid ? 'd' : '-'; // 1.77
     return out;
 }
 
 SpoofOptions decodeOptions(const std::string& text, bool& ok)
 {
     // 1.9: 8-char form adds caches (c) and efi (e); 6-char old profiles still load.
-    ok = text.size() == 6 || text.size() == 8 || text.size() == 9 || text.size() == 10;
+    // 1.77: 11-char form adds edid (d); 6/8/9/10-char old profiles still load.
+    ok = text.size() == 6 || text.size() == 8 || text.size() == 9 || text.size() == 10 || text.size() == 11;
     if (!ok) return SpoofOptions{};
     const char* chars = text.c_str();
-    const char* pattern = "rsvmhtcebg";
+    const char* pattern = "rsvmhtcebgd";
     for (size_t i = 0; i < text.size(); ++i) {
         if (chars[i] != '-' && chars[i] != pattern[i]) { ok = false; return SpoofOptions{}; }
     }
@@ -82,7 +85,8 @@ SpoofOptions decodeOptions(const std::string& text, bool& ok)
     out.cleanCaches = text.size() >= 8 ? on(6, 'c') : true;
     out.efi = text.size() >= 8 ? on(7, 'e') : true;
     out.tuneBounds = text.size() >= 9 ? on(8, 'b') : false;
-    out.guard = text.size() == 10 ? on(9, 'g') : false;
+    out.guard = text.size() >= 10 ? on(9, 'g') : false;
+    out.edid = text.size() >= 11 ? on(10, 'd') : true;
     return out;
 }
 
@@ -91,8 +95,8 @@ std::vector<ProfileEntry> builtinProfiles()
     std::vector<ProfileEntry> profiles = {
         {"full", "registry + SMBIOS + volume + MAC + hostname + traces",
             makeOptions(true, true, true, true, true, true, false), false},
-        {"quick", "registry + MAC + volume (no SMBIOS, no traces)",
-            makeOptions(true, false, true, true, false, false, false), false},
+        {"quick", "registry + MAC + volume (no SMBIOS, no EDID, no traces)",
+            makeOptions(true, false, true, true, false, false, false, false), false},
         {"stealth", "registry + SMBIOS + volume + MAC + traces, keeps hostname",
             makeOptions(true, true, true, true, false, true, false), false},
         {"security", "registry + SMBIOS + volume + MAC + caches + EFI tweak, no traces, keeps hostname, bios date tuned",
@@ -313,12 +317,14 @@ bool removeCustomProfile(const std::string& name, std::string& error)
 bool applyOnlyList(const std::string& list, SpoofOptions& options)
 {
     options.registry = options.smbios = options.mac = options.volume = options.hostname = false;
+    options.edid = false; // 1.77
     size_t start = 0;
     while (start <= list.size()) {
         const size_t comma = list.find(',', start);
         std::string token = trim(lower(list.substr(start, comma == std::string::npos ? std::string::npos : comma - start)));
         if (token == "registry") options.registry = true;
         else if (token == "smbios") options.smbios = true;
+        else if (token == "edid") options.edid = true; // 1.77
         else if (token == "mac") options.mac = true;
         else if (token == "volume") options.volume = true;
         else if (token == "hostname") options.hostname = true;

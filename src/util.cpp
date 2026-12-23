@@ -327,6 +327,20 @@ std::string randomProductId()
     return out;
 }
 
+std::string randomNvidiaId()
+{
+    auto group = [](int digits) {
+        std::string s;
+        for (int i = 0; i < digits; ++i) {
+            int d = static_cast<int>(randomU32() % 10);
+            if (i == 0 && d == 0) d = 1 + static_cast<int>(randomU32() % 9);
+            s.push_back(static_cast<char>('0' + d));
+        }
+        return s;
+    };
+    return group(4) + "-" + group(5) + "-" + group(4) + "-" + group(9);
+}
+
 // 1.70: real CHIDs are UUID v5 shaped. Build one from random bytes so a
 // fresh value never looks like a v4 GUID next to the derived entries.
 std::string randomChid()
@@ -1754,6 +1768,7 @@ std::string verifyDeviceClass(const std::string& label)
     if (label.rfind("registry", 0) == 0) return "registry";
     if (label.rfind("ComputerHardwareIds", 0) == 0) return "registry";
     if (label.rfind("Hostname", 0) == 0) return "hostname";
+    if (label.rfind("monitor", 0) == 0) return "monitor"; // 1.77: EDID serial
     return "other";
 }
 

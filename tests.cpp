@@ -1,5 +1,6 @@
 // Pure-helper tests: no registry, no disk, no elevation needed.
 #include "smbios.hpp"
+#include "edid.hpp"
 #include "audit.hpp"
 #include <fstream>
 #include "config.hpp"
@@ -732,13 +733,15 @@ int main()
         o.cleanCaches = false;
         o.efi = true;
         const std::string flags = encodeOptions(o);
-        CHECK(flags.size() == 10); // 1.19: 10th flag 'g' (guard), 6/8/9-char old profiles still load
+        CHECK(flags.size() == 11); // 1.77: 11th flag 'd' (edid), 6/8/9/10-char old profiles still load
         bool ok = false;
         const SpoofOptions back = decodeOptions(flags, ok);
         CHECK(ok && back.cleanCaches == false && back.efi == true && back.registry && back.smbios);
+        CHECK(back.edid == true);
         bool ok6 = false;
         const SpoofOptions old = decodeOptions("rsvmht", ok6);
         CHECK(ok6 && old.registry && old.smbios && old.traces && old.cleanCaches && old.efi);
+        CHECK(old.edid == true);
         bool bad = true;
         decodeOptions("rsv", bad);
         CHECK(!bad);
@@ -748,6 +751,11 @@ int main()
         CHECK(only.registry && only.cleanCaches && !only.mac);
         CHECK(applyOnlyList("registry,nocaches", only));
         CHECK(!only.cleanCaches);
+        SpoofOptions onlyEdid;
+        CHECK(applyOnlyList("edid", onlyEdid));
+        CHECK(onlyEdid.edid && !onlyEdid.registry && !onlyEdid.smbios && !onlyEdid.mac && !onlyEdid.volume);
+        CHECK(applyOnlyList("registry,edid", onlyEdid));
+        CHECK(onlyEdid.edid && onlyEdid.registry);
     }
 
     // ---- 1.16: BIOS date bounds + security profile + 9-char flag string -------------
@@ -778,7 +786,7 @@ int main()
         SpoofOptions tuned;
         tuned.tuneBounds = true;
         const std::string flags = encodeOptions(tuned);
-        CHECK(flags.size() == 10 && flags[8] == 'b' && flags[9] == '-');
+        CHECK(flags.size() == 11 && flags[8] == 'b' && flags[9] == '-' && flags[10] == 'd');
         bool ok = false;
         const SpoofOptions back = decodeOptions(flags, ok);
         CHECK(ok && back.tuneBounds && !back.guard);
@@ -788,11 +796,17 @@ int main()
         guarded.guard = true;
         guarded.tuneBounds = true;
         const std::string gflags = encodeOptions(guarded);
-        CHECK(gflags.size() == 10 && gflags[8] == 'b' && gflags[9] == 'g');
+        CHECK(gflags.size() == 11 && gflags[8] == 'b' && gflags[9] == 'g' && gflags[10] == 'd');
         const SpoofOptions gback = decodeOptions(gflags, ok);
         CHECK(ok && gback.tuneBounds && gback.guard);
         const SpoofOptions nine = decodeOptions("rsvmhtceb", ok);
         CHECK(ok && nine.tuneBounds && !nine.guard);
+        const SpoofOptions ten = decodeOptions("rsvmhtcebg", ok);
+        CHECK(ok && ten.guard && ten.edid);
+        const SpoofOptions noEdid = decodeOptions("rsvmhtcebg-", ok);
+        CHECK(ok && !noEdid.edid);
+        const SpoofOptions withEdid = decodeOptions("rsvmhtcebgd", ok);
+        CHECK(ok && withEdid.edid);
         // 1.19: guard built-in exists with tuneBounds + guard set
         bool hasGuard = false;
         for (const ProfileEntry& entry : builtinProfiles()) {
@@ -1314,14 +1328,15 @@ int main()
         summaryOpt.traces = true;
         summaryOpt.cleanCaches = false;
         const std::vector<GuiToggle> toggles = guiSummaryToggles(summaryOpt);
-        CHECK(toggles.size() == 7);
+        CHECK(toggles.size() == 8);
         CHECK(toggles[0].label == "Registry" && toggles[0].on);
         CHECK(toggles[1].label == "SMBIOS" && toggles[1].on);
-        CHECK(toggles[2].label == "Volume" && toggles[2].on);
-        CHECK(toggles[3].label == "MAC" && toggles[3].on);
-        CHECK(toggles[4].label == "Hostname" && !toggles[4].on);
-        CHECK(toggles[5].label == "Traces" && toggles[5].on);
-        CHECK(toggles[6].label == "Caches" && !toggles[6].on);
+        CHECK(toggles[2].label == "EDID" && toggles[2].on);
+        CHECK(toggles[3].label == "Volume" && toggles[3].on);
+        CHECK(toggles[4].label == "MAC" && toggles[4].on);
+        CHECK(toggles[5].label == "Hostname" && !toggles[5].on);
+        CHECK(toggles[6].label == "Traces" && toggles[6].on);
+        CHECK(toggles[7].label == "Caches" && !toggles[7].on);
         CHECK(guiHintText(true, false, true, true) == "Ready. Spoof now writes a backup first.");
         CHECK(guiHintText(true, true, true, true) == "Dry run is on. Nothing will be written.");
         CHECK(guiHintText(false, false, true, true) == "Not elevated. Some changes need admin.");
@@ -1460,7 +1475,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.76");
+    CHECK(std::string(versionString()) == "1.77");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -2966,6 +2981,117 @@ int main()
         noTime.installTimeEpoch = 0;
         noTime.sqmFirstSessionEpoch = 0;
         CHECK(consistencyCheck(noTime).clean());
+    }
+
+    // 1.77: monitor EDID serial, NVIDIA ids, option flag.
+    {
+        // Build a 128-byte EDID base block: header, serial 808923478, 0xFF
+        // serial text "8WVWSH3\n     ", 0xFC model "DELL S3422DWG", checksum.
+        std::vector<uint8_t> edid(128, 0);
+        const uint8_t header[8] = { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00 };
+        std::memcpy(edid.data(), header, 8);
+        edid[0x08] = 0x10; edid[0x09] = 0xAC; // DEL
+        edid[0x0A] = 0x2C; edid[0x0B] = 0xD1; // product 0xD12C
+        const uint32_t edidSerial = 808923478u;
+        for (int i = 0; i < 4; ++i) edid[0x0C + i] = static_cast<uint8_t>(edidSerial >> (8 * i));
+        edid[0x10] = 19; edid[0x11] = 33; // week 19, 2023
+        edid[0x36] = 0; edid[0x37] = 0; edid[0x38] = 0; edid[0x39] = 0xFF;
+        const char serialText[13] = { '8','W','V','W','S','H','3','\n',' ',' ',' ',' ',' ' };
+        std::memcpy(edid.data() + 0x3B, serialText, 13);
+        edid[0x48] = 0; edid[0x49] = 0; edid[0x4A] = 0; edid[0x4B] = 0xFC;
+        const char model[13] = { 'D','E','L','L',' ','S','3','4','2','2','D','W','G' };
+        std::memcpy(edid.data() + 0x4D, model, 13);
+        fixEdidChecksum(edid);
+        CHECK(isEdidBase(edid));
+        CHECK(edidChecksumOk(edid));
+        CHECK(edidNumericSerial(edid) == edidSerial);
+        CHECK(edidTextSerial(edid) == "8WVWSH3");
+        CHECK(!isEdidBase(std::vector<uint8_t>(64, 0)));
+        CHECK(!edidChecksumOk(std::vector<uint8_t>(64, 0)));
+
+        std::vector<uint8_t> badSum = edid;
+        badSum[0x7F] ^= 0x55;
+        CHECK(!edidChecksumOk(badSum));
+        fixEdidChecksum(badSum);
+        CHECK(edidChecksumOk(badSum));
+        CHECK(badSum == edid);
+
+        std::vector<uint8_t> patched = edid;
+        EdidPatchResult edidResult;
+        CHECK(patchEdidSerial(patched, 12345u, edidResult));
+        CHECK(edidResult.patched);
+        CHECK(edidResult.oldSerial == edidSerial);
+        CHECK(edidResult.newSerial != edidSerial);
+        CHECK(edidResult.newSerial != 0 && edidResult.newSerial != 0xFFFFFFFFu);
+        CHECK(edidNumericSerial(patched) == edidResult.newSerial);
+        CHECK(edidResult.oldText == "8WVWSH3");
+        CHECK(edidResult.textSerial);
+        CHECK(edidResult.newText.size() == 7);
+        CHECK(edidResult.newText != "8WVWSH3");
+        CHECK(edidTextSerial(patched) == edidResult.newText);
+        CHECK(edidChecksumOk(patched));
+        CHECK(patched.size() == edid.size());
+        CHECK(std::memcmp(patched.data() + 0x48, edid.data() + 0x48, 18) == 0);
+        CHECK(std::memcmp(patched.data() + 0x14, edid.data() + 0x14, 0x22) == 0);
+        CHECK(patched[0x3B + 7] == '\n');
+        for (int i = 8; i < 13; ++i) CHECK(patched[0x3B + i] == ' ');
+        std::vector<uint8_t> again = edid;
+        EdidPatchResult r2;
+        CHECK(patchEdidSerial(again, 12345u, r2));
+        CHECK(again == patched);
+        std::vector<uint8_t> other = edid;
+        EdidPatchResult r3;
+        CHECK(patchEdidSerial(other, 999u, r3));
+        CHECK(r3.newSerial != edidResult.newSerial);
+
+        std::vector<uint8_t> blank = edid;
+        std::memset(blank.data() + 0x3B, ' ', 13);
+        fixEdidChecksum(blank);
+        CHECK(edidTextSerial(blank).empty());
+        EdidPatchResult r4;
+        CHECK(patchEdidSerial(blank, 777u, r4));
+        CHECK(!r4.textSerial);
+        CHECK(edidTextSerial(blank).empty());
+        CHECK(edidChecksumOk(blank));
+
+        std::vector<uint8_t> notEdid(128, 0xAB);
+        EdidPatchResult r5;
+        CHECK(!patchEdidSerial(notEdid, 1u, r5));
+        CHECK(!r5.patched);
+
+        CHECK(edidSerialFromSeed(0) != 0 && edidSerialFromSeed(0) != 0xFFFFFFFFu);
+        CHECK(edidSerialFromSeed(42) == edidSerialFromSeed(42));
+        CHECK(edidSerialTextLike("        ", 5).empty());
+        const std::string like = edidSerialTextLike("AB12\n        ", 5);
+        CHECK(like.size() == 13);
+        CHECK(like[4] == '\n');
+        for (int i = 5; i < 13; ++i) CHECK(like[i] == ' ');
+
+        const std::string nv = randomNvidiaId();
+        CHECK(nv.size() == 25);
+        CHECK(nv[4] == '-' && nv[10] == '-' && nv[15] == '-');
+        for (size_t i = 0; i < nv.size(); ++i) {
+            if (i == 4 || i == 10 || i == 15) continue;
+            CHECK(nv[i] >= '0' && nv[i] <= '9');
+        }
+        CHECK(nv[0] != '0' && nv[5] != '0' && nv[11] != '0' && nv[16] != '0');
+        CHECK(randomNvidiaId() != nv);
+
+        ConsistencyInput edidInput;
+        edidInput.nowYear = 2026;
+        edidInput.edids.push_back(EdidInfo{ "DELD12C", 808923478u, "8WVWSH3", true });
+        const ConsistencyReport edidOk = consistencyCheck(edidInput);
+        CHECK(edidOk.clean());
+        CHECK(edidOk.issues == 0);
+        ConsistencyInput edidBad = edidInput;
+        edidBad.edids[0].checksumOk = false;
+        const ConsistencyReport edidBadReport = consistencyCheck(edidBad);
+        CHECK(!edidBadReport.clean());
+        bool hasEdidCode = false;
+        for (const ConsistencyFinding& f : edidBadReport.findings) if (f.code == "edid-checksum") hasEdidCode = true;
+        CHECK(hasEdidCode);
+        CHECK(auditIsUserMode("monitor EDID DELD12C"));
+        CHECK(verifyDeviceClass("monitor EDID DELD12C") == "monitor");
     }
 
     restoreDataDir();

@@ -20,10 +20,19 @@ struct NicMacInfo {
     std::string adapterMac;   // live adapter MAC (empty = unknown)
 };
 
+// 1.77: monitor EDID from the registry cache (one entry per monitor model).
+struct EdidInfo {
+    std::string id;        // monitor id, e.g. DELD12C
+    uint32_t serial = 0;   // numeric serial at 0x0C
+    std::string text;      // 0xFF serial text (trimmed, empty = none)
+    bool checksumOk = true;
+};
+
 struct ConsistencyInput {
     std::vector<AuditEntry> entries;
     std::vector<std::string> chids; // ComputerHardwareIds entries
     std::vector<NicMacInfo> nics;
+    std::vector<EdidInfo> edids; // 1.77: monitor EDID cache entries
     std::string liveHostname;
     std::string tcpipHostname;
     std::string tcpipNvHostname;
