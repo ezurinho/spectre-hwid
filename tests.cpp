@@ -1475,7 +1475,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.78");
+    CHECK(std::string(versionString()) == "1.79");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -3226,6 +3226,53 @@ int main()
         CHECK(auditIsUserMode("registry TPM AIK hash"));
         CHECK(verifyDeviceClass("registry BuildGUID") == "registry");
         CHECK(verifyDeviceClass("registry TPM AIK hash") == "registry");
+    }
+
+    // 1.79: disk peripheral id, --clean dry run summary.
+    {
+        CHECK(isDiskIdShape("e80b8b8f-00000000-A"));
+        CHECK(isDiskIdShape("E80B8B8F-00000000-A"));
+        CHECK(isDiskIdShape("56bb32c0-00000000-A"));
+        CHECK(!isDiskIdShape("e80b8b8-00000000-A"));
+        CHECK(!isDiskIdShape("zzzzzzzz-00000000-A"));
+        CHECK(!isDiskIdShape("e80b8b8f"));
+        CHECK(!isDiskIdShape(""));
+        CHECK(!isDiskIdShape("e80b8b8f_00000000-A"));
+
+        const std::string diskId = randomDiskIdLike("e80b8b8f-00000000-A");
+        CHECK(isDiskIdShape(diskId));
+        CHECK(diskId.size() == 19);
+        CHECK(diskId.substr(8) == "-00000000-A");
+        CHECK(diskId != "e80b8b8f-00000000-A");
+        const std::string diskUpper = randomDiskIdLike("E80B8B8F-00000000-A");
+        CHECK(isDiskIdShape(diskUpper));
+        CHECK(diskUpper.substr(8) == "-00000000-A");
+        for (size_t i = 0; i < 8; ++i) {
+            const char c = diskUpper[i];
+            CHECK((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'));
+        }
+        CHECK(randomDiskIdLike("not-a-disk-id").empty());
+        CHECK(randomDiskIdLike("").empty());
+
+        CHECK(cleanSummaryLine(12, false) == "+ removed 12 files");
+        CHECK(cleanSummaryLine(0, false) == "+ removed 0 files");
+        CHECK(cleanSummaryLine(12, true) == "+ would remove 12 files");
+        CHECK(cleanSummaryLine(0, true) == "+ would remove 0 files");
+
+        ConsistencyInput diskInput;
+        diskInput.nowYear = 2026;
+        diskInput.entries.push_back(AuditEntry{ "registry DiskPeripheral id", "e80b8b8f-00000000-A", true });
+        CHECK(consistencyCheck(diskInput).clean());
+        ConsistencyInput badDisk;
+        badDisk.nowYear = 2026;
+        badDisk.entries.push_back(AuditEntry{ "registry DiskPeripheral id", "not-a-disk-id", true });
+        const ConsistencyReport badDiskReport = consistencyCheck(badDisk);
+        CHECK(!badDiskReport.clean());
+        bool hasDiskCode = false;
+        for (const ConsistencyFinding& f : badDiskReport.findings) if (f.code == "disk-peripheral-shape") hasDiskCode = true;
+        CHECK(hasDiskCode);
+        CHECK(auditIsUserMode("registry DiskPeripheral id"));
+        CHECK(verifyDeviceClass("registry DiskPeripheral id") == "registry");
     }
 
     restoreDataDir();

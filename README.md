@@ -1,8 +1,27 @@
 # spectre
 
-[![Download spectre 1.78](https://img.shields.io/badge/Download-v1.78-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.79](https://img.shields.io/badge/Download-v1.79-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.79 changes
+
+- **Disk peripheral id.** `--spoof` now also changes the cached disk id under
+  `HKLM\HARDWARE\DESCRIPTION\System\MultifunctionAdapter\0\DiskController\0\DiskPeripheral\<n>\Identifier`
+  (shape `e80b8b8f-00000000-A`): the 8 hex digits change, the suffix and letter case stay. This is
+  a volatile cache (Windows rebuilds it at boot), so it is best effort. Backed up and restored
+  like the other values.
+- **More trace cleanup.** `--clean` and `--traces` now also clear:
+  - registry: `DiagTrack\SettingsRequests`, `Dfrg\Statistics`, `BitBucket\Volume`,
+    `MountPoints2\CPC\Volume`;
+  - caches: `NVIDIA Corporation\GfeSDK`, `Microsoft\Feeds`, `Microsoft\Feeds Cache`,
+    `Microsoft\Windows\INetCache`, `Microsoft\Windows\INetCookies`, `Microsoft\Windows\WebCache`
+    and `Microsoft\XboxLive\AuthStateCache.dat`.
+- **`--clean --dry-run`.** Shows what would be removed (files and registry entries) and deletes
+  nothing. The summary line says `+ would remove N files` instead of `+ removed N files`.
+- **Audit, list and consistency.** `--audit` shows `registry DiskPeripheral id`, `--list` shows
+  `DiskPeripheral id`, `--consistency` has a new `disk-peripheral-shape` check.
+- **Tests.** 2571 checks, 0 failures. Renders at docs/renders/spectre-1.79-*.png.
 
 ## What 1.78 changes
 
@@ -827,6 +846,7 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 | `AccountDomainSid` / `PingID` | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate` | new value with the same type and length when the value exists (binary SID keeps its 8-byte header, SID string keeps its prefix and part count) |
 | `WindowsAIKHash` | `HKLM\SYSTEM\CurrentControlSet\Services\TPM\WMI` | same length random bytes when the value exists |
 | `RandomSeed` | `HKLM\SYSTEM\CurrentControlSet\Services\TPM\ODUID` | same length random bytes when the value exists |
+| DiskPeripheral id | `HKLM\HARDWARE\DESCRIPTION\System\MultifunctionAdapter\0\DiskController\0\DiskPeripheral\<n>\Identifier` | new 8 hex digits, suffix and case kept (`e80b8b8f-00000000-A`); volatile cache, best effort |
 | Monitor EDID serial | `HKLM\SYSTEM\CurrentControlSet\Enum\DISPLAY\*\*\Device Parameters\EDID` | new numeric serial (`0x0C..0x0F`) and `0xFF` serial text (same shape), base block checksum fixed; timings and model stay |
 | `SusClientId` / `SusClientIdValidation` | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate` | new GUID when the value exists |
 | SMBIOS UUID | `HKLM\SYSTEM\CurrentControlSet\Services\mssmbios\Data\SMBiosData` | 16-byte version-4 UUID in place, SMBIOS byte order |
@@ -840,19 +860,19 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 | `BIOSReleaseDate` | same key | random `MM/DD/YYYY` date (2020-2025) when the value exists |
 | `Dhcpv6DUID` | `HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters` | random binary bytes, same length, keeps first byte (DUID type) |
 | `Tcpip\Parameters\Hostname` / `NV Hostname` | `HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters` | mirrors the spoofed hostname when present |
-| Launcher caches | `%LOCALAPPDATA%` / `%APPDATA%`: Ubisoft, Riot Client, Epic WebCache, Fortnite WebCache, Discord, Xbox | files removed (`cleanLauncherCaches`), skipped by `--no-caches` |
+| Launcher caches | `%LOCALAPPDATA%` / `%APPDATA%`: Ubisoft, Riot Client, Epic WebCache, Fortnite WebCache, Discord, Xbox, NVIDIA GfeSDK, Microsoft Feeds / Feeds Cache, INetCache, INetCookies, WebCache, XboxLive AuthStateCache.dat | files removed (`cleanLauncherCaches`), skipped by `--no-caches` |
 | Volume serial | NTFS boot sector, offset `0x48` | new 32-bit serial, verified by re-reading the sector |
 | MAC address | `NetworkAddress` on real Ethernet/Wi-Fi NIC class entries only | real vendor OUI kept for universal NICs, last 3 bytes randomized; when `PermanentAddress` is missing the live adapter MAC is read by `NetCfgInstanceId`; LAA NICs keep the LAA bit; virtual/VPN/Bluetooth/debug adapters skipped |
 | Hostname (opt-in, `--hostname`) | `SetComputerNameExW` | `DESKTOP-XXXXXXX` |
 | Traces (`--traces`) | `%TEMP%`, `%LOCALAPPDATA%\Temp`, `C:\Windows\Temp`, `Prefetch`, `%LOCALAPPDATA%\D3DSCache`, `CrashDumps`, WER report archive/queue, `Recent`, `%LOCALAPPDATA%\Microsoft\Windows\Explorer\thumbcache_*.db` + `iconcache_*.db`, DNS, ARP, RDP MRU | best-effort delete + cache flush |
-| Registry traces | `RunMRU`, `RecentDocs`, `UserAssist`, `MountPoints2`, `bam\State\UserSettings\*` | values / keys removed (backup not needed, they are usage history) |
+| Registry traces | `RunMRU`, `RecentDocs`, `UserAssist`, `MountPoints2`, `bam\State\UserSettings\*`, `DiagTrack\SettingsRequests`, `Dfrg\Statistics`, `BitBucket\Volume`, `MountPoints2\CPC\Volume` | values / keys removed (backup not needed, they are usage history) |
 | Network history | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkList\Profiles`, `Signatures\Unmanaged`, `Signatures\Managed` | subkeys removed (SSID / gateway MAC / timestamps); the machine reconnects as a new network profile. Not restored by `--restore` |
 | Event logs | Application, System | `ClearEventLog` best effort (Security is skipped; it needs extra rights) |
 
 Options: `--profile full,quick,stealth,security,guard`, `--only registry,smbios,edid,mac,volume,hostname`, `--skip registry,smbios,edid,mac,volume,hostname,traces,caches`, `--dry-run`, `--allow-system-volume`, `--temporary`, `--traces`, `--new-identity`, `--tune-bounds`, `--guard`, `--cpu-id`, `--no-caches`, `--silent`.
 Auto-rotate: `--rotate-enable --rotate-hours N`, `--rotate-disable`, `--rotate-status`, `--rotate-run`, `--rotate-task-install`, `--rotate-task-remove`, `--rotate-task-status`.
 Restore preview: `--restore --dry-run` (reads only, writes nothing).
-Read-only: `--list`, `--audit`, `--audit-json`, `--audit-html FILE`, `--consistency`, `--doctor`, `--verify`, `--backup-status`, `--rotate-status`.
+Read-only: `--list`, `--audit`, `--audit-json`, `--audit-html FILE`, `--consistency`, `--doctor`, `--verify`, `--backup-status`, `--rotate-status`, `--clean --dry-run`.
 
 ## Safety
 
@@ -894,7 +914,7 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.78** (BuildGUID, NVIDIA ChipsetMatchID, GPU driver GUID, WU ids, TPM ids, --skip). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.79** (disk peripheral id, more trace cleanup, --clean --dry-run). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 0/1/2/3/4/11/17), the validator,
   audit helpers, the HTML report, the auto-rotate task XML, the restore preview, the system
   volume guard, the CHID count parser, the hostname shape, UUID v4/v5 shape and vectors, MAC OUI
@@ -903,4 +923,4 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   against a throwaway `SPECTRE_DATA_DIR` under `%TEMP%`.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
 - Release assets are built by `.github/workflows/release.yml` on every `v*` tag: `spectre.exe`, `SHA256SUMS.txt` and the signed `SHA256SUMS.txt.sig`. The root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe`).
-- Test count: `build\spectre-tests.exe` prints `2538 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `2571 checks, 0 failures`.

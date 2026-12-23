@@ -5223,6 +5223,7 @@ int renderGui(const std::string& dir)
         appendLog(state->log, "  + registry NVIDIA ChipsetMatchID");
         appendLog(state->log, "  + registry GPU UserModeDriverGUID");
         appendLog(state->log, "  + registry TPM AIK hash");
+        appendLog(state->log, "  + registry DiskPeripheral id");
         appendLog(state->log, "  + smbios System UUID");
         appendLog(state->log, "  + smbios System serial");
         appendLog(state->log, "  + smbios Baseboard serial");
@@ -5237,8 +5238,8 @@ int renderGui(const std::string& dir)
         appendLog(state->log, "  . skipped network adapter 3 (virtual)");
         appendLog(state->log, "  . skipped network adapter 4 (virtual)");
         appendLog(state->log, "  . skipped CPUID (off by default)");
-        appendLog(state->log, "  + cleaned 12 trace files");
-        appendLog(state->log, "  + cleared 5 launcher caches");
+        appendLog(state->log, "  + cleaned 16 trace files");
+        appendLog(state->log, "  + cleared 7 launcher caches");
         appendLog(state->log, "[i] original values saved to C:\\ProgramData\\Spectre\\backup.json");
         updateSummaryAndControls(hwnd, *state);
     }

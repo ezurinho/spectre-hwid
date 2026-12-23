@@ -407,6 +407,41 @@ std::string randomSidText(const std::string& original)
     return out;
 }
 
+bool isDiskIdShape(const std::string& text)
+{
+    if (text.size() < 10 || text[8] != '-') return false;
+    for (size_t i = 0; i < 8; ++i) {
+        const char c = text[i];
+        const bool digit = c >= '0' && c <= '9';
+        const bool lowerHex = c >= 'a' && c <= 'f';
+        const bool upperHex = c >= 'A' && c <= 'F';
+        if (!digit && !lowerHex && !upperHex) return false;
+    }
+    return true;
+}
+
+std::string randomDiskIdLike(const std::string& original)
+{
+    if (!isDiskIdShape(original)) return {};
+    bool upper = false;
+    for (size_t i = 0; i < 8; ++i) {
+        if (original[i] >= 'A' && original[i] <= 'F') upper = true;
+    }
+    std::string out = randomHex(8);
+    if (upper) {
+        for (char& c : out) {
+            if (c >= 'a' && c <= 'f') c = static_cast<char>(c - 'a' + 'A');
+        }
+    }
+    out += original.substr(8);
+    return out;
+}
+
+std::string cleanSummaryLine(int files, bool dryRun)
+{
+    return std::string(dryRun ? "+ would remove " : "+ removed ") + std::to_string(files) + " files";
+}
+
 // 1.70: real CHIDs are UUID v5 shaped. Build one from random bytes so a
 // fresh value never looks like a v4 GUID next to the derived entries.
 std::string randomChid()
