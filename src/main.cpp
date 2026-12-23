@@ -113,7 +113,8 @@ void usage()
         "      --tune-bounds              keep the spoofed BIOS date within +-3 years of the original\n"
         "      --guard                    guard mode: same as --new-identity plus bios date tuned\n"
         "      --force                    run even when an anti-cheat process or service is running\n"
-        "      --run <exe>                after the spoof, start this app and restore the backup when it exits\n"
+        "      --run <exe>                after the spoof or clean, start this app (after --spoof the backup\n"
+        "                                   is restored when the app exits)\n"
         "      --status                   one-shot status (verify/rotate/backup/history)\n"
         "      --watch[=SECS]             with --status or --doctor: re-run every SECS seconds (default 30)\n"
         "  spectre                        open the Windows GUI (default - no terminal)\n"
@@ -160,7 +161,9 @@ void usage()
         "                                 cache, LogonUI last user, setupapi offline log, Firefox crash\n"
         "                                 dumps, Roblox logs, Rockstar log, GDID negative cache and\n"
         "                                 device logs, TokenBroker cache, Discord logs, game crash\n"
-        "                                 reports, Windows Store cache\n"
+        "                                 reports, Windows Store cache, WDI logs, USO update logs,\n"
+        "                                 Delivery Optimization cache, WinSAT data, EAC, BattlEye and\n"
+        "                                 Vanguard logs\n"
         "                                 (--only files,registry,network,logs,caches: pick what to clear)\n"
         "                                 (--dry-run: show what would be removed, delete nothing)\n"
         "                                 (--json: machine output)\n"
@@ -491,9 +494,28 @@ bool doRestore(bool force, bool dryRun)
     return false;
 }
 
+// 1.93: starts one app and does not wait for it (--clean --run).
+bool startRunCommand(const std::string& command, std::string& error)
+{
+    std::wstring cmd = widen(command);
+    std::vector<wchar_t> line(cmd.begin(), cmd.end());
+    line.push_back(L'\0');
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+        error = winError();
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
 bool doClean(bool dryRun = false, unsigned categories = kCleanAll, bool jsonOut = false,
     bool allUsers = false, bool quarantine = false, bool displayCache = false,
-    bool deviceHistory = false, bool rebootDelete = false, bool eventLogs = false)
+    bool deviceHistory = false, bool rebootDelete = false, bool eventLogs = false,
+    const std::string& runCommand = "")
 {
     std::vector<std::string> notes;
     std::string quarantineId;
@@ -501,7 +523,12 @@ bool doClean(bool dryRun = false, unsigned categories = kCleanAll, bool jsonOut 
         deviceHistory, rebootDelete, eventLogs);
     if (!dryRun) appendSpoofHistory(timestamp(), "clean", "traces", "");
     if (jsonOut) {
+        if (!runCommand.empty() && dryRun) notes.push_back(cleanRunNote(runCommand, true));
         std::printf("%s\n", cleanJson(dryRun, categories, removed, notes, quarantineId).c_str());
+        if (!runCommand.empty() && !dryRun) {
+            std::string error;
+            if (!startRunCommand(runCommand, error)) return false;
+        }
         return true;
     }
     std::printf("\n[%s]\n  %s\n", dryRun ? "clean dry run" : "clean",
@@ -516,6 +543,19 @@ bool doClean(bool dryRun = false, unsigned categories = kCleanAll, bool jsonOut 
     if (eventLogs) std::printf("  . event logs: on\n");
     for (const std::string& note : notes) std::printf("  + %s\n", note.c_str());
     if (dryRun) std::printf("  . nothing was deleted (dry run)\n");
+    // 1.93: --clean --run <exe>: start one app after the clean.
+    if (!runCommand.empty()) {
+        if (dryRun) {
+            std::printf("%s\n", cleanRunNote(runCommand, true).c_str());
+        } else {
+            std::string error;
+            if (!startRunCommand(runCommand, error)) {
+                std::printf("[!] cannot start %s: %s\n", runCommand.c_str(), error.c_str());
+                return false;
+            }
+            std::printf("%s\n", cleanRunNote(runCommand, false).c_str());
+        }
+    }
     return true;
 }
 
@@ -1302,12 +1342,12 @@ int main(int argc, char** argv)
     if (flagAllowSystemVolume) opt.allowSystemVolume = true; // 1.70
     if (flagTemporary) opt.temporary = true; // 1.74
     if (flagForce) opt.force = true; // 1.87: skip the anti-cheat preflight
-    if (!runCommand.empty()) { // 1.92: --run <exe> with --spoof
-        if (mode != "spoof") {
-            std::printf("[!] --run only works with --spoof\n");
+    if (!runCommand.empty()) { // 1.92: --run <exe> with --spoof or --clean
+        if (mode != "spoof" && mode != "clean") {
+            std::printf("[!] --run only works with --spoof or --clean\n");
             return 1;
         }
-        opt.runCommand = runCommand;
+        if (mode == "spoof") opt.runCommand = runCommand;
     }
     if (hasSkip) { // 1.78: turn parts off after the profile / --only / default
         if (!applySkipList(skipList, opt)) {
@@ -1962,7 +2002,7 @@ int main(int argc, char** argv)
                         spoofReportFile) ? 0 : 1;
     if (mode == "backup-status") return doBackupStatus(flagJson) ? 0 : 1;
     if (mode == "restore") return doRestore(flagForce) ? 0 : 1;
-    if (mode == "clean") return doClean(flagDryRun, cleanCategories, flagJson, flagAllUsers, flagQuarantine, flagDisplayCache, flagUsbHistory, flagRebootDelete, flagEventLogs) ? 0 : 1;
+    if (mode == "clean") return doClean(flagDryRun, cleanCategories, flagJson, flagAllUsers, flagQuarantine, flagDisplayCache, flagUsbHistory, flagRebootDelete, flagEventLogs, runCommand) ? 0 : 1;
     if (mode == "quarantine-restore") return doQuarantineRestore(quarantineRestoreId, flagDryRun) ? 0 : 1; // 1.87
     if (mode == "quarantine-delete") return doQuarantineDelete(quarantineDeleteId) ? 0 : 1; // 1.87
     return 0;

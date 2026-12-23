@@ -1,10 +1,110 @@
-# Trace research notes (round 22, version 1.92)
+# Trace research notes (round 23, version 1.93)
 
 Date: 2026-12-23
 
-This file lists the public sources read for the 1.84 to 1.92 trace cleanup
+This file lists the public sources read for the 1.84 to 1.93 trace cleanup
 rounds, what spectre now clears, and what is left out on purpose.
 All checks on this PC were read-only (key and folder counts only).
+
+## 1.93 round (round 23)
+
+Sources read for 1.93:
+
+- Bombeu, cracked.st "EAC HWID Spoofing - Complete List of Identifiers,
+  Registry Keys, and Files to Clean" (June 2026): WDI and log folders,
+  `Services\Disk\Enum`, `PrefetchParameters` `BootId` / `BaseTime`,
+  `DeviceMetadataCache`, `LogFiles` and the telemetry ids.
+- `jhon2f/fortnite-ac-reversal` (`docs/10-cleaner-ban-traces.md`, DeepWiki
+  5.3) and `morelli690/fortnite-ac-reversal-bypass` docs/10:
+  `C:\ProgramData\EasyAntiCheat` and `C:\ProgramData\EasyAntiCheat_EOS` hold
+  persistent config, boot cookies and cached session metadata.
+- RageByte "HWID Bans & Spoofers" guide (2026-07-15) and KyTech "Type-2
+  Hypervisor HWID Spoofers & Trace Cleaning Explained" (2026-12-05): the
+  cleaner runs before the game, anti-cheat traces under
+  `C:\ProgramData\{BattlEye,EasyAntiCheat}`, event logs and shader caches.
+- `gmh5225/HWID-Full-Hwid-Spoofer-V6` DeepWiki 2.2 and 2.4 (registry cleaner
+  and file/cache wiping): event logs, shader caches, anti-cheat traces. Its
+  batch deletes and kernel parts are not copied.
+- `01RG0/hwid-spoofer` README: shadow copies, credential tokens,
+  `Drivers\*.tmp`, USN journal, pattern sweeps (left out: user tokens, shadow
+  copies, raw file sweeps).
+- `gd03gd031/Windows-GDID-Changer` README: the GDID is server assigned;
+  forcing a new GDID means removing Microsoft session and device tokens and
+  registering again (signs out of Store, Xbox, OneDrive and Teams). Left out:
+  spectre rotates only the local GDID values.
+- GamerGuru BattlEye storage page: `%LOCALAPPDATA%\BattlEye` and
+  `C:\ProgramData\BattlEye`.
+
+Read-only counts on this PC (2026-12-23):
+
+| Target | Files or entries on this PC |
+|---|---:|
+| `C:\Windows\System32\WDI` | 15 files, 78.9 MB (`LogFiles` 8 files 76.5 MB, StartupInfo SID XMLs, 3 snapshot ETLs, `.bin` / `.dat`) |
+| `C:\ProgramData\USOShared\Logs` | 76 files, 100.2 MB |
+| `C:\Windows\ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization` | 421 files, 30.2 MB |
+| `C:\Windows\Performance\WinSAT\DataStore` | 6 XML files, 0.4 MB |
+| `C:\Windows\System32\LogFiles\WMI\RtBackup` | 24 files, 99.7 MB (already inside `trace WMI logs`) |
+| `C:\ProgramData\Microsoft\Windows\DeviceMetadataCache` | 9 files, 1.3 MB (left out) |
+| `C:\ProgramData\Microsoft\Network\Downloader` (`qmgr.db`) | 10 files, 10 MB (left out) |
+| `C:\ProgramData\Microsoft\Diagnosis\DownloadedSettings` | 18 files, 7.8 MB (left out) |
+| `HKLM\SYSTEM\CurrentControlSet\Services\Disk\Enum` and `partmgr\Enum` | 2 disk instance paths, no serial (left out) |
+| `PrefetchParameters` `BootId` / `BaseTime` | 71 / 800233571 (left out) |
+| `HKLM\SOFTWARE\Microsoft\Windows SelfHost\Applicability` | missing |
+| `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Device Metadata` `DeviceID` | not present (settings only) |
+| `HKEY_USERS\.DEFAULT\...\Explorer\VolumeCache` | missing |
+| `C:\ProgramData\EasyAntiCheat` / `EasyAntiCheat_EOS` / `BattlEye` | missing on this PC |
+| `C:\Program Files\Riot Vanguard` | folder exists, 0 files |
+| `--audit` | entries 184, present 143, missing 41, user-mode 175, hardware 9, realism 70/100; `trace WDI logs` 15 files, `trace USO logs` 76 files, `trace Delivery Optimization` 421 files, `trace WinSAT` 6 files, `trace BattlEye logs` not set, `trace Vanguard logs` not set |
+| `--clean --dry-run --device-history --event-logs --reboot-delete --display-cache` | 119,021 files (was 116,101 in 1.92); Event logs 165 channels, 169 MB |
+| `--clean --dry-run --only caches` | 38,270 files (38,276 in 1.92) |
+
+What 1.93 adds:
+
+- `--clean` and `--traces` clear `C:\Windows\System32\WDI` (WDI boot and
+  diagnostic logs), `C:\ProgramData\USOShared\Logs` (Windows Update
+  Orchestrator logs), the Delivery Optimization cache under
+  `NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization` and
+  `C:\Windows\Performance\WinSAT\DataStore` (WinSAT assessment files).
+  `--audit` adds `trace WDI logs`, `trace USO logs`,
+  `trace Delivery Optimization` and `trace WinSAT`.
+- `--clean` and `--traces` clear `C:\ProgramData\EasyAntiCheat`,
+  `C:\ProgramData\EasyAntiCheat_EOS`, `C:\ProgramData\BattlEye`,
+  `%LOCALAPPDATA%\BattlEye`, `%LOCALAPPDATA%\EasyAntiCheat` and
+  `C:\Program Files\Riot Vanguard\Logs`. `--audit` adds `trace BattlEye logs`
+  and `trace Vanguard logs`.
+- `--run <exe>` also works with `--clean`: start one app after the clean
+  (cleaner -> game workflow). `--dry-run` prints what it would start and
+  starts nothing.
+- The GUI demo log line mentions WDI and USO.
+
+What 1.93 leaves out on purpose:
+
+- `C:\ProgramData\Microsoft\Windows\DeviceMetadataCache` (device icons and
+  names, re-downloaded on demand), `C:\ProgramData\Microsoft\Network\Downloader`
+  (BITS queue db) and `C:\ProgramData\Microsoft\Diagnosis\DownloadedSettings`
+  (telemetry settings JSON): config or queue data, not hardware ids.
+- `HKLM\SYSTEM\CurrentControlSet\Services\Disk\Enum` and `partmgr\Enum`: live
+  disk mapping, no serial in the path, rebuilt at boot.
+- `PrefetchParameters` `BootId` / `BaseTime`: per-boot values, not hardware
+  ids.
+- `C:\Windows\System32\LogFiles\WMI\RtBackup`: already inside `LogFiles\WMI`.
+- `USOPrivate\UpdateStore\store.db` and `SoftwareDistribution\DataStore`:
+  update state databases.
+- `C:\Program Files (x86)\EasyAntiCheat_EOS` binaries: program files, not
+  traces.
+- Forcing a new GDID by removing Microsoft session tokens (signs out of
+  Store, Xbox, OneDrive and Teams): only the local GDID values rotate.
+- Same as 1.84 to 1.92: shadow copies, Credential Manager tokens, the WMI
+  repository, the Windows Search index, SYSTEM.LOG1/2, pagefile, hiberfil,
+  swapfile, Windows.old, Appraiser, TelemetryController, Orchestrator,
+  AppRepository, UserChoice, OpenWithProgids, Search settings, GameDVR
+  settings, TPM quote key, EAC service settings and the `Security` blob, ReFS
+  volume serial, removable drive volume serials, `SleepStudy`,
+  `StartupApproved`, `BackgroundAccessApplications`, `MountedDevices`,
+  `DeviceContainers`, `DeviceClasses`, `PendingFileRenameOperations`,
+  `Enum\DISPLAY`, `Enum\STORAGE\VolumeSnapshot`, `Enum\PCI`, `Enum\ACPI`,
+  `Enum\ROOT`, browser cookies and history,
+  `%LOCALAPPDATA%\Microsoft\Windows\Clipboard`.
 
 ## 1.92 round (round 22)
 

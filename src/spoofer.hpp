@@ -225,6 +225,8 @@ int scanGdidDeviceLogs();
 // 1.92: --spoof --run note lines. Pure, tested.
 std::string runStartNote(const std::string& command);
 std::string runTargetNote(const std::string& command, bool dryRun);
+// 1.93: --clean --run note lines. Pure, tested.
+std::string cleanRunNote(const std::string& command, bool dryRun);
 
 // 1.90: trace event log channels that --clean --event-logs clears. Pure, tested.
 std::vector<std::wstring> eventLogTraceChannels();
