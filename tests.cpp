@@ -1544,7 +1544,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.92");
+    CHECK(std::string(versionString()) == "1.93");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -3716,7 +3716,7 @@ int main()
         CHECK(hasDir("C:\\Users\\me\\AppData\\Local\\Microsoft\\Windows\\Notifications"));
         const auto emptyDirs = traceDirTargets("", "", "", "");
         for (const std::string& d : emptyDirs) CHECK(d.rfind("\\\\", 0) != 0);
-        CHECK(emptyDirs.size() == 45);
+        CHECK(emptyDirs.size() == 49);
 
         CHECK(auditIsUserMode("trace MuiCache"));
         CHECK(auditIsUserMode("trace ShellBags"));
@@ -3775,7 +3775,7 @@ int main()
         CHECK(hasDir("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Temp"));
         CHECK(hasDir("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Temp"));
         const auto emptyDirs = traceDirTargets("", "", "", "");
-        CHECK(emptyDirs.size() == 45);
+        CHECK(emptyDirs.size() == 49);
         for (const std::string& d : emptyDirs) CHECK(d.rfind("\\\\", 0) != 0);
 
         const auto regTargets = traceRegistryTargets();
@@ -4203,7 +4203,7 @@ int main()
         CHECK(hasDir("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\D3DSCache"));
         CHECK(hasDir("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\Caches"));
         const auto emptyDirs = traceDirTargets("", "", "", "");
-        CHECK(emptyDirs.size() == 45);
+        CHECK(emptyDirs.size() == 49);
         for (const std::string& d : emptyDirs) CHECK(d.rfind("\\\\", 0) != 0);
 
         const auto regTargets = traceRegistryTargets();
@@ -4709,6 +4709,46 @@ int main()
             CHECK(!regReadString(HKEY_CURRENT_USER, renameSub, newName.c_str(), text));
             RegDeleteTreeW(HKEY_CURRENT_USER, renameSub.c_str());
         }
+    }
+
+    // 1.93: WDI, USO, Delivery Optimization, WinSAT and anti-cheat traces,
+    // and --clean --run.
+    {
+        auto hasPath = [](const std::vector<std::string>& list, const std::string& path) {
+            return std::find(list.begin(), list.end(), path) != list.end();
+        };
+        const auto dirs = traceDirTargets("C:\\Temp", "C:\\Users\\me\\AppData\\Local",
+            "C:\\Users\\me\\AppData\\Roaming", "C:\\ProgramData");
+        CHECK(hasPath(dirs, "C:\\Windows\\System32\\WDI"));
+        CHECK(hasPath(dirs, "C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\DeliveryOptimization"));
+        CHECK(hasPath(dirs, "C:\\Windows\\Performance\\WinSAT\\DataStore"));
+        CHECK(hasPath(dirs, "C:\\Program Files\\Riot Vanguard\\Logs"));
+        CHECK(hasPath(dirs, "C:\\ProgramData\\USOShared\\Logs"));
+        CHECK(hasPath(dirs, "C:\\ProgramData\\EasyAntiCheat"));
+        CHECK(hasPath(dirs, "C:\\ProgramData\\EasyAntiCheat_EOS"));
+        CHECK(hasPath(dirs, "C:\\ProgramData\\BattlEye"));
+        CHECK(hasPath(dirs, "C:\\Users\\me\\AppData\\Local\\BattlEye"));
+        CHECK(hasPath(dirs, "C:\\Users\\me\\AppData\\Local\\EasyAntiCheat"));
+
+        CHECK(cleanRunNote("C:\\Games\\game.exe", true).find("dry run") != std::string::npos);
+        CHECK(cleanRunNote("C:\\Games\\game.exe", true).find("C:\\Games\\game.exe") != std::string::npos);
+        CHECK(cleanRunNote("C:\\Games\\game.exe", true).find("clean") != std::string::npos);
+        CHECK(cleanRunNote("C:\\Games\\game.exe", false).find("started C:\\Games\\game.exe") != std::string::npos);
+        CHECK(cleanRunNote("", true).empty());
+        CHECK(cleanRunNote("", false).empty());
+
+        CHECK(auditIsUserMode("trace WDI logs"));
+        CHECK(auditIsUserMode("trace USO logs"));
+        CHECK(auditIsUserMode("trace Delivery Optimization"));
+        CHECK(auditIsUserMode("trace WinSAT"));
+        CHECK(auditIsUserMode("trace Vanguard logs"));
+        CHECK(auditIsUserMode("trace BattlEye logs"));
+        CHECK(verifyDeviceClass("trace WDI logs") == "other");
+        CHECK(verifyDeviceClass("trace USO logs") == "other");
+        CHECK(verifyDeviceClass("trace Delivery Optimization") == "other");
+        CHECK(verifyDeviceClass("trace WinSAT") == "other");
+        CHECK(verifyDeviceClass("trace Vanguard logs") == "other");
+        CHECK(verifyDeviceClass("trace BattlEye logs") == "other");
     }
 
     restoreDataDir();

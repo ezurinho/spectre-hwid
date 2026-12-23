@@ -1,8 +1,31 @@
 # spectre
 
-[![Download spectre 1.92](https://img.shields.io/badge/Download-v1.92-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.93](https://img.shields.io/badge/Download-v1.93-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.93 changes
+
+- **WDI, USO and Delivery Optimization logs.** `--clean` and `--traces` now also clear
+  `C:\Windows\System32\WDI` (WDI boot and diagnostic logs, 15 files, 79 MB on this PC),
+  `C:\ProgramData\USOShared\Logs` (Windows Update Orchestrator logs, 76 files, 100 MB),
+  the Delivery Optimization cache
+  (`C:\Windows\ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization`,
+  421 files, 30 MB) and `C:\Windows\Performance\WinSAT\DataStore` (WinSAT assessment files,
+  6 files). `--audit` adds `trace WDI logs`, `trace USO logs`, `trace Delivery Optimization`
+  and `trace WinSAT`.
+- **Anti-cheat log folders.** `--clean` and `--traces` now also clear
+  `C:\ProgramData\EasyAntiCheat`, `C:\ProgramData\EasyAntiCheat_EOS`,
+  `C:\ProgramData\BattlEye`, `%LOCALAPPDATA%\BattlEye`, `%LOCALAPPDATA%\EasyAntiCheat` and
+  `C:\Program Files\Riot Vanguard\Logs`. `--audit` adds `trace BattlEye logs` and
+  `trace Vanguard logs`.
+- **`--clean --run <exe>`.** `--run` now also works with `--clean`: start one app after the
+  clean (with `--spoof` it still restores the backup when the app exits). `--dry-run` only
+  prints what it would start.
+- **GUI.** The demo log line now mentions WDI and USO.
+- **Help.** `--help` lists the new trace sources and the `--clean --run` switch.
+- **Research.** `docs/TRACE-RESEARCH.md` has the round 23 sources and what is left out.
+- **Tests.** 3670 checks, 0 failures. Renders at docs/renders/spectre-1.93-*.png.
 
 ## What 1.92 changes
 

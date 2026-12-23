@@ -1778,7 +1778,7 @@ SpoofReport runSpoof(const SpoofOptions& options, Backup& backup)
     // 1.3: a dry run must be side-effect free: trace cleaning is skipped and
     // only reported (research P0).
     if (options.traces && options.dryRun) {
-        report.applied.push_back("traces: would clean temp, prefetch, DNS/ARP, shell history, setupapi logs, Explorer history, jump lists, MuiCache, ShellBags, boot logs, update logs, NVIDIA telemetry, shader caches, WMI logs, Recycle Bin, Taskband, Search history, GameDVR, AppCompatFlags Layers, EAC registry, Windows Update id, SoftwareDistribution cache, launcher caches, browser caches and USN journal (dry run)");
+        report.applied.push_back("traces: would clean temp, prefetch, DNS/ARP, shell history, setupapi logs, Explorer history, jump lists, MuiCache, ShellBags, boot logs, update logs, WDI, USO, Delivery Optimization, WinSAT, NVIDIA telemetry, shader caches, WMI logs, Recycle Bin, Taskband, Search history, GameDVR, AppCompatFlags Layers, EAC registry, EAC/BattlEye/Vanguard logs, Windows Update id, SoftwareDistribution cache, launcher caches, browser caches and USN journal (dry run)");
     } else if (options.traces) {
         std::vector<std::string> notes;
         const int removed = cleanTraces(notes);
@@ -3210,6 +3210,12 @@ std::vector<AuditEntry> collectAudit()
             { "trace TokenBroker cache", local + L"\\Microsoft\\TokenBroker\\Cache" },
             { "trace Discord logs", appdata + L"\\Discord\\logs" },
             { "trace Epic crashes", local + L"\\EpicGamesLauncher\\Saved\\Crashes" },
+            // 1.93: WDI, USO, Delivery Optimization, WinSAT and Vanguard logs.
+            { "trace WDI logs", L"C:\\Windows\\System32\\WDI" },
+            { "trace USO logs", L"C:\\ProgramData\\USOShared\\Logs" },
+            { "trace Delivery Optimization", L"C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\DeliveryOptimization" },
+            { "trace WinSAT", L"C:\\Windows\\Performance\\WinSAT\\DataStore" },
+            { "trace Vanguard logs", L"C:\\Program Files\\Riot Vanguard\\Logs" },
             { "trace PowerShell history", appdata + L"\\Microsoft\\Windows\\PowerShell\\PSReadLine\\ConsoleHost_history.txt" },
             { "trace setupapi log", L"C:\\Windows\\INF\\setupapi.dev.log" },
             // 1.90: offline setup log and UPnP device cache.
@@ -3278,6 +3284,17 @@ std::vector<AuditEntry> collectAudit()
                 if (n > 0) valorant += n;
             }
             addAuditEntry(out, "trace VALORANT logs", fileCountText(valorant));
+            // 1.93: BattlEye logs (local and ProgramData).
+            int battlEye = 0;
+            {
+                const int n = countFilesIn(local + L"\\BattlEye");
+                if (n > 0) battlEye += n;
+            }
+            {
+                const int n = countFilesIn(L"C:\\ProgramData\\BattlEye");
+                if (n > 0) battlEye += n;
+            }
+            addAuditEntry(out, "trace BattlEye logs", fileCountText(battlEye));
         }
         // 1.84: NVIDIA telemetry, service profile traces and the Recycle Bin.
         {
@@ -4584,10 +4601,18 @@ std::vector<std::string> traceDirTargets(const std::string& temp, const std::str
         dirs.push_back(local + "\\VALORANT\\Saved\\Logs");
         dirs.push_back(local + "\\VALORANT\\Saved\\Crashes");
         dirs.push_back(local + "\\EpicGamesLauncher\\Saved\\Crashes");
+        // 1.93: classic EAC and BattlEye local logs.
+        dirs.push_back(local + "\\BattlEye");
+        dirs.push_back(local + "\\EasyAntiCheat");
     }
     if (programData.size() > 5) {
         dirs.push_back(programData + "\\Epic\\EpicGamesLauncher\\Data\\Logs");
         dirs.push_back(programData + "\\Epic\\EasyAntiCheat\\Logs");
+        // 1.93: EAC classic/EOS and BattlEye data, USO update logs.
+        dirs.push_back(programData + "\\EasyAntiCheat");
+        dirs.push_back(programData + "\\EasyAntiCheat_EOS");
+        dirs.push_back(programData + "\\BattlEye");
+        dirs.push_back(programData + "\\USOShared\\Logs");
         // 1.82: machine-wide WER reports (crash dumps with machine ids).
         dirs.push_back(programData + "\\Microsoft\\Windows\\WER\\ReportArchive");
         dirs.push_back(programData + "\\Microsoft\\Windows\\WER\\ReportQueue");
@@ -4658,6 +4683,12 @@ std::vector<std::string> traceDirTargets(const std::string& temp, const std::str
     dirs.push_back("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\CrashDumps");
     dirs.push_back("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\D3DSCache");
     dirs.push_back("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\Caches");
+    // 1.93: WDI diagnostic logs, Delivery Optimization cache, WinSAT data and
+    // Vanguard logs.
+    dirs.push_back("C:\\Windows\\System32\\WDI");
+    dirs.push_back("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\DeliveryOptimization");
+    dirs.push_back("C:\\Windows\\Performance\\WinSAT\\DataStore");
+    dirs.push_back("C:\\Program Files\\Riot Vanguard\\Logs");
     return dirs;
 }
 
@@ -5073,6 +5104,15 @@ std::string runTargetNote(const std::string& command, bool dryRun)
     if (dryRun)
         return "[run] dry run: would start " + command + " after the spoof and restore the backup when it exits";
     return "[run] " + command + " exited - restoring original IDs";
+}
+
+// 1.93: --clean --run note lines. Pure, tested.
+std::string cleanRunNote(const std::string& command, bool dryRun)
+{
+    if (command.empty()) return std::string();
+    if (dryRun)
+        return "[run] dry run: would start " + command + " after the clean";
+    return "[run] started " + command;
 }
 
 // 1.90: count of LogonUI last-user values and SessionData subkeys. Read-only.

@@ -5320,7 +5320,7 @@ int renderGui(const std::string& dir)
         appendLog(state->log, "  . skipped network adapter 4 (virtual)");
         appendLog(state->log, "  . skipped CPUID (off by default)");
         appendLog(state->log, "  + cleaned 31 trace files, emptied Recycle Bin");
-        appendLog(state->log, "  + cleared boot logs, update logs, NVIDIA telemetry");
+        appendLog(state->log, "  + cleared boot logs, WDI, USO, update logs, NVIDIA telemetry");
         appendLog(state->log, "  + cleared EAC registry traces, 7 launcher caches");
         appendLog(state->log, "  + cleared shader caches, WMI logs, ProgramData caches");
         appendLog(state->log, "  + cleared device history, GDID logs, event logs, locked traces");
