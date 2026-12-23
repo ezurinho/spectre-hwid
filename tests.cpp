@@ -1544,7 +1544,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.88");
+    CHECK(std::string(versionString()) == "1.89");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -2695,6 +2695,7 @@ int main()
             add("smbios System UUID", "4C4C4544-0034-5A10-8047-B8C04F4E3232");
             add("smbios cache vs firmware", "same");
             add("registry InstallDate", "2026-10-20");
+            add("registry WU TraceId", "7bd3d302-efd4-486a-89ac-01e7b8066ba9");
             return entries;
         };
         ConsistencyInput cleanInput;
@@ -2727,6 +2728,7 @@ int main()
         bad.entries[6].value = "13/40/2023";
         bad.entries[7].value = "00000000-0000-0000-0000-000000000000";
         bad.entries[9].value = "2026-12-31"; // after nowEpoch (2026-12-22)
+        bad.entries[10].value = "not-a-guid"; // 1.89: WU TraceId shape
         bad.chids.push_back("{0849AE4F-3E64-4C45-B083-B6524AA2BABB}");
         bad.liveHostname = "BAD HOST!";
         bad.pendingComputerName = "DESKTOP-NEWNAME";
@@ -2739,6 +2741,7 @@ int main()
         const ConsistencyReport badReport = consistencyCheck(bad);
         CHECK(!badReport.clean());
         CHECK(hasCode(badReport, "machine-guid-shape"));
+        CHECK(hasCode(badReport, "wu-trace-id-shape"));
         CHECK(hasCode(badReport, "product-id-shape"));
         CHECK(hasCode(badReport, "bios-date-shape"));
         CHECK(hasCode(badReport, "install-date-future"));
@@ -3703,7 +3706,7 @@ int main()
         CHECK(hasDir("C:\\Users\\me\\AppData\\Local\\Microsoft\\Windows\\Notifications"));
         const auto emptyDirs = traceDirTargets("", "", "", "");
         for (const std::string& d : emptyDirs) CHECK(d.rfind("\\\\", 0) != 0);
-        CHECK(emptyDirs.size() == 44);
+        CHECK(emptyDirs.size() == 45);
 
         CHECK(auditIsUserMode("trace MuiCache"));
         CHECK(auditIsUserMode("trace ShellBags"));
@@ -3762,11 +3765,11 @@ int main()
         CHECK(hasDir("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Temp"));
         CHECK(hasDir("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Temp"));
         const auto emptyDirs = traceDirTargets("", "", "", "");
-        CHECK(emptyDirs.size() == 44);
+        CHECK(emptyDirs.size() == 45);
         for (const std::string& d : emptyDirs) CHECK(d.rfind("\\\\", 0) != 0);
 
         const auto regTargets = traceRegistryTargets();
-        CHECK(regTargets.size() == 27);
+        CHECK(regTargets.size() == 30);
         auto hasTarget = [&regTargets](const std::string& label, HKEY root, const std::wstring& path, TraceRegKind kind) {
             for (const TraceRegTarget& t : regTargets) {
                 if (label == t.label && t.root == root && path == t.path && t.kind == kind) return true;
@@ -3825,7 +3828,7 @@ int main()
         CHECK(hasDir("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\INetCache"));
 
         const auto regTargets = traceRegistryTargets();
-        CHECK(regTargets.size() == 27);
+        CHECK(regTargets.size() == 30);
         auto hasTarget = [&regTargets](const std::string& label, HKEY root, const std::wstring& path, TraceRegKind kind) {
             for (const TraceRegTarget& t : regTargets) {
                 if (label == t.label && t.root == root && path == t.path && t.kind == kind) return true;
@@ -3871,7 +3874,7 @@ int main()
         CHECK(hasDir("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\INetCache"));
 
         const auto regTargets = traceRegistryTargets();
-        CHECK(regTargets.size() == 27);
+        CHECK(regTargets.size() == 30);
         auto hasTarget = [&regTargets](const std::string& label, HKEY root, const std::wstring& path, TraceRegKind kind) {
             for (const TraceRegTarget& t : regTargets) {
                 if (label == t.label && t.root == root && path == t.path && t.kind == kind) return true;
@@ -4072,10 +4075,11 @@ int main()
         std::error_code ec;
         std::filesystem::remove_all(std::filesystem::path(widen(root)), ec);
         const auto dc = displayCacheTargets();
-        CHECK(dc.size() == 3);
+        CHECK(dc.size() == 4);
         CHECK(dc[0] == L"SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers\\Configuration");
         CHECK(dc[1] == L"SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers\\Connectivity");
         CHECK(dc[2] == L"SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers\\ScaleFactors");
+        CHECK(dc[3] == L"SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers\\MonitorDataStore");
     }
 
     // 1.87: quarantine clean helpers.
@@ -4189,11 +4193,11 @@ int main()
         CHECK(hasDir("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\D3DSCache"));
         CHECK(hasDir("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\Caches"));
         const auto emptyDirs = traceDirTargets("", "", "", "");
-        CHECK(emptyDirs.size() == 44);
+        CHECK(emptyDirs.size() == 45);
         for (const std::string& d : emptyDirs) CHECK(d.rfind("\\\\", 0) != 0);
 
         const auto regTargets = traceRegistryTargets();
-        CHECK(regTargets.size() == 27);
+        CHECK(regTargets.size() == 30);
         auto hasTarget = [&regTargets](const std::string& label, HKEY root, const std::wstring& path, TraceRegKind kind) {
             for (const TraceRegTarget& t : regTargets) {
                 if (label == t.label && t.root == root && path == t.path && t.kind == kind) return true;
@@ -4222,6 +4226,138 @@ int main()
         CHECK(auditIsUserMode("trace other user hives"));
         CHECK(verifyDeviceClass("trace shader caches") == "other");
         CHECK(verifyDeviceClass("trace other user hives") == "other");
+    }
+
+    // 1.89: USB device history, locked traces (Amcache, SRUM), Windows Update
+    // ids, SoftwareDistribution cache, monitor data store and key quarantine.
+    {
+        const auto usbRoots = usbHistoryRoots();
+        CHECK(usbRoots.size() == 2);
+        CHECK(usbRoots[0] == L"SYSTEM\\CurrentControlSet\\Enum\\USB");
+        CHECK(usbRoots[1] == L"SYSTEM\\CurrentControlSet\\Enum\\USBSTOR");
+        CHECK(!usbInstancePresent(L"USB\\VID_0000&PID_0000\\SPECTRE_NO_DEVICE"));
+        CHECK(!usbInstancePresent(L""));
+        CHECK(usbHistoryCountText(0).empty());
+        CHECK(usbHistoryCountText(1) == "1 old device");
+        CHECK(usbHistoryCountText(34) == "34 old devices");
+        CHECK(usbHistoryNote(0, false, false).empty());
+        CHECK(usbHistoryNote(34, true, false) == "USB history: 34 old devices (dry run)");
+        CHECK(usbHistoryNote(1, false, false) == "USB history: 1 old device removed");
+        CHECK(usbHistoryNote(2, false, true) == "USB history: 2 old devices moved to quarantine");
+
+        const auto reboot = rebootDeleteTargets();
+        CHECK(reboot.size() == 10);
+        auto hasPath = [](const std::vector<std::string>& list, const std::string& path) {
+            return std::find(list.begin(), list.end(), path) != list.end();
+        };
+        CHECK(hasPath(reboot, "C:\\Windows\\AppCompat\\Programs\\Amcache.hve"));
+        CHECK(hasPath(reboot, "C:\\Windows\\AppCompat\\Programs\\Amcache.hve.LOG1"));
+        CHECK(hasPath(reboot, "C:\\Windows\\System32\\sru\\SRUDB.dat"));
+        CHECK(hasPath(reboot, "C:\\Windows\\System32\\sru\\SRUDB.jfm"));
+        CHECK(isSruTraceFile("SRUDB.dat"));
+        CHECK(isSruTraceFile("SRUDB.jfm"));
+        CHECK(isSruTraceFile("SRU.chk"));
+        CHECK(isSruTraceFile("SRU.log"));
+        CHECK(isSruTraceFile("SRU00DB4.log"));
+        CHECK(isSruTraceFile("SRUtmp.log"));
+        CHECK(isSruTraceFile("SRUres00001.jrs"));
+        CHECK(!isSruTraceFile(""));
+        CHECK(!isSruTraceFile("other.txt"));
+        CHECK(!isSruTraceFile("SRUDB.dat.bak"));
+        CHECK(traceSizeText(0, 0).empty());
+        CHECK(traceSizeText(1, 7602176) == "1 file, 7 MB");
+        CHECK(traceSizeText(12, 38207488) == "12 files, 36 MB");
+        CHECK(traceSizeText(1, 100) == "1 file, 1 MB");
+        CHECK(lockedTracesNote(0, 0, 0, false).empty());
+        CHECK(lockedTracesNote(0, 12, 0, true) == "Locked traces: 12 files (dry run)");
+        CHECK(lockedTracesNote(0, 1, 0, true) == "Locked traces: 1 file (dry run)");
+        CHECK(lockedTracesNote(2, 10, 0, false) == "Locked traces: 2 deleted, 10 scheduled for next reboot");
+        CHECK(lockedTracesNote(0, 10, 1, false) == "Locked traces: 0 deleted, 10 scheduled for next reboot, 1 failed");
+
+        const auto dirs = traceDirTargets("C:\\Temp", "C:\\Users\\me\\AppData\\Local",
+            "C:\\Users\\me\\AppData\\Roaming", "C:\\ProgramData");
+        CHECK(hasPath(dirs, "C:\\Windows\\SoftwareDistribution\\Download"));
+        const auto regTargets = traceRegistryTargets();
+        auto hasTarget = [&regTargets](const std::string& label, HKEY root, const std::wstring& path,
+            TraceRegKind kind, const wchar_t* value) {
+            for (const TraceRegTarget& t : regTargets) {
+                if (label == t.label && t.root == root && path == t.path && t.kind == kind
+                    && t.value && value && std::wstring(t.value) == value) return true;
+            }
+            return false;
+        };
+        const std::wstring wuPath = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate";
+        CHECK(hasTarget("Windows Update SusClientId", HKEY_LOCAL_MACHINE, wuPath, kTraceValue, L"SusClientId"));
+        CHECK(hasTarget("Windows Update SusClientIdValidation", HKEY_LOCAL_MACHINE, wuPath, kTraceValue, L"SusClientIdValidation"));
+        CHECK(hasTarget("Windows Update TraceId", HKEY_LOCAL_MACHINE, wuPath, kTraceValue, L"TraceId"));
+
+        CHECK(auditIsUserMode("trace USB history"));
+        CHECK(auditIsUserMode("trace Amcache"));
+        CHECK(auditIsUserMode("trace SRUM"));
+        CHECK(auditIsUserMode("trace Windows Update id"));
+        CHECK(auditIsUserMode("trace Windows Update download"));
+        CHECK(verifyDeviceClass("trace USB history") == "other");
+        CHECK(verifyDeviceClass("trace Amcache") == "other");
+
+        CHECK(quarantineKeyHiveRel(0).empty());
+        CHECK(quarantineKeyHiveRel(1) == "registry\\key-1.hiv");
+        CHECK(quarantineKeyHiveRel(12) == "registry\\key-12.hiv");
+        CHECK(quarantineMovedText(0, 0) == "0 files");
+        CHECK(quarantineMovedText(2, 0) == "2 files");
+        CHECK(quarantineMovedText(1, 3) == "1 file, 3 keys");
+        CHECK(quarantineMovedText(0, 2) == "2 keys");
+        HKEY parsedRoot = nullptr;
+        std::wstring parsedSub;
+        CHECK(parseQuarantineKeyPath("HKLM\\SYSTEM\\CurrentControlSet\\Enum\\USB\\VID_1\\inst", parsedRoot, parsedSub));
+        CHECK(parsedRoot == HKEY_LOCAL_MACHINE);
+        CHECK(parsedSub == L"SYSTEM\\CurrentControlSet\\Enum\\USB\\VID_1\\inst");
+        CHECK(parseQuarantineKeyPath("HKCU\\Software\\SpectreTest", parsedRoot, parsedSub));
+        CHECK(parsedRoot == HKEY_CURRENT_USER);
+        CHECK(parsedSub == L"Software\\SpectreTest");
+        CHECK(!parseQuarantineKeyPath("HKCR\\x", parsedRoot, parsedSub));
+        CHECK(!parseQuarantineKeyPath("HKLM\\", parsedRoot, parsedSub));
+        CHECK(!parseQuarantineKeyPath("", parsedRoot, parsedSub));
+
+        // Live key tree save and restore on a temp HKCU key (needs admin).
+        const std::string keyId = "20261223-130000";
+        const std::wstring testSub = L"Software\\SpectreTest189";
+        const std::string testKeyPath = "HKCU\\Software\\SpectreTest189";
+        HKEY testKey = nullptr;
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, (testSub + L"\\Sub").c_str(), 0, nullptr, 0, KEY_ALL_ACCESS,
+                nullptr, &testKey, nullptr) == ERROR_SUCCESS) {
+            RegSetValueExW(testKey, L"Name", 0, REG_SZ, reinterpret_cast<const BYTE*>(L"hello"), sizeof(L"hello"));
+            RegCloseKey(testKey);
+            if (enablePrivilege(L"SeBackupPrivilege") && enablePrivilege(L"SeRestorePrivilege")) {
+                std::string error;
+                const std::string hiveRel = quarantineKeyHiveRel(1);
+                CHECK(quarantineSaveKeyTree(keyId, testKeyPath, hiveRel, error));
+                CHECK(!quarantineSaveKeyTree(keyId, testKeyPath, hiveRel, error));
+                CHECK(!quarantineSaveKeyTree("bad/id", testKeyPath, hiveRel, error));
+                CHECK(!quarantineSaveKeyTree(keyId, "HKCR\\x", hiveRel, error));
+                RegDeleteTreeW(HKEY_CURRENT_USER, testSub.c_str());
+                HKEY gone = nullptr;
+                CHECK(RegOpenKeyExW(HKEY_CURRENT_USER, testSub.c_str(), 0, KEY_READ, &gone) != ERROR_SUCCESS);
+                std::vector<QuarantineKey> keys = { { testKeyPath, hiveRel } };
+                CHECK(quarantineWriteManifest(keyId, "20261223-130000", {}, error, keys));
+                const auto listedKeys = quarantineList();
+                CHECK(listedKeys.size() == 1);
+                CHECK(listedKeys[0].files == 0 && listedKeys[0].keys == 1);
+                CHECK(quarantineEntryLine(listedKeys[0]).find("1 key") != std::string::npos);
+                std::vector<std::string> notes;
+                CHECK(quarantineRestore(keyId, notes, true, error));
+                CHECK(notes.size() == 1 && notes[0].find("would restore 0 files, 1 keys") != std::string::npos);
+                notes.clear();
+                CHECK(quarantineRestore(keyId, notes, false, error));
+                CHECK(notes.size() == 1 && notes[0].find("restored 0 files, 1 keys") != std::string::npos);
+                std::wstring restored;
+                CHECK(regReadString(HKEY_CURRENT_USER, testSub + L"\\Sub", L"Name", restored));
+                CHECK(restored == L"hello");
+                CHECK(quarantineList().empty());
+            }
+            RegDeleteTreeW(HKEY_CURRENT_USER, testSub.c_str());
+        }
+        std::error_code ec;
+        std::filesystem::remove_all(std::filesystem::path(widen(quarantineRoot())), ec);
     }
 
     restoreDataDir();

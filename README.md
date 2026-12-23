@@ -1,8 +1,36 @@
 # spectre
 
-[![Download spectre 1.88](https://img.shields.io/badge/Download-v1.88-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.89](https://img.shields.io/badge/Download-v1.89-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.89 changes
+
+- **Old USB device history.** `--clean --usb-history` (opt-in) clears the old USB device keys under
+  `HKLM\SYSTEM\CurrentControlSet\Enum\USB` and `Enum\USBSTOR` that are not connected right now,
+  plus old USB storage volume entries under `Enum\SWD\WPDBUSENUM`. Connected devices stay.
+  `--dry-run` only counts them. With `--quarantine` each removed key tree is saved as a `.hiv`
+  file and `--quarantine-restore ID` puts it back.
+- **Locked trace reboot delete.** `--clean --reboot-delete` (opt-in) deletes `Amcache.hve`
+  (+ `.LOG1` / `.LOG2`) and the SRUM database files under `C:\Windows\System32\sru`. Files that
+  are locked are scheduled for deletion at the next reboot.
+- **More trace cleanup.** `--clean` and `--traces` now also clear the Windows Update download
+  cache (`C:\Windows\SoftwareDistribution\Download`) and the Windows Update client ids
+  (`SusClientId`, `SusClientIdValidation`, `TraceId`). `--clean --display-cache` also clears
+  `GraphicsDrivers\MonitorDataStore` (per-monitor serial keys).
+- **Spoof.** `--spoof` now also rotates the Windows Update `TraceId`. `--audit` adds
+  `registry WU TraceId` and the consistency check `wu-trace-id-shape`.
+- **Audit.** `--audit` adds `trace USB history` (38 old devices on this PC), `trace Amcache`
+  (7 MB), `trace SRUM` (12 files, 37 MB), `trace Windows Update id` (3 entries) and
+  `trace Windows Update download` (5 files).
+- **Quarantine.** `--quarantine-list` shows saved keys too, `--quarantine-restore` restores key
+  trees and files, `--quarantine-delete` removes both.
+- **GUI.** Advanced mode adds two checkboxes: "Clean old USB device history" and "Delete locked
+  traces on next reboot". The demo log shows the new USB / locked trace line.
+- **Help.** `--help` lists the new clean flags and the Windows Update id / SoftwareDistribution
+  cache.
+- **Research.** `docs/TRACE-RESEARCH.md` has the round 19 sources and what is left out.
+- **Tests.** 3393 checks, 0 failures. Renders at docs/renders/spectre-1.89-*.png.
 
 ## What 1.88 changes
 
