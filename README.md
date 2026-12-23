@@ -1,8 +1,27 @@
 # spectre
 
-[![Download spectre 1.76](https://img.shields.io/badge/Download-v1.76-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.77](https://img.shields.io/badge/Download-v1.77-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.77 changes
+
+- **Monitor EDID serial spoof.** `--spoof` now changes the serial fields in the cached monitor
+  EDID (`HKLM\SYSTEM\CurrentControlSet\Enum\DISPLAY\<monitor>\<instance>\Device Parameters\EDID`):
+  the numeric serial at `0x0C..0x0F` and the `0xFF` serial text descriptor (same shape: letters
+  and digits change, spaces and the newline stay). The base block checksum at `0x7F` is fixed, so
+  the table stays valid. Timings, model name and extension blocks are left alone. The same monitor
+  under two instance keys gets the same new serial. Backed up and restored like the other values.
+- **NVIDIA ids.** `ClientUUID` and `PersistenceIdentifier` under
+  `HKLM\SOFTWARE\NVIDIA Corporation\Global` get a new numeric id shaped like the real ones
+  (`2564-19497-7326-359023337`), only when the values exist.
+- **New `edid` option.** `--only edid` spoofs only the monitor serial. The full, stealth, security
+  and guard profiles keep it on; quick turns it off. The GUI **THIS RUN** row has a new **EDID**
+  chip.
+- **Audit, list and consistency.** `--audit` shows `monitor EDID <id>` (numeric serial and text)
+  and `registry NVIDIA ClientUUID` / `registry NVIDIA PersistenceId`. `--list` shows them too.
+  `--consistency` has a new `edid-checksum` check.
+- **Tests.** 2417 checks, 0 failures. Renders at docs/renders/spectre-1.77-*.png.
 
 ## What 1.76 changes
 
@@ -772,6 +791,8 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 | `WinSqmFirstSessionStartTime` | `HKLM\SOFTWARE\Microsoft\SQMClient` | shifted by the same time delta as `InstallTime` (REG_QWORD FILETIME) |
 | `NetworkInterfaceInstallTimestamp` | NIC class keys under `Control\Class\{4d36e972-...}` | shifted by the same time delta (REG_QWORD FILETIME) |
 | `IE Installed Date` | `HKLM\SOFTWARE\Microsoft\Internet Explorer\Migration` | shifted by the same time delta (REG_BINARY 8-byte FILETIME) |
+| `ClientUUID` / `PersistenceIdentifier` | `HKLM\SOFTWARE\NVIDIA Corporation\Global` | new numeric id (`NNNN-NNNNN-NNNN-NNNNNNNNN`) when the value exists |
+| Monitor EDID serial | `HKLM\SYSTEM\CurrentControlSet\Enum\DISPLAY\*\*\Device Parameters\EDID` | new numeric serial (`0x0C..0x0F`) and `0xFF` serial text (same shape), base block checksum fixed; timings and model stay |
 | `SusClientId` / `SusClientIdValidation` | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate` | new GUID when the value exists |
 | SMBIOS UUID | `HKLM\SYSTEM\CurrentControlSet\Services\mssmbios\Data\SMBiosData` | 16-byte version-4 UUID in place, SMBIOS byte order |
 | SMBIOS serials | same blob, types 1 / 2 / 3 | system serial, baseboard serial + asset tag, chassis serial + asset tag; same length, printable, same string index |
@@ -793,7 +814,7 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 | Network history | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkList\Profiles`, `Signatures\Unmanaged`, `Signatures\Managed` | subkeys removed (SSID / gateway MAC / timestamps); the machine reconnects as a new network profile. Not restored by `--restore` |
 | Event logs | Application, System | `ClearEventLog` best effort (Security is skipped; it needs extra rights) |
 
-Options: `--profile full,quick,stealth,security,guard`, `--only registry,smbios,mac,volume,hostname`, `--dry-run`, `--allow-system-volume`, `--temporary`, `--traces`, `--new-identity`, `--tune-bounds`, `--guard`, `--cpu-id`, `--no-caches`, `--silent`.
+Options: `--profile full,quick,stealth,security,guard`, `--only registry,smbios,edid,mac,volume,hostname`, `--dry-run`, `--allow-system-volume`, `--temporary`, `--traces`, `--new-identity`, `--tune-bounds`, `--guard`, `--cpu-id`, `--no-caches`, `--silent`.
 Auto-rotate: `--rotate-enable --rotate-hours N`, `--rotate-disable`, `--rotate-status`, `--rotate-run`, `--rotate-task-install`, `--rotate-task-remove`, `--rotate-task-status`.
 Restore preview: `--restore --dry-run` (reads only, writes nothing).
 Read-only: `--list`, `--audit`, `--audit-json`, `--audit-html FILE`, `--consistency`, `--doctor`, `--verify`, `--backup-status`, `--rotate-status`.
@@ -825,7 +846,7 @@ These come from hardware or kernel-only interfaces and a user-mode tool cannot c
 - GPU serial / UUID (NVIDIA SMIL, registry-less queries)
 - CPUID / processor ID
 - RAM SPD serials
-- Monitor EDID
+- Monitor EDID read live from the monitor (DDC/I2C); spectre only changes the registry cache serial
 - EFI NVRAM variables
 
 Anti-cheat drivers also read directly from the storage stack and firmware, so do not expect a
@@ -838,7 +859,7 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.76** (InstallTime and install-time stamps, audit/consistency checks). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.77** (monitor EDID serial, NVIDIA ids, edid option). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 0/1/2/3/4/11/17), the validator,
   audit helpers, the HTML report, the auto-rotate task XML, the restore preview, the system
   volume guard, the CHID count parser, the hostname shape, UUID v4/v5 shape and vectors, MAC OUI
@@ -847,4 +868,4 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   against a throwaway `SPECTRE_DATA_DIR` under `%TEMP%`.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
 - Release assets are built by `.github/workflows/release.yml` on every `v*` tag: `spectre.exe`, `SHA256SUMS.txt` and the signed `SHA256SUMS.txt.sig`. The root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe`).
-- Test count: `build\spectre-tests.exe` prints `2321 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `2417 checks, 0 failures`.

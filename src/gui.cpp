@@ -4716,6 +4716,8 @@ std::string guiSummaryText(const SpoofOptions& options)
     out += options.registry ? "on" : "off";
     out += "  smbios=";
     out += options.smbios ? "on" : "off";
+    out += "  edid="; // 1.77
+    out += options.edid ? "on" : "off";
     out += "  volume=";
     out += options.volume ? "on" : "off";
     out += "  mac=";
@@ -5056,6 +5058,7 @@ std::vector<GuiToggle> guiSummaryToggles(const SpoofOptions& options)
     return {
         { "Registry", options.registry },
         { "SMBIOS", options.smbios },
+        { "EDID", options.edid }, // 1.77
         { "Volume", options.volume },
         { "MAC", options.mac },
         { "Hostname", options.hostname },
@@ -5215,12 +5218,14 @@ int renderGui(const std::string& dir)
         appendLog(state->log, "  + registry SusClientId");
         appendLog(state->log, "  + registry InstallDate");
         appendLog(state->log, "  + registry InstallTime");
+        appendLog(state->log, "  + registry NVIDIA ClientUUID");
         appendLog(state->log, "  + smbios System UUID");
         appendLog(state->log, "  + smbios System serial");
         appendLog(state->log, "  + smbios Baseboard serial");
         appendLog(state->log, "  + smbios Chassis serial");
         appendLog(state->log, "  + smbios Memory serial");
         appendLog(state->log, "  + smbios BIOS release date");
+        appendLog(state->log, "  + monitor EDID serial");
         appendLog(state->log, "  + volume C: serial");
         appendLog(state->log, "  + mac adapter 1");
         appendLog(state->log, "  + hostname DESKTOP-7F3K");

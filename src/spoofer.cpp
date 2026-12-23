@@ -3,6 +3,7 @@
 #include <fstream>
 
 #include "smbios.hpp"
+#include "edid.hpp"
 
 #include <winioctl.h>
 
@@ -13,6 +14,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -28,6 +30,8 @@ const wchar_t* kSqmClient = L"SOFTWARE\\Microsoft\\SQMClient";
 const wchar_t* kWindowsUpdate = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate";
 const wchar_t* kMssmbios = L"SYSTEM\\CurrentControlSet\\Services\\mssmbios\\Data";
 const wchar_t* kNetClass = L"SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e972-e325-11ce-bfc1-08002be10318}";
+const wchar_t* kNvidiaGlobal = L"SOFTWARE\\NVIDIA Corporation\\Global"; // 1.77
+const wchar_t* kDisplayEnum = L"SYSTEM\\CurrentControlSet\\Enum\\DISPLAY"; // 1.77
 const wchar_t* kSystemInformation = L"SYSTEM\\CurrentControlSet\\Control\\SystemInformation";
 const wchar_t* kTcpip6 = L"SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters";
 const wchar_t* kTcpip = L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters";
@@ -88,6 +92,9 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
         textEntry(kWindowsUpdate, L"SusClientIdValidation", randomGuidPlain(), true),
         textEntry(L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Setup", L"Pid", randomProductId(), true),
         textEntry(L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows NT\\CurrentVersion", L"ProductId", randomProductId(), true),
+        // 1.77: NVIDIA telemetry ids (btbd/hwid and other spoofers change them).
+        textEntry(kNvidiaGlobal, L"ClientUUID", randomNvidiaId(), true),
+        textEntry(kNvidiaGlobal, L"PersistenceIdentifier", randomNvidiaId(), true),
     };
 
     for (const Entry& e : entries) {
@@ -412,6 +419,59 @@ void spoofChid(Backup& backup, const SpoofOptions& opt, SpoofReport& report, con
             + " CHIDs (" + first + ", ...)");
     else
         report.failed.push_back("registry ComputerHardwareIds: " + winError());
+}
+
+// 1.77: monitor EDID serial in the registry cache. Windows stores the raw
+// EDID under Enum\DISPLAY\<monitor>\<instance>\Device Parameters\EDID. Only
+// the serial fields and the base block checksum change, so timings and
+// capabilities stay the same. The same monitor under two instances gets the
+// same new serial.
+void spoofEdid(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
+{
+    std::map<std::vector<uint8_t>, std::pair<std::vector<uint8_t>, std::string>> seen;
+    int monitors = 0;
+    int patched = 0;
+    for (const std::wstring& mon : regSubkeys(HKEY_LOCAL_MACHINE, kDisplayEnum)) {
+        const std::wstring monPath = std::wstring(kDisplayEnum) + L"\\" + mon;
+        for (const std::wstring& inst : regSubkeys(HKEY_LOCAL_MACHINE, monPath)) {
+            const std::wstring dpPath = monPath + L"\\" + inst + L"\\Device Parameters";
+            DWORD type = 0;
+            std::vector<uint8_t> edid;
+            if (!regRead(HKEY_LOCAL_MACHINE, dpPath, L"EDID", type, edid)
+                || type != REG_BINARY || !isEdidBase(edid))
+                continue;
+            ++monitors;
+            const std::vector<uint8_t> base(edid.begin(), edid.begin() + 128);
+            std::vector<uint8_t> next = edid;
+            std::string line;
+            auto it = seen.find(base);
+            const bool first = it == seen.end();
+            if (!first) {
+                std::copy(it->second.first.begin(), it->second.first.end(), next.begin());
+                line = it->second.second;
+            } else {
+                uint8_t r[4]{};
+                randomBytes(r, 4);
+                uint32_t seed = 0;
+                std::memcpy(&seed, r, sizeof(seed));
+                EdidPatchResult result;
+                if (!patchEdidSerial(next, seed, result)) continue;
+                line = "monitor EDID " + utf8(mon) + " serial -> " + std::to_string(result.newSerial)
+                    + (result.newText.empty() ? std::string() : " (" + result.newText + ")");
+                seen[base] = { std::vector<uint8_t>(next.begin(), next.begin() + 128), line };
+            }
+            if (writeRegValue(backup, HKEY_LOCAL_MACHINE, dpPath, L"EDID", REG_BINARY, next, opt.dryRun)) {
+                ++patched;
+                if (first) report.applied.push_back(line);
+            } else {
+                report.failed.push_back("monitor EDID " + utf8(mon) + ": " + winError());
+            }
+        }
+    }
+    if (monitors == 0)
+        report.skipped.push_back("monitor EDID: no monitor EDID found");
+    else if (patched == 0 && report.failed.empty())
+        report.skipped.push_back("monitor EDID: nothing patched");
 }
 
 void spoofMac(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
@@ -1008,6 +1068,7 @@ SpoofReport runSpoof(const SpoofOptions& options, Backup& backup)
         }
         else report.skipped.push_back("ComputerHardwareIds: skipped because the SMBIOS patch failed");
     }
+    if (options.edid) spoofEdid(backup, options, report); // 1.77
     if (options.mac) spoofMac(backup, options, report);
     if (options.volume) spoofVolume(backup, options, report);
     if (options.hostname) spoofHostname(backup, options, report);
@@ -1342,6 +1403,8 @@ void printIdentifiers()
     printValue("SQM MachineId", HKEY_LOCAL_MACHINE, kSqmClient, L"MachineId");
     printValue("WU SusClientId", HKEY_LOCAL_MACHINE, kWindowsUpdate, L"SusClientId");
     printValue("BIOSReleaseDate", HKEY_LOCAL_MACHINE, kSystemInformation, L"BIOSReleaseDate"); // 1.75
+    printValue("NVIDIA ClientUUID", HKEY_LOCAL_MACHINE, kNvidiaGlobal, L"ClientUUID"); // 1.77
+    printValue("NVIDIA PersistId", HKEY_LOCAL_MACHINE, kNvidiaGlobal, L"PersistenceIdentifier");
     {
         DWORD type = 0;
         std::vector<uint8_t> raw;
@@ -1398,6 +1461,28 @@ void printIdentifiers()
                 std::printf("  %-20s: (empty)\n", "ComputerHardwareIds");
         } else {
             std::printf("  %-20s: (not set)\n", "ComputerHardwareIds");
+        }
+    }
+    // 1.77: monitor EDID serials from the registry cache.
+    {
+        std::vector<std::string> seenMonitors;
+        for (const std::wstring& mon : regSubkeys(HKEY_LOCAL_MACHINE, kDisplayEnum)) {
+            const std::wstring monPath = std::wstring(kDisplayEnum) + L"\\" + mon;
+            for (const std::wstring& inst : regSubkeys(HKEY_LOCAL_MACHINE, monPath)) {
+                const std::wstring dpPath = monPath + L"\\" + inst + L"\\Device Parameters";
+                DWORD type = 0;
+                std::vector<uint8_t> edid;
+                if (!regRead(HKEY_LOCAL_MACHINE, dpPath, L"EDID", type, edid)
+                    || type != REG_BINARY || !isEdidBase(edid))
+                    continue;
+                const std::string id = utf8(mon);
+                if (std::find(seenMonitors.begin(), seenMonitors.end(), id) != seenMonitors.end()) continue;
+                seenMonitors.push_back(id);
+                const std::string text = edidTextSerial(edid);
+                const std::string value = std::to_string(edidNumericSerial(edid))
+                    + (text.empty() ? std::string() : " (" + text + ")");
+                std::printf("  %-20s: %s\n", ("monitor " + id).c_str(), value.c_str());
+            }
         }
     }
 
@@ -1505,6 +1590,8 @@ std::vector<AuditEntry> collectAudit()
     regString("registry Setup Pid", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Setup", L"Pid");
     regString("registry SQM MachineId", HKEY_LOCAL_MACHINE, kSqmClient, L"MachineId");
     regString("registry SusClientId", HKEY_LOCAL_MACHINE, kWindowsUpdate, L"SusClientId");
+    regString("registry NVIDIA ClientUUID", HKEY_LOCAL_MACHINE, kNvidiaGlobal, L"ClientUUID"); // 1.77
+    regString("registry NVIDIA PersistenceId", HKEY_LOCAL_MACHINE, kNvidiaGlobal, L"PersistenceIdentifier");
     {
         DWORD type = 0;
         std::vector<uint8_t> duid;
@@ -1700,6 +1787,30 @@ std::vector<AuditEntry> collectAudit()
             addAuditEntry(out, "smbios Memory part", "");
             addAuditEntry(out, "smbios OEM strings", "");
             addAuditEntry(out, "smbios BIOS release date", "");
+        }
+    }
+
+    // 1.77: monitor EDID serial in the registry cache. One entry per monitor
+    // model (the same monitor can appear under two instance keys).
+    {
+        std::vector<std::string> seenMonitors;
+        for (const std::wstring& mon : regSubkeys(HKEY_LOCAL_MACHINE, kDisplayEnum)) {
+            const std::wstring monPath = std::wstring(kDisplayEnum) + L"\\" + mon;
+            for (const std::wstring& inst : regSubkeys(HKEY_LOCAL_MACHINE, monPath)) {
+                const std::wstring dpPath = monPath + L"\\" + inst + L"\\Device Parameters";
+                DWORD type = 0;
+                std::vector<uint8_t> edid;
+                if (!regRead(HKEY_LOCAL_MACHINE, dpPath, L"EDID", type, edid)
+                    || type != REG_BINARY || !isEdidBase(edid))
+                    continue;
+                const std::string id = utf8(mon);
+                if (std::find(seenMonitors.begin(), seenMonitors.end(), id) != seenMonitors.end()) continue;
+                seenMonitors.push_back(id);
+                const uint32_t serial = edidNumericSerial(edid);
+                const std::string text = edidTextSerial(edid);
+                addAuditEntry(out, "monitor EDID " + id, std::to_string(serial)
+                    + (text.empty() ? std::string() : " (" + text + ")"));
+            }
         }
     }
 
