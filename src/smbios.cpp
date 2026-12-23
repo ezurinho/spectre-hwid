@@ -98,6 +98,28 @@ bool patchSmbiosTable(std::vector<uint8_t>& blob, SmbiosPatchResult& result, std
     return patchSmbiosTableEx(blob, result, message, defaults);
 }
 
+std::string smbiosBiosDateReplacement(const std::string& original, const std::string& newDate)
+{
+    if (newDate.size() != 10 || newDate[2] != '/' || newDate[5] != '/') return {};
+    auto digits = [](const std::string& text, size_t from, size_t to) {
+        for (size_t i = from; i < to; ++i) {
+            if (text[i] < '0' || text[i] > '9') return false;
+        }
+        return true;
+    };
+    if (original.size() == 10) {
+        if (original[2] != '/' || original[5] != '/' || !digits(original, 0, 2)
+            || !digits(original, 3, 5) || !digits(original, 6, 10)) return {};
+        return newDate;
+    }
+    if (original.size() == 8) {
+        if (original[2] != '/' || original[5] != '/' || !digits(original, 0, 2)
+            || !digits(original, 3, 5) || !digits(original, 6, 8)) return {};
+        return newDate.substr(0, 6) + newDate.substr(8, 2);
+    }
+    return {};
+}
+
 bool validateSmbiosTable(const std::vector<uint8_t>& blob, std::string& error)
 {
     error.clear();
@@ -212,7 +234,24 @@ bool patchSmbiosTableEx(std::vector<uint8_t>& blob, SmbiosPatchResult& result, s
             if (replacement != original && replaceString(blob, ref, replacement)) ++counter;
         };
 
-        if (type == 1) {
+        if (type == 0) {
+            // BIOS Information: 04 Vendor, 05 Version, 08 BIOS Release Date
+            // (string index). WMI Win32_BIOS.ReleaseDate reads this string.
+            if (length > 0x08 && !options.biosDate.empty()) {
+                const int index = blob[pos + 0x08];
+                const StringRef ref = stringAt(blob, stringsStart, next, index);
+                if (ref.valid && ref.length > 0) {
+                    const std::string original(blob.begin() + static_cast<long long>(ref.offset),
+                        blob.begin() + static_cast<long long>(ref.offset + ref.length));
+                    const std::string replacement = smbiosBiosDateReplacement(original, options.biosDate);
+                    if (!replacement.empty() && replacement != original
+                        && replaceString(blob, ref, replacement)) {
+                        ++result.biosDatePatched;
+                        ++result.structures;
+                    }
+                }
+            }
+        } else if (type == 1) {
             // System Information: 04 Manufacturer, 05 Product, 06 Version,
             // 07 Serial, 08 UUID[16], 18 WakeUpType, 19 SKU, 1A Family.
             if (length >= 0x19) {
@@ -298,7 +337,7 @@ bool patchSmbiosTableEx(std::vector<uint8_t>& blob, SmbiosPatchResult& result, s
     }
 
     if (result.structures == 0) {
-        message = "no SMBIOS type 1/2/3/4/11/17 structure found";
+        message = "no SMBIOS type 0/1/2/3/4/11/17 structure found";
         return false;
     }
     {
@@ -323,6 +362,7 @@ bool patchSmbiosTableEx(std::vector<uint8_t>& blob, SmbiosPatchResult& result, s
         + ", processor ids " + std::to_string(result.processorIdsPatched)
         + ", memory ids " + std::to_string(result.memorySerialsPatched)
         + ", OEM strings " + std::to_string(result.oemStringsPatched)
+        + ", BIOS date " + std::to_string(result.biosDatePatched)
         + ", placeholders skipped " + std::to_string(result.placeholdersSkipped)
         + ", header fixed " + std::to_string(result.checksumPatched);
     return true;

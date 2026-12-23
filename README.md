@@ -1,8 +1,22 @@
 # spectre
 
-[![Download spectre 1.74](https://img.shields.io/badge/Download-v1.74-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.75](https://img.shields.io/badge/Download-v1.75-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.75 changes
+
+- **BIOS release date in SMBIOS.** `--spoof` now also writes the new date into the SMBIOS
+  type 0 BIOS release date string (same length, `MM/DD/YYYY` or `MM/DD/YY`). Before, only the
+  registry `BIOSReleaseDate` changed and WMI `Win32_BIOS.ReleaseDate` still showed the real
+  firmware date. Both now match, and `HKLM\HARDWARE\DESCRIPTION\System\BIOS\BIOSReleaseDate`
+  follows after a reboot.
+- **Audit and consistency.** `--audit` shows `smbios BIOS release date` (cache) and
+  `hw firmware BIOS date` (real firmware). `--consistency` has a new `bios-date-mismatch` check
+  when the SMBIOS date and the registry date do not agree.
+- **`--list` shows `BIOSReleaseDate`.** `--doctor` now shows the real Windows name
+  (`Windows 11 Pro 25H2`) instead of `Windows 10 Pro` from the registry `ProductName`.
+- **Tests.** 2297 checks, 0 failures. Renders at docs/renders/spectre-1.75-*.png.
 
 ## What 1.74 changes
 
@@ -743,6 +757,7 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 | SMBIOS UUID | `HKLM\SYSTEM\CurrentControlSet\Services\mssmbios\Data\SMBiosData` | 16-byte version-4 UUID in place, SMBIOS byte order |
 | SMBIOS serials | same blob, types 1 / 2 / 3 | system serial, baseboard serial + asset tag, chassis serial + asset tag; same length, printable, same string index |
 | SMBIOS processor ID | same blob, type 4 offset `0x08..0x0F` | opt-in with `--cpu-id`: 8 random bytes (never all 0x00 / all 0xFF); off by default (F5) |
+| SMBIOS BIOS release date | same blob, type 0 offset `0x08` (string index) | new date string with the same length as the registry `BIOSReleaseDate` (`MM/DD/YYYY` or `MM/DD/YY`); WMI `Win32_BIOS.ReleaseDate` reads it |
 | SMBIOS memory | same blob, type 17 offsets `0x18/0x19/0x1A` | serial, asset tag and part number (same length, placeholder strings skipped) |
 | SMBIOS OEM strings | same blob, type 11 | printable OEM strings replaced with same-shape values |
 | `ComputerHardwareIds` | `HKLM\SYSTEM\CurrentControlSet\Control\SystemInformation` | written with the SMBIOS spoof: 2-4 deterministic UUID v5 CHIDs derived from the patched serial (`{XXXXXXXX-XXXX-5XXX-YXXX-XXXXXXXXXXXX}`, uppercase, REG_MULTI_SZ), only when the value already exists; backed up |
@@ -804,8 +819,8 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.74** (InstallDate spoof, temporary spoof, audit fixes). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
-- Tests: `tests.bat` covers SMBIOS table patching (types 1/2/3/4/11/17), the validator,
+- Version: **1.75** (SMBIOS BIOS release date, doctor Windows 11 label, list BIOS date). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Tests: `tests.bat` covers SMBIOS table patching (types 0/1/2/3/4/11/17), the validator,
   audit helpers, the HTML report, the auto-rotate task XML, the restore preview, the system
   volume guard, the CHID count parser, the hostname shape, UUID v4/v5 shape and vectors, MAC OUI
   helpers, CHID derivation, serial/product-id generators and hex encoding.
@@ -813,4 +828,4 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   against a throwaway `SPECTRE_DATA_DIR` under `%TEMP%`.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
 - Release assets are built by `.github/workflows/release.yml` on every `v*` tag: `spectre.exe`, `SHA256SUMS.txt` and the signed `SHA256SUMS.txt.sig`. The root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe`).
-- Test count: `build\spectre-tests.exe` prints `2256 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `2297 checks, 0 failures`.

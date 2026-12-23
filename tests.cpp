@@ -1460,7 +1460,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.74");
+    CHECK(std::string(versionString()) == "1.75");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -2789,6 +2789,130 @@ int main()
 
         const std::vector<int> ids = guiControlIds();
         CHECK(std::find(ids.begin(), ids.end(), 143) != ids.end()); // kIdTemporary
+    }
+
+    // 1.75: SMBIOS type 0 BIOS release date, Windows full label, BIOS date match.
+    {
+        CHECK(smbiosBiosDateReplacement("11/09/2023", "04/12/2023") == "04/12/2023");
+        CHECK(smbiosBiosDateReplacement("11/09/23", "04/12/2023") == "04/12/23");
+        CHECK(smbiosBiosDateReplacement("Not Specified", "04/12/2023").empty());
+        CHECK(smbiosBiosDateReplacement("", "04/12/2023").empty());
+        CHECK(smbiosBiosDateReplacement("11/09/2023", "bad").empty());
+        CHECK(smbiosBiosDateReplacement("11-09-2023", "04/12/2023").empty());
+        CHECK(smbiosBiosDateReplacement("11/09/2023", "04/12/23").empty());
+
+        // Type 0 blob: vendor 1, version 2, release date 3 ("11/09/2023").
+        std::vector<uint8_t> biosBlob(8, 0);
+        biosBlob[1] = 3;
+        biosBlob[2] = 4;
+        std::vector<uint8_t> t0(0x1A, 0);
+        t0[0] = 0;
+        t0[1] = 0x1A;
+        t0[0x04] = 1;
+        t0[0x05] = 2;
+        t0[0x08] = 3;
+        biosBlob.insert(biosBlob.end(), t0.begin(), t0.end());
+        appendString(biosBlob, "American Megatrends International, LLC.");
+        appendString(biosBlob, "FHc");
+        appendString(biosBlob, "11/09/2023");
+        biosBlob.push_back(0);
+        std::vector<uint8_t> t1(0x1B, 0);
+        t1[0] = 1;
+        t1[1] = 0x1B;
+        t1[0x07] = 1;
+        biosBlob.insert(biosBlob.end(), t1.begin(), t1.end());
+        appendString(biosBlob, "SER1234");
+        biosBlob.push_back(0);
+        biosBlob.push_back(127);
+        biosBlob.push_back(4);
+        biosBlob.push_back(0);
+        biosBlob.push_back(0);
+        biosBlob.push_back(0);
+        biosBlob.push_back(0);
+        uint32_t biosLength = static_cast<uint32_t>(biosBlob.size() - 8);
+        std::memcpy(biosBlob.data() + 4, &biosLength, sizeof(biosLength));
+
+        auto containsText = [](const std::vector<uint8_t>& data, const char* text) {
+            const size_t n = std::strlen(text);
+            for (size_t i = 0; i + n <= data.size(); ++i) {
+                if (std::memcmp(data.data() + i, text, n) == 0) return true;
+            }
+            return false;
+        };
+
+        std::vector<uint8_t> plain = biosBlob;
+        SmbiosPatchResult r1;
+        std::string msg;
+        CHECK(patchSmbiosTable(plain, r1, msg));
+        CHECK(r1.biosDatePatched == 0);
+        CHECK(containsText(plain, "11/09/2023")); // no date option: type 0 untouched
+
+        std::vector<uint8_t> patched = biosBlob;
+        SmbiosPatchOptions o;
+        o.biosDate = "04/12/2023";
+        SmbiosPatchResult r2;
+        CHECK(patchSmbiosTableEx(patched, r2, msg, o));
+        CHECK(r2.biosDatePatched == 1);
+        CHECK(patched.size() == biosBlob.size());
+        CHECK(msg.find("BIOS date 1") != std::string::npos);
+        std::string err;
+        CHECK(validateSmbiosTable(patched, err));
+        CHECK(containsText(patched, "04/12/2023"));
+        CHECK(!containsText(patched, "11/09/2023"));
+
+        // A non-date string is left alone.
+        std::vector<uint8_t> odd = biosBlob;
+        for (size_t i = 0; i + 10 <= odd.size(); ++i) {
+            if (std::memcmp(odd.data() + i, "11/09/2023", 10) == 0) {
+                std::memcpy(odd.data() + i, "Not a date", 10);
+                break;
+            }
+        }
+        SmbiosPatchOptions oddOpt;
+        oddOpt.biosDate = "04/12/2023";
+        SmbiosPatchResult r3;
+        CHECK(patchSmbiosTableEx(odd, r3, msg, oddOpt));
+        CHECK(r3.biosDatePatched == 0);
+
+        CHECK(randomBiosDate("11/09/2023", 0, 0, false) == "01/01/2020");
+        CHECK(randomBiosDate("11/09/2023", 5, 27, false) == "06/28/2025");
+        CHECK(randomBiosDate("11/09/2023", 5, 27, true) == "06/28/2025");
+        CHECK(randomBiosDate("11/09/2023", 0, 0, true) == "01/01/2020");
+        CHECK(randomBiosDate("bad", 3, 4, false) == "04/05/2023");
+        CHECK(randomBiosDate("11/09/2023", 3, 4, false) == randomBiosDate("11/09/2023", 3, 4, false));
+
+        CHECK(windowsFullLabel("Windows 10 Pro", 26200, "25H2") == "Windows 11 Pro 25H2");
+        CHECK(windowsFullLabel("Windows 10 Pro", 26200, "") == "Windows 11 Pro");
+        CHECK(windowsFullLabel("Windows 10 Home", 19045, "22H2") == "Windows 10 Home 22H2");
+        CHECK(windowsFullLabel("", 26200, "25H2").empty());
+
+        CHECK(biosDatesMatch("04/12/2023", "04/12/2023"));
+        CHECK(biosDatesMatch("04/12/2023", "04/12/23"));
+        CHECK(!biosDatesMatch("04/12/2023", "04/13/2023"));
+        CHECK(!biosDatesMatch("04/12/2023", "04/12/2024"));
+        CHECK(!biosDatesMatch("04/12/2023", ""));
+        CHECK(!biosDatesMatch("", "04/12/2023"));
+        CHECK(auditIsUserMode("smbios BIOS release date"));
+
+        auto hasCode = [](const ConsistencyReport& report, const char* code) {
+            for (const ConsistencyFinding& f : report.findings) if (f.code == code) return true;
+            return false;
+        };
+        ConsistencyInput biosInput;
+        biosInput.nowYear = 2026;
+        biosInput.entries.push_back(AuditEntry{ "registry BIOSReleaseDate", "04/12/2023", true });
+        biosInput.entries.push_back(AuditEntry{ "smbios BIOS release date", "04/12/2023", true });
+        const ConsistencyReport biosClean = consistencyCheck(biosInput);
+        CHECK(biosClean.clean());
+        CHECK(biosClean.issues == 0);
+        ConsistencyInput biosShort = biosInput;
+        biosShort.entries[1].value = "04/12/23";
+        CHECK(consistencyCheck(biosShort).clean());
+        ConsistencyInput biosBad = biosInput;
+        biosBad.entries[1].value = "04/13/2023";
+        const ConsistencyReport biosBadReport = consistencyCheck(biosBad);
+        CHECK(!biosBadReport.clean());
+        CHECK(hasCode(biosBadReport, "bios-date-mismatch"));
     }
 
     restoreDataDir();

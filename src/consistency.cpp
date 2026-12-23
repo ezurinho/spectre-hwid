@@ -113,6 +113,15 @@ ConsistencyReport consistencyCheck(const ConsistencyInput& input)
             issue("bios-date-shape", "BIOSReleaseDate is not a valid MM/DD/YYYY date");
     }
 
+    // 1.75: WMI Win32_BIOS.ReleaseDate reads the SMBIOS type 0 date string.
+    // It must match the registry BIOSReleaseDate mirror.
+    const std::string smbiosBiosDate = entryValue(input.entries, "smbios BIOS release date");
+    if (!biosDate.empty() && !smbiosBiosDate.empty()) {
+        ++report.checks;
+        if (!biosDatesMatch(biosDate, smbiosBiosDate))
+            issue("bios-date-mismatch", "SMBIOS BIOS release date does not match the registry BIOSReleaseDate");
+    }
+
     // 1.74: Windows InstallDate (YYYY-MM-DD). Must be a real date, not in the
     // future, and not before the BIOS release date.
     const std::string installDate = entryValue(input.entries, "registry InstallDate");
