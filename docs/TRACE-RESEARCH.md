@@ -1,10 +1,117 @@
-# Trace research notes (round 20, version 1.90)
+# Trace research notes (round 21, version 1.91)
 
 Date: 2026-12-23
 
-This file lists the public sources read for the 1.84 to 1.90 trace cleanup
+This file lists the public sources read for the 1.84 to 1.91 trace cleanup
 rounds, what spectre now clears, and what is left out on purpose.
 All checks on this PC were read-only (key and folder counts only).
+
+## 1.91 round (round 21)
+
+Sources read for 1.91:
+
+- `SmtimesIWndr/gdid-reversal` and `zerotracelab.com` "GDID: The Windows
+  Global Device Identifier": the GDID is a 64-bit Microsoft Account device PUID
+  stored as `LID` (16 hex chars, `0018` prefix) under
+  `HKCU\SOFTWARE\Microsoft\IdentityCRL\ExtendedProperties`; the
+  `HKCU\...\IdentityCRL\Immersive\production\Token\{...}` subkeys keep a
+  `DeviceId` copy and a DPAPI-wrapped `DeviceTicket`; `HKLM\...\IdentityCRL\NegativeCache`
+  pairs user PUIDs to SIDs; `wlidsvc` mints it and `cdp.dll` / Delivery
+  Optimization report it as `UCDOStatus.GlobalDeviceId`.
+- `someguy0110/gdid-privacy`, `Korben00/no-gdid` and the Superuser GDID question:
+  the GDID is server-assigned, deleting `LID` is cosmetic when a Microsoft
+  Account is signed in, and the `g:` decimal form is the internal format.
+- `gmh5225/full-hwid-spoofer-v6` and `HWID-Kernel-Spoofer` registry notes:
+  WPP tracing GUIDs, DevQuery UUIDs, time zone and profile GUIDs. Checked on
+  this PC: `WppRecorder_TraceGuid` and `DevQuery` are not present, so they are
+  not added.
+- `01RG0/hwid-spoofer` README: shadow copies, credential tokens, the
+  `%LOCALAPPDATA%\Microsoft\Windows\UPnP` folder, `%LOCALAPPDATA%` file sweep
+  and driver store `.tmp` files.
+- `rainforest15/Vixias` README and `awarecheats.com` cleaner page: launcher and
+  game cache and log paths (Steam, Battle.net, EA app, Origin, Rockstar, GOG,
+  Xbox app, Ubisoft).
+- `kytech.cloud` trace cleaning article and `jhon2f/fortnite-ac-reversal`
+  `docs/42_hwid_fingerprinting.md`: the composite anchors (CPU, TPM, SMBIOS,
+  storage, network, GPU, OS, peripherals) and the trace hygiene list.
+- Ubisoft support and community posts: the Ubisoft Connect folder is
+  `%LOCALAPPDATA%\Ubisoft Game Launcher` (with spaces), not
+  `UbisoftGameLauncher`.
+- Microsoft Learn `CM_Locate_DevNodeW`: tells if a device instance is connected
+  right now (used to keep present disks and volumes).
+
+Read-only counts on this PC (2026-12-23):
+
+| Target | Files or entries on this PC |
+|---|---:|
+| `HKCU\...\IdentityCRL\ExtendedProperties` `LID` | `001840199DAE8D99` (16 hex, `0018` prefix) |
+| `HKCU\...\IdentityCRL\Immersive\production\Token` | 16 subkeys, 16 `DeviceId` values |
+| `HKLM\...\IdentityCRL\NegativeCache` | 4 subkeys (not touched) |
+| `Enum\STORAGE\Volume` | 15 instances, 5 present, 10 old (incl. old USB disk serial `90008785E0831339`) |
+| `Enum\SCSI` | 2 instances, 2 present, 0 old |
+| `Enum\DISPLAY` | 5 instances, all reported not present (live monitors; not cleaned) |
+| `%LOCALAPPDATA%\Roblox\logs` | 23 files, 61 MB |
+| `%LOCALAPPDATA%\Steam\htmlcache` | 3,176 files, 697 MB |
+| `%LOCALAPPDATA%\Battle.net` `BrowserCaches` / `Cache` / `Logs` | 436 / 690 / 6 files |
+| `%LOCALAPPDATA%\Electronic Arts\EA Desktop` `CEF` / `Logs` / `IGOCache` | 905 / 247 / 26 files |
+| `%LOCALAPPDATA%\Rockstar Games\Social Club\Launcher\Renderer` | 792 files, 204 MB |
+| `%LOCALAPPDATA%\Packages\Microsoft.GamingApp_8wekyb3d8bbwe` `LocalCache` / `EBWebView` / `Logs` / `DiagOutputDir` | 39 / 552 / 5 / 22 files |
+| `%LOCALAPPDATA%\Origin\AvatarsCache` | 1 file |
+| `--audit` | `registry GDID` `001840199DAE8D99`, `registry GDID tokens` 16 entries, `trace Storage history` 10 old devices, `trace launcher web caches` 6,897 files, `trace Roblox logs` 23 files, `trace UPnP devices` not set, `realism 70/100` |
+
+What 1.91 adds:
+
+- `--spoof` rotates the GDID: `LID` under
+  `HKCU\SOFTWARE\Microsoft\IdentityCRL\ExtendedProperties` and every valid
+  `DeviceId` copy under `HKCU\...\IdentityCRL\Immersive\production\Token\*`.
+  `--list` shows the GDID, `--audit` adds `registry GDID` and `registry GDID
+  tokens`, `--consistency` adds `gdid-shape`, and `--restore` puts the old
+  values back.
+- `--clean --device-history` also clears old `Enum\SCSI` disk instances and old
+  `Enum\STORAGE\Volume` instances (old USB disks keep their serial in the
+  instance id). Present disks and volumes stay. `--audit` adds `trace Storage
+  history`.
+- `--clean caches` and `--traces` also clear launcher web caches and logs:
+  Steam, Battle.net, EA Desktop, Origin, GOG Galaxy, Rockstar Social Club,
+  Xbox app and Ubisoft. The Ubisoft cache path now uses the real folder name
+  with spaces. `--audit` adds `trace launcher web caches`.
+- `--clean` and `--traces` also clear `%LOCALAPPDATA%\Roblox\logs`, the
+  per-user UPnP folder and the Rockstar `ipc.log`. `--audit` adds `trace Roblox
+  logs` and counts the UPnP folder in `trace UPnP devices`.
+- The GUI device history checkbox says "Clean old device history (USB, HID, BT,
+  disks)".
+
+What 1.91 leaves out on purpose:
+
+- GDID `DeviceTicket` blobs (DPAPI-wrapped cert with the PUID) and
+  `HKLM\...\IdentityCRL\NegativeCache` stay: they cannot be regenerated
+  locally and deleting tickets can break Store or Microsoft Account sign-in.
+  `LID` and `DeviceId` are rotated; Windows may re-sync from the server on the
+  next Microsoft Account sign-in because the GDID is server-assigned.
+- `--clean` does not clear the GDID (like MachineGuid); only `--spoof` rotates
+  it.
+- `Enum\DISPLAY` monitor instances stay: Windows reports them as not present
+  even for connected monitors, so removing them would delete live monitor
+  entries.
+- `Enum\STORAGE\VolumeSnapshot` (shadow copy snapshots) stays; only
+  `STORAGE\Volume` is cleaned.
+- `Enum\PCI`, `Enum\ACPI` and `Enum\ROOT` stay (present devices; no serials in
+  the instance ids).
+- Browser cookies, passwords and history and launcher account data stay; only
+  caches and logs are cleared.
+- `%LOCALAPPDATA%\Roblox\rbx-storage` (19,856 files, app cache and local
+  storage) stays; only `logs` is cleared.
+- `%LOCALAPPDATA%\Microsoft\Windows\Clipboard` (clipboard history, missing on
+  this PC) stays: user data, not a hardware id.
+- Same as 1.84 to 1.90: shadow copies, Credential Manager tokens, the WMI
+  repository, the Windows Search index, `SoftwareDistribution\DataStore`,
+  SYSTEM.LOG1/2, pagefile, hiberfil, swapfile, Windows.old, Appraiser,
+  TelemetryController, Orchestrator, AppRepository, UserChoice,
+  OpenWithProgids, Search settings, GameDVR settings, TPM quote key, EAC
+  service settings and the `Security` blob, ReFS volume serial, removable drive
+  volume serials, `SleepStudy`, `StartupApproved`, `BackgroundAccessApplications`,
+  `MountedDevices`, `DeviceContainers`, `DeviceClasses`,
+  `PendingFileRenameOperations`.
 
 ## 1.90 round (round 20)
 

@@ -170,7 +170,7 @@ std::string otherUserHiveKeyName(const std::string& profileName);
 std::vector<std::wstring> displayCacheTargets();
 
 // 1.90: registry roots of the device history: Enum\USB, Enum\USBSTOR, Enum\HID,
-// Enum\BTHENUM, Enum\BTHLE and Enum\BTHLEDevice. Pure, tested.
+// Enum\BTHENUM, Enum\BTHLE and Enum\BTHLEDevice. 1.91: Enum\SCSI. Pure, tested.
 std::vector<std::wstring> deviceHistoryRoots();
 // 1.90: true when the device instance is connected right now (CM API).
 // Tested with a missing id.
@@ -182,15 +182,26 @@ bool bluetoothMacPresent(const std::wstring& mac, const std::vector<std::wstring
 std::string deviceHistoryCountText(int stale);
 // 1.90: note line for --clean --device-history. Pure, tested.
 std::string deviceHistoryNote(int stale, bool dryRun, bool quarantine);
-// 1.90: old device counts per family. Read-only.
+// 1.90: old device counts per family. 1.91: storage history (old SCSI disks
+// and old STORAGE\Volume instances). Read-only.
 int scanUsbHistory();
 int scanHidHistory();
 int scanBluetoothHistory();
+int scanStorageHistory();
 int scanDeviceHistory();
 // 1.90: removes old device keys (USB, HID, Bluetooth) and old paired Bluetooth
-// devices / link keys. Connected devices stay. With quarantine each removed
-// key tree is saved as a .hiv file first.
+// devices / link keys. 1.91: old SCSI disks and old volume instances.
+// Connected devices stay. With quarantine each removed key tree is saved as a
+// .hiv file first.
 int cleanDeviceHistory(std::vector<std::string>& notes, bool dryRun, CleanQuarantine* q);
+
+// 1.91: Windows Global Device Identifier (GDID) helpers. LID is 16 hex chars
+// with a 0018 prefix (device PUID). Pure, tested.
+bool isGdidHex(const std::string& text);
+std::string randomGdidLike(const std::string& old);
+// 1.91: count of DeviceId values under IdentityCRL\Immersive\production\Token.
+// Read-only.
+int scanGdidTokens();
 
 // 1.90: trace event log channels that --clean --event-logs clears. Pure, tested.
 std::vector<std::wstring> eventLogTraceChannels();
@@ -206,6 +217,9 @@ int cleanEventLogs(std::vector<std::string>& notes, bool dryRun, bool includeSys
 // 1.90: browser cache folders (Edge, Chrome, Brave, Opera, Vivaldi, Chromium,
 // Firefox). Read-only.
 std::vector<std::string> browserCacheDirs(const std::string& localAppData, const std::string& appData);
+// 1.91: launcher web cache and log folders (Steam, Battle.net, EA, Origin,
+// GOG, Rockstar, Xbox app, Ubisoft). Read-only.
+std::vector<std::string> launcherWebCacheDirs(const std::string& localAppData, const std::string& appData);
 // 1.90: Firefox crash dump folders of the current user. Read-only.
 std::vector<std::string> firefoxCrashDirs(const std::string& appData);
 // 1.90: true for the AppCompat inventory DB files (DeviceCensus.db, Inventory*.db).
@@ -265,7 +279,8 @@ int cleanLauncherCaches(std::vector<std::string>& notes, bool dryRun = false,
     CleanQuarantine* quarantine = nullptr);
 
 // 1.90: clears browser caches (Edge, Chrome, Brave, Opera, Vivaldi, Chromium,
-// Firefox). Only with traces or --clean caches, not with a plain spoof.
+// Firefox). 1.91: also launcher web caches and logs. Only with traces or
+// --clean caches, not with a plain spoof.
 int cleanBrowserCaches(std::vector<std::string>& notes, bool dryRun = false,
     CleanQuarantine* quarantine = nullptr);
 
