@@ -83,6 +83,49 @@ ConsistencyReport consistencyCheck(const ConsistencyInput& input)
             issue("sus-client-id-shape", "SusClientId does not look like a plain lowercase v4 GUID");
     }
 
+    // 1.78: BuildGUID is a GUID (all f's on many retail installs, a random
+    // GUID after a spoof). Any case and braces are fine.
+    const std::string buildGuid = entryValue(input.entries, "registry BuildGUID");
+    if (!buildGuid.empty()) {
+        ++report.checks;
+        const bool ok = isGuidText(buildGuid, true, false, 0) || isGuidText(buildGuid, false, false, 0)
+            || isGuidText(buildGuid, true, true, 0) || isGuidText(buildGuid, false, true, 0);
+        if (!ok)
+            issue("build-guid-shape", "BuildGUID does not look like a GUID");
+    }
+
+    // 1.78: NVIDIA ChipsetMatchID is a decimal id (16 digits on most boards).
+    const std::string chipsetId = entryValue(input.entries, "registry NVIDIA ChipsetMatchID");
+    if (!chipsetId.empty()) {
+        ++report.checks;
+        bool digits = chipsetId.size() >= 8;
+        for (char c : chipsetId) if (c < '0' || c > '9') digits = false;
+        if (!digits)
+            issue("nvidia-chipset-shape", "NVIDIA ChipsetMatchID is not a decimal id");
+    }
+
+    // 1.78: GPU UserModeDriverGUID is a braced GUID.
+    const std::string gpuGuid = entryValue(input.entries, "registry GPU UserModeDriverGUID");
+    if (!gpuGuid.empty()) {
+        ++report.checks;
+        if (!isGuidText(gpuGuid, true, false, 0) && !isGuidText(gpuGuid, true, true, 0))
+            issue("gpu-driver-guid-shape", "UserModeDriverGUID is not a braced GUID");
+    }
+
+    // 1.78: TPM AIK hash is a SHA-1 (20 bytes) or SHA-256 (32 bytes) hash.
+    const std::string aikHash = entryValue(input.entries, "registry TPM AIK hash");
+    if (!aikHash.empty()) {
+        ++report.checks;
+        int bytes = 0;
+        size_t i = 0;
+        while (i < aikHash.size() && aikHash[i] >= '0' && aikHash[i] <= '9') {
+            bytes = bytes * 10 + (aikHash[i] - '0');
+            ++i;
+        }
+        if (i == 0 || (bytes != 20 && bytes != 32))
+            issue("tpm-aik-hash-shape", "TPM WindowsAIKHash is not a 20 or 32 byte hash");
+    }
+
     const std::string productId = entryValue(input.entries, "registry ProductId");
     if (!productId.empty()) {
         ++report.checks;

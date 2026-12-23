@@ -337,4 +337,25 @@ bool applyOnlyList(const std::string& list, SpoofOptions& options)
     return true;
 }
 
+bool applySkipList(const std::string& list, SpoofOptions& options)
+{
+    size_t start = 0;
+    while (start <= list.size()) {
+        const size_t comma = list.find(',', start);
+        std::string token = trim(lower(list.substr(start, comma == std::string::npos ? std::string::npos : comma - start)));
+        if (token == "registry") options.registry = false;
+        else if (token == "smbios") options.smbios = false;
+        else if (token == "edid") options.edid = false;
+        else if (token == "mac") options.mac = false;
+        else if (token == "volume") options.volume = false;
+        else if (token == "hostname") options.hostname = false;
+        else if (token == "traces") options.traces = false;
+        else if (token == "caches") options.cleanCaches = false;
+        else if (!token.empty()) return false;
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    return true;
+}
+
 } // namespace spectre
