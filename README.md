@@ -1,8 +1,23 @@
 # spectre
 
-[![Download spectre 1.75](https://img.shields.io/badge/Download-v1.75-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.76](https://img.shields.io/badge/Download-v1.76-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.76 changes
+
+- **InstallTime follows InstallDate.** `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\InstallTime`
+  (REG_QWORD FILETIME) gets the same new date as `InstallDate`, with the same second and the
+  original sub-second part. Before, only `InstallDate` changed and `InstallTime` still pointed at
+  the real install moment. Backed up and restored like the other values.
+- **Other install-time stamps move with it.** `WinSqmFirstSessionStartTime` (SQMClient),
+  `NetworkInterfaceInstallTimestamp` (each NIC class key) and `IE Installed Date` (Internet
+  Explorer Migration) are shifted by the same time delta, so they stay at the same distance from
+  the install time.
+- **Audit, list and consistency.** `--audit` shows `registry InstallTime` and
+  `registry SQM FirstSession` (`YYYY-MM-DD HH:MM:SS`). `--list` shows `InstallTime`.
+  `--consistency` has new checks `install-time-mismatch` and `sqm-first-session-mismatch`.
+- **Tests.** 2321 checks, 0 failures. Renders at docs/renders/spectre-1.76-*.png.
 
 ## What 1.75 changes
 
@@ -753,6 +768,10 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 | `DigitalProductId` | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` | 15 random bytes (backed up), only when the value exists; can affect product activation |
 | `SQMClient\MachineId` | `HKLM\SOFTWARE\Microsoft\SQMClient` | new random GUID |
 | `InstallDate` | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` | new random date in the past (REG_DWORD epoch); `--tune-bounds` keeps it within +-180 days |
+| `InstallTime` | same key | new REG_QWORD FILETIME for the same second as `InstallDate`, original sub-second part kept |
+| `WinSqmFirstSessionStartTime` | `HKLM\SOFTWARE\Microsoft\SQMClient` | shifted by the same time delta as `InstallTime` (REG_QWORD FILETIME) |
+| `NetworkInterfaceInstallTimestamp` | NIC class keys under `Control\Class\{4d36e972-...}` | shifted by the same time delta (REG_QWORD FILETIME) |
+| `IE Installed Date` | `HKLM\SOFTWARE\Microsoft\Internet Explorer\Migration` | shifted by the same time delta (REG_BINARY 8-byte FILETIME) |
 | `SusClientId` / `SusClientIdValidation` | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate` | new GUID when the value exists |
 | SMBIOS UUID | `HKLM\SYSTEM\CurrentControlSet\Services\mssmbios\Data\SMBiosData` | 16-byte version-4 UUID in place, SMBIOS byte order |
 | SMBIOS serials | same blob, types 1 / 2 / 3 | system serial, baseboard serial + asset tag, chassis serial + asset tag; same length, printable, same string index |
@@ -819,7 +838,7 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.75** (SMBIOS BIOS release date, doctor Windows 11 label, list BIOS date). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.76** (InstallTime and install-time stamps, audit/consistency checks). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 0/1/2/3/4/11/17), the validator,
   audit helpers, the HTML report, the auto-rotate task XML, the restore preview, the system
   volume guard, the CHID count parser, the hostname shape, UUID v4/v5 shape and vectors, MAC OUI
@@ -828,4 +847,4 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   against a throwaway `SPECTRE_DATA_DIR` under `%TEMP%`.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
 - Release assets are built by `.github/workflows/release.yml` on every `v*` tag: `spectre.exe`, `SHA256SUMS.txt` and the signed `SHA256SUMS.txt.sig`. The root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe`).
-- Test count: `build\spectre-tests.exe` prints `2297 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `2321 checks, 0 failures`.

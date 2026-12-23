@@ -89,6 +89,17 @@ std::wstring randomHostname();
 uint32_t randomInstallDate(uint32_t original, uint32_t now, uint32_t rnd, bool tuneBounds);
 // 1.74: epoch seconds -> "YYYY-MM-DD" (UTC). 0 -> "". Pure, tested.
 std::string formatEpochDate(uint32_t epoch);
+// 1.76: Windows FILETIME (100 ns ticks since 1601-01-01 UTC) -> epoch seconds.
+// 0 when the value is 0 or before 1970. Pure, tested.
+uint32_t filetimeToEpoch(uint64_t filetime);
+// 1.76: new InstallTime for a new InstallDate epoch. Keeps the original
+// sub-second part so InstallTime / 10^7 - 11644473600 == epoch. Pure, tested.
+uint64_t installTimeForDate(uint32_t epoch, uint64_t originalFiletime);
+// 1.76: shift a FILETIME by delta ticks (100 ns). 0 when the input is 0 or the
+// result would be before 1601. Pure, tested.
+uint64_t shiftFiletime(uint64_t filetime, int64_t delta);
+// 1.76: FILETIME -> "YYYY-MM-DD HH:MM:SS" (UTC). 0 -> "". Pure, tested.
+std::string formatFiletimeDate(uint64_t filetime);
 // 1.74: "10.0.26200.9711" from the registry version values. Pure, tested.
 std::string windowsBuildLabel(int major, int minor, int build, int ubr);
 // 1.74: "Windows 11 Pro" when the build is 22000+ and the registry still says

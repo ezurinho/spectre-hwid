@@ -406,6 +406,45 @@ std::string formatEpochDate(uint32_t epoch)
     return buf;
 }
 
+uint32_t filetimeToEpoch(uint64_t filetime)
+{
+    const uint64_t unixEpoch = 11644473600ULL;
+    if (filetime < unixEpoch * 10000000ULL) return 0;
+    const uint64_t seconds = filetime / 10000000ULL - unixEpoch;
+    if (seconds > 0xFFFFFFFFULL) return 0;
+    return static_cast<uint32_t>(seconds);
+}
+
+uint64_t installTimeForDate(uint32_t epoch, uint64_t originalFiletime)
+{
+    const uint64_t unixEpoch = 11644473600ULL;
+    return (static_cast<uint64_t>(epoch) + unixEpoch) * 10000000ULL + (originalFiletime % 10000000ULL);
+}
+
+uint64_t shiftFiletime(uint64_t filetime, int64_t delta)
+{
+    if (filetime == 0) return 0;
+    if (delta < 0) {
+        const uint64_t back = static_cast<uint64_t>(-(delta + 1)) + 1ULL;
+        if (back >= filetime) return 0;
+        return filetime - back;
+    }
+    return filetime + static_cast<uint64_t>(delta);
+}
+
+std::string formatFiletimeDate(uint64_t filetime)
+{
+    const uint32_t epoch = filetimeToEpoch(filetime);
+    if (epoch == 0) return {};
+    const std::time_t t = static_cast<std::time_t>(epoch);
+    std::tm tm{};
+    if (gmtime_s(&tm, &t) != 0) return {};
+    char buf[32]{};
+    std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d:%02d",
+        tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+    return buf;
+}
+
 std::string windowsBuildLabel(int major, int minor, int build, int ubr)
 {
     if (major <= 0) return {};

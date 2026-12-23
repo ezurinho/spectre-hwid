@@ -5213,6 +5213,8 @@ int renderGui(const std::string& dir)
         appendLog(state->log, "  + registry ProductId");
         appendLog(state->log, "  + registry SQM MachineId");
         appendLog(state->log, "  + registry SusClientId");
+        appendLog(state->log, "  + registry InstallDate");
+        appendLog(state->log, "  + registry InstallTime");
         appendLog(state->log, "  + smbios System UUID");
         appendLog(state->log, "  + smbios System serial");
         appendLog(state->log, "  + smbios Baseboard serial");
