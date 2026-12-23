@@ -1,10 +1,89 @@
-# Trace research notes (round 18, version 1.88)
+# Trace research notes (round 19, version 1.89)
 
 Date: 2026-12-23
 
-This file lists the public sources read for the 1.84, 1.85, 1.86, 1.87 and 1.88
-trace cleanup rounds, what spectre now clears, and what is left out on purpose.
+This file lists the public sources read for the 1.84 to 1.89 trace cleanup
+rounds, what spectre now clears, and what is left out on purpose.
 All checks on this PC were read-only (key and folder counts only).
+
+## 1.89 round (round 19)
+
+Sources read for 1.89:
+
+- `EACKernelReversal` `EAC_Complete_Spoofing_Guide.md`: USB device history
+  (`Enum\USB`, `Enum\USBSTOR`, `MountedDevices`) is a low/medium trace; Amcache
+  (`C:\Windows\AppCompat\Programs\Amcache.hve`) is a general execution trace and
+  is locked while Windows runs.
+- `jhon2f/fortnite-ac-reversal` `docs/42_hwid_fingerprinting.md`: USB/HID
+  devices (VID/PID, serial, ContainerID, USB connection history) and monitor
+  EDID are part of the peripheral fingerprint; the registry watchlist lists
+  machine GUID keys and the EAC service keys.
+- `elitedigitalforensics.com` "Windows Program Execution Forensics": Amcache.hve
+  and `C:\Windows\System32\SRU\SRUDB.dat` record which programs ran.
+- Microsoft Learn `MoveFileExW`: `MOVEFILE_DELAY_UNTIL_REBOOT` with a null
+  target registers a file for deletion at the next reboot in
+  `PendingFileRenameOperations`; needs an elevated process.
+- Microsoft Learn `RegSaveKeyW` / `RegRestoreKeyW`: save and restore a whole
+  key tree as a hive file; need `SeBackupPrivilege` / `SeRestorePrivilege`.
+- Microsoft Learn `CM_Locate_DevNodeW`: tells if a device instance is connected
+  right now (used to keep connected USB devices).
+- `laptopjudge.com` "Windows Usb Device History (registry cleanup)" and
+  `raspopov/USBOblivion`: remove only disconnected device instances, keep the
+  parent keys, and back up the keys before deleting.
+- `hwidspoofer.com/releases` v2.0.1.0: cleanup rotates the Windows Update client
+  ID so the PC stops being correlatable through Windows Update. v1.7.0.5: the
+  cleanup script clears the GraphicsDrivers EDID block.
+- Microsoft Q&A and Ten Forums: `SusClientId` / `TraceId` under
+  `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate` are the Windows
+  Update client ids; Windows makes new ones on the next update check.
+
+Read-only counts on this PC (2026-12-23):
+
+| Target | Files or entries on this PC |
+|---|---:|
+| `Enum\USB` + `Enum\USBSTOR` instances | 54 total, 37 not connected |
+| `Enum\SWD\WPDBUSENUM` USBSTOR volume entries | 1 (not connected) |
+| `C:\Windows\AppCompat\Programs\Amcache.hve` (+ `.LOG1` / `.LOG2` while Windows writes it) | 7,602,176 B |
+| `C:\Windows\System32\sru` | 12 files, `SRUDB.dat` 38,207,488 B |
+| `C:\Windows\SoftwareDistribution\Download` | 5 files |
+| `WindowsUpdate` values `SusClientId`, `SusClientIdValidation`, `TraceId` | 3 values |
+| `GraphicsDrivers\MonitorDataStore` | 2 subkeys (monitor serial keys) |
+| `--audit` | `trace USB history` 38 old devices, `trace Amcache` 7 MB, `trace SRUM` 12 files, 37 MB, `trace Windows Update id` 3 entries, `trace Windows Update download` 5 files |
+
+What 1.89 adds:
+
+- `--clean --usb-history` (opt-in) removes the old USB device keys under
+  `Enum\USB`, `Enum\USBSTOR` and the old USBSTOR volume entries under
+  `Enum\SWD\WPDBUSENUM`. Connected devices stay. With `--quarantine` each removed
+  key tree is saved as a `.hiv` file and `--quarantine-restore` puts it back.
+- `--clean --reboot-delete` (opt-in) deletes `Amcache.hve` (+ logs) and the SRUM
+  database files now when possible, or schedules them for the next reboot with
+  `MoveFileEx(..., MOVEFILE_DELAY_UNTIL_REBOOT)`.
+- `--clean` and `--traces` also clear `C:\Windows\SoftwareDistribution\Download`
+  and the Windows Update client ids (`SusClientId`, `SusClientIdValidation`,
+  `TraceId`). `--spoof` also rotates `TraceId`.
+- `--clean --display-cache` also clears `GraphicsDrivers\MonitorDataStore`.
+- Quarantine manifest version 1 gets an optional `keys` list; `--quarantine-list`,
+  `--quarantine-restore` and `--quarantine-delete` handle saved key trees.
+
+What 1.89 leaves out on purpose:
+
+- Connected USB devices are never removed by `--usb-history`; the parent keys
+  `Enum\USB` and `Enum\USBSTOR` stay.
+- `MountedDevices`, `DeviceContainers` and `DeviceClasses` stay (drive letters and
+  device containers are live system state).
+- `C:\ProgramData\Microsoft\Search\Data\Applications\Windows\Windows.db` (Windows
+  Search index) stays: it is not a hardware id and a rebuild takes a long time.
+- `C:\Windows\SoftwareDistribution\DataStore\DataStore.edb` (Windows Update
+  history) stays; only the download cache is cleared.
+- `PendingFileRenameOperations` is never cleared (Windows setup and updates use
+  it; `--reboot-delete` only appends to it).
+- Same as 1.84 to 1.88: SYSTEM.LOG1/2, pagefile, hiberfil, swapfile, Windows.old,
+  event logs beyond Application and System, Appraiser, TelemetryController,
+  Orchestrator, AppRepository, UserChoice, OpenWithProgids, Search settings,
+  GameDVR settings, TPM quote key, EAC service settings and the `Security` blob,
+  shadow copies, ReFS volume serial, removable drive volume serials, `SleepStudy`,
+  `StartupApproved`, `BackgroundAccessApplications`.
 
 ## 1.88 round (round 18)
 

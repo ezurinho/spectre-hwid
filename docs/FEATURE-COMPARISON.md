@@ -1,6 +1,6 @@
-# FEATURE-COMPARISON: spectre 1.88 vs popular HWID spoofers (2026-12)
+# FEATURE-COMPARISON: spectre 1.89 vs popular HWID spoofers (2026-12)
 
-Research snapshot (GitHub API + READMEs, Dec 2026; updated for 1.88 on 2026-12-23).
+Research snapshot (GitHub API + READMEs, Dec 2026; updated for 1.89 on 2026-12-23).
 Stars and licenses as read from the GitHub API on 2026-12-19. Goal: list every
 feature the popular open-source tools cover and show which ones spectre covers in
 user mode (no driver, no kernel).
@@ -41,8 +41,11 @@ user mode (no driver, no kernel).
 | MAC override (vendor OUI kept) | yes | **yes** | real Ethernet/Wi-Fi only, virtual/VPN skipped |
 | Hostname + Tcpip Hostname / NV Hostname | yes | **yes** | full mirror set |
 | Launcher caches (Ubisoft, Riot, Epic, Discord, Xbox) | yes (Plox) | **yes** | `cleanLauncherCaches`, `--clean --only caches` (1.85) |
-| Trace cleaner (temp, prefetch, DNS/ARP, MRU, BAM, NetworkList, event logs) | yes | **yes** | plus thumbcache/iconcache, service profile traces, MEMORY.DMP, EAC registry (1.85), BAM/DAM, Office MRU, portable devices, Explorer startup logs (1.86), all user profiles and display cache (1.87), GPU shader caches, WMI logs, ProgramData caches, autoplay handlers, TrayNotify (1.88) |
-| Reversible clean (quarantine + restore) | some (AwareCheats, Apex spoofer) | **yes** | `--clean --quarantine` moves files to `%ProgramData%\Spectre\quarantine\<id>`; `--quarantine-list`, `--quarantine-restore ID`, `--quarantine-delete ID` (1.87) |
+| Trace cleaner (temp, prefetch, DNS/ARP, MRU, BAM, NetworkList, event logs) | yes | **yes** | plus thumbcache/iconcache, service profile traces, MEMORY.DMP, EAC registry (1.85), BAM/DAM, Office MRU, portable devices, Explorer startup logs (1.86), all user profiles and display cache (1.87), GPU shader caches, WMI logs, ProgramData caches, autoplay handlers, TrayNotify (1.88), Windows Update ids, SoftwareDistribution cache (1.89) |
+| Reversible clean (quarantine + restore) | some (AwareCheats, Apex spoofer) | **yes** | `--clean --quarantine` moves files to `%ProgramData%\Spectre\quarantine\<id>`; `--quarantine-list`, `--quarantine-restore ID`, `--quarantine-delete ID` (1.87); saved registry key trees as `.hiv` files restored with `RegRestoreKey` (1.89) |
+| Old USB device history cleanup | some (USBOblivion) | **yes** | `--clean --usb-history` removes old `Enum\USB`, `Enum\USBSTOR` and `WPDBUSENUM` keys, keeps connected devices; `--quarantine` saves the key trees (1.89) |
+| Locked trace reboot delete | some | **yes** | `--clean --reboot-delete` deletes `Amcache.hve` and SRUM files now or schedules them for the next reboot (1.89) |
+| Windows Update client id rotation | some (HwidSpoofer) | **yes** | `--spoof` rotates `SusClientId`, `SusClientIdValidation`, `TraceId`; `--clean` clears them (1.89) |
 | All user profiles file traces | some | **yes** | `--clean --all-users` clears Temp, Recent, caches and history files of the other profiles (1.87) |
 | All user profiles registry hives | some (AwareCheats) | **yes** | `--clean --all-users` loads the other `NTUSER.DAT` hives under `HKEY_USERS`, clears the per-user trace keys and unloads them; dry run never loads a hive (1.88) |
 | GPU shader caches | some | **yes** | NVIDIA `DXCache` / `GLCache` / `NV_Cache`, AMD `DxCache` / `GLCache`, Intel `ShaderCache` (1.88) |
@@ -50,7 +53,7 @@ user mode (no driver, no kernel).
 | Autoplay handler history / tray icon cache | some | **yes** | `AutoplayHandlers\UserChosenExecuteHandlers` and `TrayNotify` (1.88) |
 | Anti-cheat running preflight | some (HwidSpoofer) | **yes** | `--spoof` refuses while an anti-cheat process or service runs (`--force` skips); `--doctor` adds the check (1.87) |
 | Security posture in preflight | some (AwareCheats) | **yes** | `--doctor` shows secure boot, VBS, HVCI, TPM and driver blocklist (1.87) |
-| Monitor display cache cleanup | some | **yes** | `--clean --display-cache` clears `GraphicsDrivers\Configuration`, `Connectivity`, `ScaleFactors` subkeys (1.87) |
+| Monitor display cache cleanup | some | **yes** | `--clean --display-cache` clears `GraphicsDrivers\Configuration`, `Connectivity`, `ScaleFactors` and `MonitorDataStore` subkeys (1.87, 1.89) |
 | NetworkList Wi-Fi profiles | some | **yes** | profiles + signatures |
 | Audit of user vs hardware identifiers | no | **yes** | `--audit`, firmware-vs-cache |
 | Audit JSON + realism score | no | **yes** | `--audit-json`, 0-100 score + verdict (1.13) |
@@ -69,16 +72,17 @@ user mode (no driver, no kernel).
 | Monitor EDID | kernel only | **no** | dxgkrnl cache |
 | Firmware SMBIOS table (live, not cache) | kernel / UEFI | **no** | `GetSystemFirmwareTable` still returns real values |
 | Kernel driver / hook / mapper | yes | **no (by design)** | unsigned driver = high detection signal |
-| Usb / USBSTOR serials | some | audit only | read-only listing |
+| Usb / USBSTOR serials | some | audit + opt-in clean | audit lists them; `--clean --usb-history` removes old device keys (1.89) |
 
 ## Honest summary
 
 - spectre covers **every user-mode identifier** that the popular user-mode tools cover
   (PloxSpoofer, heartcardinalroad/hwid-spoofer) plus SMBIOS type 11/17, UUID v5 CHID,
   OUI-preserving MAC, Dhcpv6DUID, BIOS date, launcher caches, volume serials on NTFS,
-  FAT12/16, FAT32 and exFAT (512 or 4096 byte sectors), quarantine clean, all-user file
-  traces and registry hives, GPU shader caches, WMI logs and an anti-cheat/security preflight,
-  and it adds an audit mode, dry run, atomic
+  FAT12/16, FAT32 and exFAT (512 or 4096 byte sectors), quarantine clean (files and key
+  trees), all-user file traces and registry hives, GPU shader caches, WMI logs, old USB
+  device history, locked trace reboot delete, Windows Update client id rotation and an
+  anti-cheat/security preflight, and it adds an audit mode, dry run, atomic
   backup/restore, profiles, dark GUI and verified auto-update that none of the surveyed
   user-mode tools ship together.
 - Kernel/EFI tools cover **firmware-backed** identifiers spectre cannot touch in user

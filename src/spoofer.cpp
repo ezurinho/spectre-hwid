@@ -9,6 +9,7 @@
 
 #include <winioctl.h>
 #include <shellapi.h>
+#include <cfgmgr32.h>
 
 #include <algorithm>
 
@@ -60,6 +61,7 @@ bool writeRegValue(Backup& backup, HKEY root, const std::wstring& path, const st
 }
 
 int deleteKeyTree(HKEY parent, const std::wstring& path, bool dryRun);
+int scanUsbHistory(); // 1.89
 
 bool keyExists(HKEY root, const std::wstring& path)
 {
@@ -226,6 +228,8 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
         textEntry(kSqmClient, L"MachineId", randomGuid(), false),
         textEntry(kWindowsUpdate, L"SusClientId", randomGuidPlain(), true),
         textEntry(kWindowsUpdate, L"SusClientIdValidation", randomGuidPlain(), true),
+        // 1.89: Windows Update trace id (plain GUID, only when present).
+        textEntry(kWindowsUpdate, L"TraceId", randomGuidPlain(), true),
         textEntry(L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Setup", L"Pid", randomProductId(), true),
         textEntry(L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows NT\\CurrentVersion", L"ProductId", randomProductId(), true),
         // 1.77: NVIDIA telemetry ids (btbd/hwid and other spoofers change them).
@@ -245,6 +249,11 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
         // alone rather than typing a GUID over activation material.
         if (std::wstring(e.name) == L"SusClientIdValidation" && exists && existingType == REG_BINARY) {
             report.skipped.push_back("SusClientIdValidation: binary value kept");
+            continue;
+        }
+        // 1.89: TraceId is a plain string GUID on real installs; keep other shapes.
+        if (std::wstring(e.name) == L"TraceId" && exists && existingType != REG_SZ && existingType != REG_EXPAND_SZ) {
+            report.skipped.push_back("TraceId: non-string value kept");
             continue;
         }
         if (writeRegValue(backup, HKEY_LOCAL_MACHINE, e.path, e.name, e.type, e.data, opt.dryRun))
@@ -1639,7 +1648,7 @@ SpoofReport runSpoof(const SpoofOptions& options, Backup& backup)
     // 1.3: a dry run must be side-effect free: trace cleaning is skipped and
     // only reported (research P0).
     if (options.traces && options.dryRun) {
-        report.applied.push_back("traces: would clean temp, prefetch, DNS/ARP, shell history, setupapi logs, Explorer history, jump lists, MuiCache, ShellBags, boot logs, update logs, NVIDIA telemetry, shader caches, WMI logs, Recycle Bin, Taskband, Search history, GameDVR, AppCompatFlags Layers, EAC registry, launcher caches and USN journal (dry run)");
+        report.applied.push_back("traces: would clean temp, prefetch, DNS/ARP, shell history, setupapi logs, Explorer history, jump lists, MuiCache, ShellBags, boot logs, update logs, NVIDIA telemetry, shader caches, WMI logs, Recycle Bin, Taskband, Search history, GameDVR, AppCompatFlags Layers, EAC registry, Windows Update id, SoftwareDistribution cache, launcher caches and USN journal (dry run)");
     } else if (options.traces) {
         std::vector<std::string> notes;
         const int removed = cleanTraces(notes);
@@ -2115,6 +2124,7 @@ void printIdentifiers()
     printValue("Setup Pid", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Setup", L"Pid");
     printValue("SQM MachineId", HKEY_LOCAL_MACHINE, kSqmClient, L"MachineId");
     printValue("WU SusClientId", HKEY_LOCAL_MACHINE, kWindowsUpdate, L"SusClientId");
+    printValue("WU TraceId", HKEY_LOCAL_MACHINE, kWindowsUpdate, L"TraceId"); // 1.89
     printValue("BIOSReleaseDate", HKEY_LOCAL_MACHINE, kSystemInformation, L"BIOSReleaseDate"); // 1.75
     printValue("NVIDIA ClientUUID", HKEY_LOCAL_MACHINE, kNvidiaGlobal, L"ClientUUID"); // 1.77
     printValue("NVIDIA PersistId", HKEY_LOCAL_MACHINE, kNvidiaGlobal, L"PersistenceIdentifier");
@@ -2494,6 +2504,7 @@ std::vector<AuditEntry> collectAudit()
     regString("registry Setup Pid", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Setup", L"Pid");
     regString("registry SQM MachineId", HKEY_LOCAL_MACHINE, kSqmClient, L"MachineId");
     regString("registry SusClientId", HKEY_LOCAL_MACHINE, kWindowsUpdate, L"SusClientId");
+    regString("registry WU TraceId", HKEY_LOCAL_MACHINE, kWindowsUpdate, L"TraceId"); // 1.89
     regString("registry NVIDIA ClientUUID", HKEY_LOCAL_MACHINE, kNvidiaGlobal, L"ClientUUID"); // 1.77
     regString("registry NVIDIA PersistenceId", HKEY_LOCAL_MACHINE, kNvidiaGlobal, L"PersistenceIdentifier");
     // 1.78: BuildGUID, NVIDIA ChipsetMatchID, GPU driver GUID, WU client ids,
@@ -3277,6 +3288,53 @@ std::vector<AuditEntry> collectAudit()
                 addAuditEntry(out, "trace other user hives", otherHives > 0
                     ? std::to_string(otherHives) + (otherHives == 1 ? " hive" : " hives") : "");
             }
+            // 1.89: Windows Update ids, Windows Update download cache, old USB
+            // device history and the locked traces (Amcache, SRUM).
+            {
+                int wuIds = 0;
+                for (const wchar_t* name : { L"SusClientId", L"SusClientIdValidation", L"TraceId" }) {
+                    DWORD wuType = 0;
+                    std::vector<uint8_t> wuData;
+                    if (regRead(HKEY_LOCAL_MACHINE, kWindowsUpdate, name, wuType, wuData)) ++wuIds;
+                }
+                addAuditEntry(out, "trace Windows Update id", wuIds > 0 ? entryCountText(wuIds) : "");
+                addAuditEntry(out, "trace Windows Update download",
+                    fileCountText(countFilesIn(L"C:\\Windows\\SoftwareDistribution\\Download")));
+                addAuditEntry(out, "trace USB history", usbHistoryCountText(scanUsbHistory()));
+                int amcacheFiles = 0;
+                uint64_t amcacheBytes = 0;
+                for (const char* path : { "C:\\Windows\\AppCompat\\Programs\\Amcache.hve",
+                         "C:\\Windows\\AppCompat\\Programs\\Amcache.hve.LOG1",
+                         "C:\\Windows\\AppCompat\\Programs\\Amcache.hve.LOG2" }) {
+                    std::error_code ec;
+                    const std::filesystem::path p = std::filesystem::path(widen(path));
+                    if (!std::filesystem::is_regular_file(p, ec)) continue;
+                    const uintmax_t fileBytes = std::filesystem::file_size(p, ec);
+                    if (ec) continue;
+                    ++amcacheFiles;
+                    amcacheBytes += static_cast<uint64_t>(fileBytes);
+                }
+                addAuditEntry(out, "trace Amcache", traceSizeText(amcacheFiles, amcacheBytes));
+                int sruFiles = 0;
+                uint64_t sruBytes = 0;
+                {
+                    std::error_code ec;
+                    const std::filesystem::path sruDir = L"C:\\Windows\\System32\\sru";
+                    if (std::filesystem::exists(sruDir, ec)) {
+                        for (const auto& entry : std::filesystem::directory_iterator(sruDir,
+                                std::filesystem::directory_options::skip_permission_denied, ec)) {
+                            std::error_code fileEc;
+                            if (!entry.is_regular_file(fileEc)) continue;
+                            if (!isSruTraceFile(utf8(entry.path().filename().wstring()))) continue;
+                            const uintmax_t fileBytes = std::filesystem::file_size(entry.path(), fileEc);
+                            if (fileEc) continue;
+                            ++sruFiles;
+                            sruBytes += static_cast<uint64_t>(fileBytes);
+                        }
+                    }
+                }
+                addAuditEntry(out, "trace SRUM", traceSizeText(sruFiles, sruBytes));
+            }
         }
     }
 
@@ -3647,7 +3705,101 @@ std::vector<std::wstring> displayCacheTargets()
         L"SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers\\Configuration",
         L"SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers\\Connectivity",
         L"SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers\\ScaleFactors",
+        // 1.89: per-monitor serial keys (HDR and color settings).
+        L"SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers\\MonitorDataStore",
     };
+}
+
+std::vector<std::wstring> usbHistoryRoots()
+{
+    return {
+        L"SYSTEM\\CurrentControlSet\\Enum\\USB",
+        L"SYSTEM\\CurrentControlSet\\Enum\\USBSTOR",
+    };
+}
+
+bool usbInstancePresent(const std::wstring& instanceId)
+{
+    if (instanceId.empty()) return false;
+    DEVINST dev = 0;
+    return CM_Locate_DevNodeW(&dev, const_cast<wchar_t*>(instanceId.c_str()), CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS;
+}
+
+std::string usbHistoryCountText(int stale)
+{
+    if (stale <= 0) return std::string();
+    return std::to_string(stale) + (stale == 1 ? " old device" : " old devices");
+}
+
+std::string usbHistoryNote(int stale, bool dryRun, bool quarantine)
+{
+    if (stale <= 0) return std::string();
+    std::string out = "USB history: " + std::to_string(stale) + (stale == 1 ? " old device" : " old devices");
+    if (dryRun) out += " (dry run)";
+    else if (quarantine) out += " moved to quarantine";
+    else out += " removed";
+    return out;
+}
+
+std::vector<std::string> rebootDeleteTargets()
+{
+    return {
+        "C:\\Windows\\AppCompat\\Programs\\Amcache.hve",
+        "C:\\Windows\\AppCompat\\Programs\\Amcache.hve.LOG1",
+        "C:\\Windows\\AppCompat\\Programs\\Amcache.hve.LOG2",
+        "C:\\Windows\\System32\\sru\\SRUDB.dat",
+        "C:\\Windows\\System32\\sru\\SRUDB.jfm",
+        "C:\\Windows\\System32\\sru\\SRU.chk",
+        "C:\\Windows\\System32\\sru\\SRU.log",
+        "C:\\Windows\\System32\\sru\\SRUtmp.log",
+        "C:\\Windows\\System32\\sru\\SRUres00001.jrs",
+        "C:\\Windows\\System32\\sru\\SRUres00002.jrs",
+    };
+}
+
+bool isSruTraceFile(const std::string& name)
+{
+    if (name.empty()) return false;
+    auto starts = [&name](const char* prefix) {
+        const size_t n = std::strlen(prefix);
+        return name.size() >= n && _strnicmp(name.c_str(), prefix, n) == 0;
+    };
+    auto ends = [&name](const char* suffix) {
+        const size_t n = std::strlen(suffix);
+        return name.size() >= n && _stricmp(name.c_str() + name.size() - n, suffix) == 0;
+    };
+    if (_stricmp(name.c_str(), "SRUDB.dat") == 0) return true;
+    if (_stricmp(name.c_str(), "SRUDB.jfm") == 0) return true;
+    if (_stricmp(name.c_str(), "SRU.chk") == 0) return true;
+    if (starts("SRU") && ends(".log")) return true;
+    if (starts("SRUres") && ends(".jrs")) return true;
+    return false;
+}
+
+std::string traceSizeText(int files, uint64_t bytes)
+{
+    if (files <= 0) return std::string();
+    uint64_t mb = bytes / (1024ull * 1024ull);
+    if (mb == 0 && bytes > 0) mb = 1;
+    return std::to_string(files) + (files == 1 ? " file, " : " files, ") + std::to_string(mb) + " MB";
+}
+
+bool scheduleDeleteOnReboot(const std::string& path)
+{
+    if (path.empty()) return false;
+    return MoveFileExW(widen(path).c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT) != 0;
+}
+
+std::string lockedTracesNote(int deleted, int scheduled, int failed, bool dryRun)
+{
+    const int total = deleted + scheduled + failed;
+    if (total <= 0) return std::string();
+    if (dryRun)
+        return "Locked traces: " + std::to_string(total) + (total == 1 ? " file (dry run)" : " files (dry run)");
+    std::string out = "Locked traces: " + std::to_string(deleted) + " deleted, " + std::to_string(scheduled)
+        + " scheduled for next reboot";
+    if (failed > 0) out += ", " + std::to_string(failed) + " failed";
+    return out;
 }
 
 std::vector<std::pair<std::string, std::string>> traceFileTargets(const std::string& appdata)
@@ -3742,6 +3894,8 @@ std::vector<std::string> traceDirTargets(const std::string& temp, const std::str
     // 1.84: boot logs (WBCL), update and setup logs, service profile traces.
     dirs.push_back("C:\\Windows\\Logs\\MeasuredBoot");
     dirs.push_back("C:\\Windows\\Logs\\WindowsUpdate");
+    // 1.89: Windows Update download cache (files Windows Update downloaded).
+    dirs.push_back("C:\\Windows\\SoftwareDistribution\\Download");
     dirs.push_back("C:\\Windows\\Logs\\waasmedic");
     dirs.push_back("C:\\Windows\\Logs\\SIH");
     dirs.push_back("C:\\Windows\\Logs\\NetSetup");
@@ -3823,6 +3977,11 @@ std::vector<TraceRegTarget> traceRegistryTargets()
         // 1.88: autoplay handler history and the tray icon cache (exe paths).
         { "Autoplay handlers", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\AutoplayHandlers\\UserChosenExecuteHandlers", kTraceValues, nullptr },
         { "TrayNotify", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\TrayNotify", kTraceValues, nullptr },
+        // 1.89: Windows Update client ids. Windows makes new ones on the next
+        // update check, so the PC stops being correlatable through Windows Update.
+        { "Windows Update SusClientId", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate", kTraceValue, L"SusClientId" },
+        { "Windows Update SusClientIdValidation", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate", kTraceValue, L"SusClientIdValidation" },
+        { "Windows Update TraceId", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate", kTraceValue, L"TraceId" },
     };
 }
 
@@ -4003,10 +4162,121 @@ int cleanUserRegistryTraces(HKEY userRoot, std::vector<std::string>& notes, bool
     return total;
 }
 
+// 1.89: counts old (not connected) USB device instances in Enum\USB,
+// Enum\USBSTOR and the USBSTOR volume entries under Enum\SWD\WPDBUSENUM.
+// Read-only.
+int scanUsbHistory()
+{
+    int stale = 0;
+    for (const std::wstring& rootPath : usbHistoryRoots()) {
+        const std::wstring enumName = rootPath.substr(rootPath.find_last_of(L'\\') + 1);
+        for (const std::wstring& model : regSubkeys(HKEY_LOCAL_MACHINE, rootPath)) {
+            const std::wstring modelPath = rootPath + L"\\" + model;
+            for (const std::wstring& inst : regSubkeys(HKEY_LOCAL_MACHINE, modelPath)) {
+                if (usbInstancePresent(enumName + L"\\" + model + L"\\" + inst)) continue;
+                ++stale;
+            }
+        }
+    }
+    const std::wstring wpdRoot = L"SYSTEM\\CurrentControlSet\\Enum\\SWD\\WPDBUSENUM";
+    for (const std::wstring& sub : regSubkeys(HKEY_LOCAL_MACHINE, wpdRoot)) {
+        std::wstring upper = sub;
+        for (wchar_t& c : upper) if (c >= L'a' && c <= L'z') c = static_cast<wchar_t>(c - 32);
+        if (upper.find(L"USBSTOR") == std::wstring::npos) continue;
+        if (usbInstancePresent(L"SWD\\WPDBUSENUM\\" + sub)) continue;
+        ++stale;
+    }
+    return stale;
+}
+
+// 1.89: removes old USB device keys. Connected devices stay. With quarantine
+// each removed key tree is saved as a .hiv file first.
+int cleanUsbHistory(std::vector<std::string>& notes, bool dryRun, CleanQuarantine* q)
+{
+    int stale = 0;
+    int removed = 0;
+    int failed = 0;
+    int hiveIndex = 0;
+    auto saveKey = [&](const std::string& keyPath) -> bool {
+        if (!q || !q->active) return true;
+        const std::string hiveRel = quarantineKeyHiveRel(++hiveIndex);
+        std::string error;
+        if (!quarantineSaveKeyTree(q->id, keyPath, hiveRel, error)) {
+            ++failed;
+            notes.push_back("USB history: could not save " + keyPath + " (" + error + ")");
+            return false;
+        }
+        q->keys.push_back({ keyPath, hiveRel });
+        return true;
+    };
+    for (const std::wstring& rootPath : usbHistoryRoots()) {
+        const std::wstring enumName = rootPath.substr(rootPath.find_last_of(L'\\') + 1);
+        HKEY rootKey = nullptr;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, rootPath.c_str(), 0,
+                dryRun ? KEY_READ : KEY_ALL_ACCESS, &rootKey) != ERROR_SUCCESS)
+            continue;
+        for (const std::wstring& model : regSubkeys(HKEY_LOCAL_MACHINE, rootPath)) {
+            const std::wstring modelPath = rootPath + L"\\" + model;
+            HKEY modelKey = nullptr;
+            if (RegOpenKeyExW(rootKey, model.c_str(), 0,
+                    dryRun ? KEY_READ : KEY_ALL_ACCESS, &modelKey) != ERROR_SUCCESS)
+                continue;
+            const std::vector<std::wstring> instances = regSubkeys(HKEY_LOCAL_MACHINE, modelPath);
+            std::vector<std::wstring> staleInstances;
+            int presentCount = 0;
+            for (const std::wstring& inst : instances) {
+                if (usbInstancePresent(enumName + L"\\" + model + L"\\" + inst)) { ++presentCount; continue; }
+                staleInstances.push_back(inst);
+            }
+            if (staleInstances.empty()) { RegCloseKey(modelKey); continue; }
+            stale += static_cast<int>(staleInstances.size());
+            if (dryRun) { RegCloseKey(modelKey); continue; }
+            const bool wholeModel = presentCount == 0 && staleInstances.size() == instances.size();
+            if (wholeModel) {
+                RegCloseKey(modelKey);
+                if (saveKey("HKLM\\" + utf8(modelPath))) {
+                    if (deleteKeyTree(rootKey, model) > 0) removed += static_cast<int>(staleInstances.size());
+                    else failed += static_cast<int>(staleInstances.size());
+                }
+                continue;
+            }
+            for (const std::wstring& inst : staleInstances) {
+                if (!saveKey("HKLM\\" + utf8(modelPath) + "\\" + utf8(inst))) continue;
+                if (deleteKeyTree(modelKey, inst) > 0) ++removed; else ++failed;
+            }
+            RegCloseKey(modelKey);
+        }
+        RegCloseKey(rootKey);
+    }
+    const std::wstring wpdRoot = L"SYSTEM\\CurrentControlSet\\Enum\\SWD\\WPDBUSENUM";
+    HKEY wpdKey = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, wpdRoot.c_str(), 0,
+            dryRun ? KEY_READ : KEY_ALL_ACCESS, &wpdKey) == ERROR_SUCCESS) {
+        for (const std::wstring& sub : regSubkeys(HKEY_LOCAL_MACHINE, wpdRoot)) {
+            std::wstring upper = sub;
+            for (wchar_t& c : upper) if (c >= L'a' && c <= L'z') c = static_cast<wchar_t>(c - 32);
+            if (upper.find(L"USBSTOR") == std::wstring::npos) continue;
+            if (usbInstancePresent(L"SWD\\WPDBUSENUM\\" + sub)) continue;
+            ++stale;
+            if (dryRun) continue;
+            if (!saveKey("HKLM\\" + utf8(wpdRoot) + "\\" + utf8(sub))) continue;
+            if (deleteKeyTree(wpdKey, sub) > 0) ++removed; else ++failed;
+        }
+        RegCloseKey(wpdKey);
+    }
+    if (dryRun) {
+        if (stale > 0) notes.push_back(usbHistoryNote(stale, true, false));
+    } else if (removed > 0) {
+        notes.push_back(usbHistoryNote(removed, false, q && q->active));
+    }
+    return removed;
+}
+
 } // namespace
 
 int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categories,
-    bool allUsers, bool quarantine, bool displayCache, std::string* quarantineId)
+    bool allUsers, bool quarantine, bool displayCache, std::string* quarantineId,
+    bool usbHistory, bool rebootDelete)
 {
     auto envPath = [](const wchar_t* name) {
         wchar_t buffer[MAX_PATH]{};
@@ -4336,6 +4606,9 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
             if (entries > 0) notes.push_back("Display cache: " + entryCountText(entries));
         }
 
+        // 1.89: old USB device history (opt-in). Connected devices stay.
+        if (usbHistory) cleanUsbHistory(notes, dryRun, q.active ? &q : nullptr);
+
         // 1.88: --clean --all-users also cleans the registry traces of the
         // other user profiles. A hive that is not loaded is loaded under
         // HKEY_USERS, cleaned and unloaded again. Dry run never loads a hive.
@@ -4442,6 +4715,38 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
         }
     }
 
+    // 1.89: locked traces (Amcache.hve, SRUM database). Delete now when
+    // possible; otherwise schedule the delete for the next reboot.
+    if ((categories & kCleanFiles) && rebootDelete) {
+        std::vector<std::string> targets = rebootDeleteTargets();
+        std::error_code ec;
+        const std::filesystem::path sruDir = L"C:\\Windows\\System32\\sru";
+        if (std::filesystem::exists(sruDir, ec)) {
+            for (const auto& entry : std::filesystem::directory_iterator(sruDir,
+                    std::filesystem::directory_options::skip_permission_denied, ec)) {
+                std::error_code fileEc;
+                if (!entry.is_regular_file(fileEc)) continue;
+                const std::string name = utf8(entry.path().filename().wstring());
+                if (!isSruTraceFile(name)) continue;
+                const std::string full = utf8(entry.path().wstring());
+                if (std::find(targets.begin(), targets.end(), full) == targets.end()) targets.push_back(full);
+            }
+        }
+        int deletedNow = 0;
+        int scheduled = 0;
+        int failed = 0;
+        for (const std::string& path : targets) {
+            std::error_code fileEc;
+            if (!std::filesystem::is_regular_file(std::filesystem::path(widen(path)), fileEc)) continue;
+            if (dryRun) { ++scheduled; continue; }
+            std::error_code removeEc;
+            if (std::filesystem::remove(std::filesystem::path(widen(path)), removeEc)) { ++deletedNow; continue; }
+            if (scheduleDeleteOnReboot(path)) ++scheduled; else ++failed;
+        }
+        const std::string note = lockedTracesNote(deletedNow, scheduled, failed, dryRun);
+        if (!note.empty()) notes.push_back(note);
+    }
+
     // Event logs: Application and System only. Security is left alone.
     if (categories & kCleanLogs) {
         if (dryRun) {
@@ -4466,11 +4771,12 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
     // 1.87: write the quarantine manifest so --quarantine-restore can put the
     // files back. Dry run never creates a session.
     if (q.active) {
-        if (!q.files.empty()) {
+        if (!q.files.empty() || !q.keys.empty()) {
             std::string error;
-            if (quarantineWriteManifest(q.id, q.created, q.files, error)) {
-                notes.push_back("quarantine " + q.id + ": " + std::to_string(q.moved)
-                    + " files moved - restore with --quarantine-restore " + q.id);
+            if (quarantineWriteManifest(q.id, q.created, q.files, error, q.keys)) {
+                notes.push_back("quarantine " + q.id + ": "
+                    + quarantineMovedText(q.moved, static_cast<int>(q.keys.size()))
+                    + " moved - restore with --quarantine-restore " + q.id);
                 if (quarantineId) *quarantineId = q.id;
             } else {
                 notes.push_back("quarantine " + q.id + ": " + error);

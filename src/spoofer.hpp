@@ -118,6 +118,7 @@ struct CleanQuarantine {
     std::string id;
     std::string created;
     std::vector<QuarantineFile> files;
+    std::vector<QuarantineKey> keys; // 1.89: saved registry key trees
     int moved = 0;
     int failed = 0;
 };
@@ -131,9 +132,11 @@ struct CleanQuarantine {
 // session id when files were moved.
 // 1.88: allUsers also loads the other user registry hives (NTUSER.DAT) and
 // clears their per-user trace keys.
+// 1.89: usbHistory also clears old USB device history (connected devices stay);
+// rebootDelete also deletes locked traces (Amcache, SRUM) on the next reboot.
 int cleanTraces(std::vector<std::string>& notes, bool dryRun = false, unsigned categories = kCleanAll,
     bool allUsers = false, bool quarantine = false, bool displayCache = false,
-    std::string* quarantineId = nullptr);
+    std::string* quarantineId = nullptr, bool usbHistory = false, bool rebootDelete = false);
 
 // 1.87: other user profile names (skips the current user and system profiles).
 // Pure, tested.
@@ -158,8 +161,32 @@ std::string otherUserHivePath(const std::string& profileDir);
 std::string otherUserHiveKeyName(const std::string& profileName);
 // 1.87: monitor display cache keys under HKLM (GraphicsDrivers Configuration,
 // Connectivity, ScaleFactors). --clean --display-cache clears their subkeys.
+// 1.89: MonitorDataStore holds per-monitor serial keys (HDR / color settings).
 // Pure, tested.
 std::vector<std::wstring> displayCacheTargets();
+
+// 1.89: registry roots of the USB device history: Enum\USB and Enum\USBSTOR.
+// Pure, tested.
+std::vector<std::wstring> usbHistoryRoots();
+// 1.89: true when the device instance is connected right now (CM API).
+// Tested with a missing id.
+bool usbInstancePresent(const std::wstring& instanceId);
+// 1.89: "1 old device" / "34 old devices" / "" for the audit line. Pure, tested.
+std::string usbHistoryCountText(int stale);
+// 1.89: note line for --clean --usb-history. Pure, tested.
+std::string usbHistoryNote(int stale, bool dryRun, bool quarantine);
+// 1.89: files that --clean --reboot-delete deletes now or schedules for the
+// next reboot (Amcache.hve and its logs, SRUM database and logs). Pure, tested.
+std::vector<std::string> rebootDeleteTargets();
+// 1.89: true for the SRUM files in C:\Windows\System32\sru. Pure, tested.
+bool isSruTraceFile(const std::string& name);
+// 1.89: "1 file, 7 MB" / "12 files, 36 MB" / "". Pure, tested.
+std::string traceSizeText(int files, uint64_t bytes);
+// 1.89: registers a file for deletion at the next reboot
+// (MoveFileEx MOVEFILE_DELAY_UNTIL_REBOOT). Needs an elevated prompt.
+bool scheduleDeleteOnReboot(const std::string& path);
+// 1.89: note line for --clean --reboot-delete. Pure, tested.
+std::string lockedTracesNote(int deleted, int scheduled, int failed, bool dryRun);
 
 // 1.82: files that --clean removes: PowerShell history and setupapi logs.
 // Each entry is { label, path }. Pure, tested.

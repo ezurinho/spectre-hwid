@@ -83,6 +83,14 @@ ConsistencyReport consistencyCheck(const ConsistencyInput& input)
             issue("sus-client-id-shape", "SusClientId does not look like a plain lowercase v4 GUID");
     }
 
+    // 1.89: Windows Update TraceId is a plain lowercase v4 GUID too.
+    const std::string wuTraceId = entryValue(input.entries, "registry WU TraceId");
+    if (!wuTraceId.empty()) {
+        ++report.checks;
+        if (!isGuidText(wuTraceId, false, false, 4))
+            issue("wu-trace-id-shape", "WU TraceId does not look like a plain lowercase v4 GUID");
+    }
+
     // 1.78: BuildGUID is a GUID (all f's on many retail installs, a random
     // GUID after a spoof). Any case and braces are fine.
     const std::string buildGuid = entryValue(input.entries, "registry BuildGUID");

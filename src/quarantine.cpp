@@ -142,7 +142,8 @@ bool quarantineMoveFile(const std::string& id, const std::string& original, std:
 }
 
 bool quarantineWriteManifest(const std::string& id, const std::string& created,
-    const std::vector<QuarantineFile>& files, std::string& error)
+    const std::vector<QuarantineFile>& files, std::string& error,
+    const std::vector<QuarantineKey>& keys)
 {
     if (!validQuarantineId(id)) {
         error = "bad quarantine id";
@@ -155,6 +156,12 @@ bool quarantineWriteManifest(const std::string& id, const std::string& created,
     doc["files"] = nlohmann::json::array();
     for (const QuarantineFile& file : files) {
         doc["files"].push_back({ {"from", file.from}, {"to", file.to}, {"size", file.size} });
+    }
+    if (!keys.empty()) {
+        doc["keys"] = nlohmann::json::array();
+        for (const QuarantineKey& key : keys) {
+            doc["keys"].push_back({ {"path", key.path}, {"to", key.to} });
+        }
     }
     const std::string path = manifestPath(id);
     const std::string tmp = path + ".tmp";
@@ -197,6 +204,11 @@ std::vector<QuarantineEntry> quarantineList()
             ++entry.files;
             entry.bytes += file.value("size", static_cast<uint64_t>(0));
         }
+        if (doc.contains("keys") && doc["keys"].is_array()) {
+            for (const auto& key : doc["keys"]) {
+                if (key.is_object()) ++entry.keys;
+            }
+        }
         entries.push_back(entry);
     }
     std::sort(entries.begin(), entries.end(), [](const QuarantineEntry& a, const QuarantineEntry& b) {
@@ -208,9 +220,12 @@ std::vector<QuarantineEntry> quarantineList()
 std::string quarantineEntryLine(const QuarantineEntry& entry)
 {
     const unsigned long long mb = (entry.bytes + 1024ull * 1024ull - 1) / (1024ull * 1024ull);
+    std::string count = std::to_string(entry.files) + (entry.files == 1 ? " file" : " files");
+    if (entry.keys > 0)
+        count += ", " + std::to_string(entry.keys) + (entry.keys == 1 ? " key" : " keys");
     char buf[160]{};
-    std::snprintf(buf, sizeof(buf), "%s  %d %s  %llu MB  %s", entry.id.c_str(), entry.files,
-        entry.files == 1 ? "file" : "files", mb, entry.created.c_str());
+    std::snprintf(buf, sizeof(buf), "%s  %s  %llu MB  %s", entry.id.c_str(), count.c_str(), mb,
+        entry.created.c_str());
     return buf;
 }
 
@@ -256,24 +271,77 @@ bool quarantineRestore(const std::string& id, std::vector<std::string>& notes, b
             notes.push_back("quarantine " + id + ": kept " + from + " (" + moveError + ")");
         }
     }
+
+    // 1.89: put saved registry key trees back.
+    int restoredKeys = 0;
+    int keptKeys = 0;
+    int missingKeys = 0;
+    nlohmann::json remainingKeys = nlohmann::json::array();
+    const bool hasKeys = doc.contains("keys") && doc["keys"].is_array();
+    if (hasKeys) {
+        for (const auto& key : doc["keys"]) {
+            const std::string path = key.value("path", "");
+            const std::string to = key.value("to", "");
+            if (path.empty() || to.empty()) continue;
+            const std::string hive = root + "\\" + id + "\\" + to;
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(std::filesystem::path(widen(hive)), ec)) {
+                ++missingKeys;
+                continue;
+            }
+            // Keep a key that exists again (for example a device plugged back in).
+            HKEY existingRoot = nullptr;
+            std::wstring existingSub;
+            if (parseQuarantineKeyPath(path, existingRoot, existingSub)) {
+                HKEY existing = nullptr;
+                if (RegOpenKeyExW(existingRoot, existingSub.c_str(), 0, KEY_READ, &existing) == ERROR_SUCCESS) {
+                    RegCloseKey(existing);
+                    ++keptKeys;
+                    remainingKeys.push_back(key);
+                    continue;
+                }
+            }
+            if (dryRun) {
+                ++restoredKeys;
+                continue;
+            }
+            std::string keyError;
+            if (quarantineRestoreKeyTree(id, path, to, keyError)) {
+                ++restoredKeys;
+            } else {
+                ++keptKeys;
+                remainingKeys.push_back(key);
+                notes.push_back("quarantine " + id + ": kept key " + path + " (" + keyError + ")");
+            }
+        }
+    }
+
+    auto countText = [](int files, int keys) {
+        std::string out = std::to_string(files) + " files";
+        if (keys > 0) out += ", " + std::to_string(keys) + " keys";
+        return out;
+    };
+
     if (dryRun) {
-        notes.push_back("quarantine " + id + ": would restore " + std::to_string(restored) + " files"
-            + (kept ? ", " + std::to_string(kept) + " kept (target exists)" : "")
-            + (missing ? ", " + std::to_string(missing) + " missing" : ""));
+        notes.push_back("quarantine " + id + ": would restore " + countText(restored, restoredKeys)
+            + ((kept || keptKeys) ? ", " + std::to_string(kept + keptKeys) + " kept (target exists)" : "")
+            + ((missing || missingKeys) ? ", " + std::to_string(missing + missingKeys) + " missing" : ""));
         return true;
     }
-    if (remaining.empty()) {
+    if (remaining.empty() && remainingKeys.empty()) {
         std::error_code ec;
         std::filesystem::remove_all(std::filesystem::path(widen(root + "\\" + id)), ec);
-        notes.push_back("quarantine " + id + ": restored " + std::to_string(restored) + " files");
+        notes.push_back("quarantine " + id + ": restored " + countText(restored, restoredKeys));
     } else {
         doc["files"] = remaining;
+        if (hasKeys) doc["keys"] = remainingKeys;
         std::ofstream out(widen(manifestPath(id)), std::ios::binary | std::ios::trunc);
         if (out) out << doc.dump(2);
-        notes.push_back("quarantine " + id + ": restored " + std::to_string(restored) + " files, kept "
-            + std::to_string(kept) + " (target exists)");
+        notes.push_back("quarantine " + id + ": restored " + countText(restored, restoredKeys) + ", kept "
+            + std::to_string(kept + keptKeys) + " (target exists)");
     }
     if (missing > 0) notes.push_back("quarantine " + id + ": " + std::to_string(missing) + " files missing");
+    if (missingKeys > 0) notes.push_back("quarantine " + id + ": " + std::to_string(missingKeys) + " keys missing");
     return true;
 }
 
@@ -295,6 +363,121 @@ bool quarantineDelete(const std::string& id, std::string& error)
         return false;
     }
     return true;
+}
+
+std::string quarantineKeyHiveRel(int index)
+{
+    if (index <= 0) return std::string();
+    return "registry\\key-" + std::to_string(index) + ".hiv";
+}
+
+bool parseQuarantineKeyPath(const std::string& path, HKEY& root, std::wstring& subkey)
+{
+    root = nullptr;
+    subkey.clear();
+    const size_t slash = path.find('\\');
+    if (slash == std::string::npos || slash == 0 || slash + 1 >= path.size()) return false;
+    const std::string head = path.substr(0, slash);
+    if (_stricmp(head.c_str(), "HKLM") == 0 || _stricmp(head.c_str(), "HKEY_LOCAL_MACHINE") == 0)
+        root = HKEY_LOCAL_MACHINE;
+    else if (_stricmp(head.c_str(), "HKCU") == 0 || _stricmp(head.c_str(), "HKEY_CURRENT_USER") == 0)
+        root = HKEY_CURRENT_USER;
+    else if (_stricmp(head.c_str(), "HKU") == 0 || _stricmp(head.c_str(), "HKEY_USERS") == 0)
+        root = HKEY_USERS;
+    else
+        return false;
+    subkey = widen(path.substr(slash + 1));
+    return !subkey.empty();
+}
+
+bool quarantineSaveKeyTree(const std::string& id, const std::string& keyPath, const std::string& hiveRel,
+    std::string& error)
+{
+    if (!validQuarantineId(id)) {
+        error = "bad quarantine id";
+        return false;
+    }
+    HKEY root = nullptr;
+    std::wstring subkey;
+    if (!parseQuarantineKeyPath(keyPath, root, subkey)) {
+        error = "bad key path";
+        return false;
+    }
+    if (hiveRel.empty()) {
+        error = "empty hive path";
+        return false;
+    }
+    const std::string full = quarantineRoot() + "\\" + id + "\\" + hiveRel;
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(widen(full)).parent_path(), ec);
+    if (ec) {
+        error = "cannot create folder: " + ec.message();
+        return false;
+    }
+    if (std::filesystem::exists(std::filesystem::path(widen(full)), ec)) {
+        error = "hive file exists";
+        return false;
+    }
+    enablePrivilege(L"SeBackupPrivilege");
+    HKEY key = nullptr;
+    const LONG openRc = RegOpenKeyExW(root, subkey.c_str(), 0, KEY_ALL_ACCESS, &key);
+    if (openRc != ERROR_SUCCESS) {
+        error = "cannot open key: " + winError(static_cast<DWORD>(openRc));
+        return false;
+    }
+    const LONG rc = RegSaveKeyW(key, widen(full).c_str(), nullptr);
+    RegCloseKey(key);
+    if (rc != ERROR_SUCCESS) {
+        error = "cannot save key: " + winError(static_cast<DWORD>(rc));
+        return false;
+    }
+    return true;
+}
+
+bool quarantineRestoreKeyTree(const std::string& id, const std::string& keyPath, const std::string& hiveRel,
+    std::string& error)
+{
+    if (!validQuarantineId(id)) {
+        error = "bad quarantine id";
+        return false;
+    }
+    HKEY root = nullptr;
+    std::wstring subkey;
+    if (!parseQuarantineKeyPath(keyPath, root, subkey)) {
+        error = "bad key path";
+        return false;
+    }
+    const std::string full = quarantineRoot() + "\\" + id + "\\" + hiveRel;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(std::filesystem::path(widen(full)), ec)) {
+        error = "hive file missing";
+        return false;
+    }
+    enablePrivilege(L"SeRestorePrivilege");
+    HKEY key = nullptr;
+    const LONG openRc = RegCreateKeyExW(root, subkey.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &key, nullptr);
+    if (openRc != ERROR_SUCCESS) {
+        error = "cannot create key: " + winError(static_cast<DWORD>(openRc));
+        return false;
+    }
+    const LONG rc = RegRestoreKeyW(key, widen(full).c_str(), 0);
+    RegCloseKey(key);
+    if (rc != ERROR_SUCCESS) {
+        error = "cannot restore key: " + winError(static_cast<DWORD>(rc));
+        return false;
+    }
+    return true;
+}
+
+std::string quarantineMovedText(int files, int keys)
+{
+    std::string out;
+    if (files > 0 || keys == 0) out = std::to_string(files) + (files == 1 ? " file" : " files");
+    if (keys > 0) {
+        if (!out.empty()) out += ", ";
+        out += std::to_string(keys) + (keys == 1 ? " key" : " keys");
+    }
+    return out;
 }
 
 } // namespace spectre
