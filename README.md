@@ -1,8 +1,36 @@
 # spectre
 
-[![Download spectre 1.77](https://img.shields.io/badge/Download-v1.77-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.78](https://img.shields.io/badge/Download-v1.78-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.78 changes
+
+- **More OS identity values.** `--spoof` now also changes:
+  - `BuildGUID` (`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`): new random GUID with the
+    same shape (braces and letter case stay).
+  - `NVIDIA ChipsetMatchID` (`HKLM\SOFTWARE\NVIDIA Corporation\Global\CoProcManager`): new decimal
+    id with the same length.
+  - `UserModeDriverGUID` in each GPU class key (`Control\Class\{4d36e968-...}\<nnnn>`): new random
+    GUID with the same shape.
+  - `ComputerHardwareProductId` (`Control\SystemInformation`): new CHID-shaped GUID.
+  - `AccountDomainSid` and `PingID` (`WindowsUpdate`): new value with the same type and length. A
+    binary SID keeps its 8-byte header; a SID string keeps its prefix and part count. Only on
+    domain / WSUS machines.
+  - `WindowsAIKHash` (`Services\TPM\WMI`) and `RandomSeed` (`Services\TPM\ODUID`): same length
+    random bytes.
+  All of them are only written when the value exists, and are backed up and restored like the
+  other values.
+- **New `--skip` option.** `--spoof --skip mac,edid` turns parts off after the profile, `--only` or
+  default switches. Tokens: `registry`, `smbios`, `edid`, `mac`, `volume`, `hostname`, `traces`,
+  `caches`. It also rides into the auto-rotate task.
+- **Audit, list and consistency.** `--audit` shows `registry BuildGUID`,
+  `registry NVIDIA ChipsetMatchID`, `registry GPU UserModeDriverGUID`,
+  `registry WU AccountDomainSid`, `registry WU PingID`, `registry ComputerHardwareProductId`,
+  `registry TPM AIK hash` and `registry TPM ODUID seed`. `--list` shows `BuildGUID`,
+  `NVIDIA ChipsetId`, `GPU DriverGUID` and `TPM AIK hash`. `--consistency` has new checks
+  `build-guid-shape`, `nvidia-chipset-shape`, `gpu-driver-guid-shape` and `tpm-aik-hash-shape`.
+- **Tests.** 2538 checks, 0 failures. Renders at docs/renders/spectre-1.78-*.png.
 
 ## What 1.77 changes
 
@@ -792,6 +820,13 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 | `NetworkInterfaceInstallTimestamp` | NIC class keys under `Control\Class\{4d36e972-...}` | shifted by the same time delta (REG_QWORD FILETIME) |
 | `IE Installed Date` | `HKLM\SOFTWARE\Microsoft\Internet Explorer\Migration` | shifted by the same time delta (REG_BINARY 8-byte FILETIME) |
 | `ClientUUID` / `PersistenceIdentifier` | `HKLM\SOFTWARE\NVIDIA Corporation\Global` | new numeric id (`NNNN-NNNNN-NNNN-NNNNNNNNN`) when the value exists |
+| `BuildGUID` | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` | new random GUID, same shape (braces and letter case kept) |
+| `ChipsetMatchID` | `HKLM\SOFTWARE\NVIDIA Corporation\Global\CoProcManager` | new decimal id, same length, when the value exists |
+| `UserModeDriverGUID` | GPU class keys under `Control\Class\{4d36e968-...}\<nnnn>` | new random GUID, same shape, when the value exists |
+| `ComputerHardwareProductId` | `HKLM\SYSTEM\CurrentControlSet\Control\SystemInformation` | new CHID-shaped GUID when the value exists |
+| `AccountDomainSid` / `PingID` | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate` | new value with the same type and length when the value exists (binary SID keeps its 8-byte header, SID string keeps its prefix and part count) |
+| `WindowsAIKHash` | `HKLM\SYSTEM\CurrentControlSet\Services\TPM\WMI` | same length random bytes when the value exists |
+| `RandomSeed` | `HKLM\SYSTEM\CurrentControlSet\Services\TPM\ODUID` | same length random bytes when the value exists |
 | Monitor EDID serial | `HKLM\SYSTEM\CurrentControlSet\Enum\DISPLAY\*\*\Device Parameters\EDID` | new numeric serial (`0x0C..0x0F`) and `0xFF` serial text (same shape), base block checksum fixed; timings and model stay |
 | `SusClientId` / `SusClientIdValidation` | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate` | new GUID when the value exists |
 | SMBIOS UUID | `HKLM\SYSTEM\CurrentControlSet\Services\mssmbios\Data\SMBiosData` | 16-byte version-4 UUID in place, SMBIOS byte order |
@@ -814,7 +849,7 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 | Network history | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkList\Profiles`, `Signatures\Unmanaged`, `Signatures\Managed` | subkeys removed (SSID / gateway MAC / timestamps); the machine reconnects as a new network profile. Not restored by `--restore` |
 | Event logs | Application, System | `ClearEventLog` best effort (Security is skipped; it needs extra rights) |
 
-Options: `--profile full,quick,stealth,security,guard`, `--only registry,smbios,edid,mac,volume,hostname`, `--dry-run`, `--allow-system-volume`, `--temporary`, `--traces`, `--new-identity`, `--tune-bounds`, `--guard`, `--cpu-id`, `--no-caches`, `--silent`.
+Options: `--profile full,quick,stealth,security,guard`, `--only registry,smbios,edid,mac,volume,hostname`, `--skip registry,smbios,edid,mac,volume,hostname,traces,caches`, `--dry-run`, `--allow-system-volume`, `--temporary`, `--traces`, `--new-identity`, `--tune-bounds`, `--guard`, `--cpu-id`, `--no-caches`, `--silent`.
 Auto-rotate: `--rotate-enable --rotate-hours N`, `--rotate-disable`, `--rotate-status`, `--rotate-run`, `--rotate-task-install`, `--rotate-task-remove`, `--rotate-task-status`.
 Restore preview: `--restore --dry-run` (reads only, writes nothing).
 Read-only: `--list`, `--audit`, `--audit-json`, `--audit-html FILE`, `--consistency`, `--doctor`, `--verify`, `--backup-status`, `--rotate-status`.
@@ -859,7 +894,7 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.77** (monitor EDID serial, NVIDIA ids, edid option). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.78** (BuildGUID, NVIDIA ChipsetMatchID, GPU driver GUID, WU ids, TPM ids, --skip). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 0/1/2/3/4/11/17), the validator,
   audit helpers, the HTML report, the auto-rotate task XML, the restore preview, the system
   volume guard, the CHID count parser, the hostname shape, UUID v4/v5 shape and vectors, MAC OUI
@@ -868,4 +903,4 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   against a throwaway `SPECTRE_DATA_DIR` under `%TEMP%`.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
 - Release assets are built by `.github/workflows/release.yml` on every `v*` tag: `spectre.exe`, `SHA256SUMS.txt` and the signed `SHA256SUMS.txt.sig`. The root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe`).
-- Test count: `build\spectre-tests.exe` prints `2417 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `2538 checks, 0 failures`.

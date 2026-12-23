@@ -93,6 +93,8 @@ void usage()
         "                                   security same IDs, no traces, BIOS date kept within +-3 years\n"
         "                                   guard    security + traces, rotates the identity every run\n"
         "      --only <list>              comma list: registry,smbios,edid,mac,volume,hostname\n"
+        "      --skip <list>              turn parts off after the profile / --only:\n"
+        "                                   registry,smbios,edid,mac,volume,hostname,traces,caches\n"
         "      --hostname                 also rename the computer\n"
         "      --traces                   also clean local traces after spoofing\n"
         "      --dry-run                  report what would change, write nothing\n"
@@ -865,6 +867,8 @@ int main(int argc, char** argv)
     SpoofOptions opt;
     bool hasOnly = false;
     std::string onlyList;
+    bool hasSkip = false; // 1.78
+    std::string skipList;
     std::string profile;
     bool flagHostname = false;
     bool flagTraces = false;
@@ -1051,6 +1055,11 @@ int main(int argc, char** argv)
             if (i + 1 >= argc) { std::printf("[!] --only needs a list\n"); return 1; }
             hasOnly = true;
             onlyList = argv[++i];
+        }
+        else if (std::strcmp(arg, "--skip") == 0) { // 1.78
+            if (i + 1 >= argc) { std::printf("[!] --skip needs a list\n"); return 1; }
+            hasSkip = true;
+            skipList = argv[++i];
         } else {
             std::printf("[!] unknown argument: %s\n\n", arg);
             usage();
@@ -1100,11 +1109,18 @@ int main(int argc, char** argv)
     if (flagGuard) { opt.guard = true; opt.tuneBounds = true; }
     if (flagAllowSystemVolume) opt.allowSystemVolume = true; // 1.70
     if (flagTemporary) opt.temporary = true; // 1.74
+    if (hasSkip) { // 1.78: turn parts off after the profile / --only / default
+        if (!applySkipList(skipList, opt)) {
+            std::printf("[!] bad --skip list: %s\n", skipList.c_str());
+            return 1;
+        }
+    }
 
     // 1.69: the same switches ride into the Windows auto-rotate task.
     std::string taskArgs;
     if (hasOnly) taskArgs += " --only " + onlyList;
     else if (!profile.empty()) taskArgs += " --profile " + profile;
+    if (hasSkip) taskArgs += " --skip " + skipList; // 1.78
     if (opt.hostname) taskArgs += " --hostname";
     if (opt.traces) taskArgs += " --traces";
     if (opt.smbiosProcessorId) taskArgs += " --cpu-id";

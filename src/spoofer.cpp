@@ -31,6 +31,10 @@ const wchar_t* kWindowsUpdate = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\
 const wchar_t* kMssmbios = L"SYSTEM\\CurrentControlSet\\Services\\mssmbios\\Data";
 const wchar_t* kNetClass = L"SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e972-e325-11ce-bfc1-08002be10318}";
 const wchar_t* kNvidiaGlobal = L"SOFTWARE\\NVIDIA Corporation\\Global"; // 1.77
+const wchar_t* kNvidiaCoProc = L"SOFTWARE\\NVIDIA Corporation\\Global\\CoProcManager"; // 1.78
+const wchar_t* kDisplayClass = L"SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}"; // 1.78
+const wchar_t* kTpmWmi = L"SYSTEM\\CurrentControlSet\\Services\\TPM\\WMI"; // 1.78
+const wchar_t* kTpmOduid = L"SYSTEM\\CurrentControlSet\\Services\\TPM\\ODUID"; // 1.78
 const wchar_t* kDisplayEnum = L"SYSTEM\\CurrentControlSet\\Enum\\DISPLAY"; // 1.77
 const wchar_t* kSystemInformation = L"SYSTEM\\CurrentControlSet\\Control\\SystemInformation";
 const wchar_t* kTcpip6 = L"SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters";
@@ -121,6 +125,146 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
         std::vector<uint8_t> key;
         if (regRead(HKEY_LOCAL_MACHINE, kCurrentVersion, L"DigitalProductId", type, key))
             report.skipped.push_back("DigitalProductId: left untouched (activation)");
+    }
+
+    // 1.78: BuildGUID. Windows writes a GUID here (all f's on many retail
+    // installs, a real GUID on some builds). Keep the same shape.
+    {
+        std::wstring buildGuid;
+        if (regReadString(HKEY_LOCAL_MACHINE, kCurrentVersion, L"BuildGUID", buildGuid)) {
+            const std::string next = randomGuidLike(utf8(buildGuid));
+            if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kCurrentVersion, L"BuildGUID", REG_SZ,
+                    stringBytes(widen(next)), opt.dryRun))
+                report.applied.push_back("registry BuildGUID -> " + next);
+            else
+                report.failed.push_back("registry BuildGUID: " + winError());
+        } else {
+            report.skipped.push_back("BuildGUID: not present");
+        }
+    }
+    // 1.78: NVIDIA ChipsetMatchID (CoProcManager). Decimal id, same length.
+    {
+        std::wstring chipset;
+        if (regReadString(HKEY_LOCAL_MACHINE, kNvidiaCoProc, L"ChipsetMatchID", chipset)) {
+            const std::string old = utf8(chipset);
+            const std::string next = randomDigits(old.size() >= 4 ? old.size() : 16);
+            if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kNvidiaCoProc, L"ChipsetMatchID", REG_SZ,
+                    stringBytes(widen(next)), opt.dryRun))
+                report.applied.push_back("registry NVIDIA ChipsetMatchID -> " + next);
+            else
+                report.failed.push_back("registry NVIDIA ChipsetMatchID: " + winError());
+        } else {
+            report.skipped.push_back("NVIDIA ChipsetMatchID: not present");
+        }
+    }
+    // 1.78: GPU driver GUID (UserModeDriverGUID) in each display class key.
+    {
+        int changed = 0;
+        for (const std::wstring& sub : regSubkeys(HKEY_LOCAL_MACHINE, kDisplayClass)) {
+            if (sub.size() != 4) continue;
+            bool digits = true;
+            for (wchar_t c : sub) if (c < L'0' || c > L'9') digits = false;
+            if (!digits) continue;
+            const std::wstring path = std::wstring(kDisplayClass) + L"\\" + sub;
+            std::wstring guid;
+            if (!regReadString(HKEY_LOCAL_MACHINE, path, L"UserModeDriverGUID", guid)) continue;
+            const std::string next = randomGuidLike(utf8(guid));
+            if (writeRegValue(backup, HKEY_LOCAL_MACHINE, path, L"UserModeDriverGUID", REG_SZ,
+                    stringBytes(widen(next)), opt.dryRun))
+                ++changed;
+            else
+                report.failed.push_back("registry UserModeDriverGUID: " + winError());
+        }
+        if (changed > 0)
+            report.applied.push_back("registry UserModeDriverGUID -> " + std::to_string(changed) + " adapter(s)");
+        else
+            report.skipped.push_back("UserModeDriverGUID: not present");
+    }
+    // 1.78: ComputerHardwareProductId (newer Windows builds). CHID shape.
+    {
+        std::wstring productId;
+        if (regReadString(HKEY_LOCAL_MACHINE, kSystemInformation, L"ComputerHardwareProductId", productId)) {
+            const std::string next = randomChid();
+            if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kSystemInformation, L"ComputerHardwareProductId", REG_SZ,
+                    stringBytes(widen(next)), opt.dryRun))
+                report.applied.push_back("registry ComputerHardwareProductId -> " + next);
+            else
+                report.failed.push_back("registry ComputerHardwareProductId: " + winError());
+        } else {
+            report.skipped.push_back("ComputerHardwareProductId: not present");
+        }
+    }
+    // 1.78: Windows Update client ids (AccountDomainSid, PingID). Only on
+    // domain / WSUS machines. Keep the type and length; a binary SID keeps its
+    // header, a SID string keeps its prefix and part count.
+    {
+        struct WuId { const wchar_t* name; bool sid; };
+        const WuId wuIds[] = { { L"AccountDomainSid", true }, { L"PingID", false } };
+        for (const WuId& id : wuIds) {
+            DWORD type = 0;
+            std::vector<uint8_t> raw;
+            const std::string label = std::string("registry WU ") + utf8(id.name);
+            if (!regRead(HKEY_LOCAL_MACHINE, kWindowsUpdate, id.name, type, raw)) {
+                report.skipped.push_back(std::string(utf8(id.name)) + ": not present");
+                continue;
+            }
+            if (type == REG_BINARY && raw.size() >= 4) {
+                const std::vector<uint8_t> next = randomBinaryId(raw);
+                if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kWindowsUpdate, id.name, REG_BINARY, next, opt.dryRun))
+                    report.applied.push_back(label + " -> " + std::to_string(next.size()) + " random bytes");
+                else
+                    report.failed.push_back(label + ": " + winError());
+            } else if (type == REG_SZ) {
+                std::wstring text;
+                if (regReadString(HKEY_LOCAL_MACHINE, kWindowsUpdate, id.name, text)) {
+                    const std::string old = utf8(text);
+                    std::string next;
+                    if (id.sid) {
+                        next = randomSidText(old);
+                    } else if (isGuidText(old, true, false, 0) || isGuidText(old, false, false, 0)
+                        || isGuidText(old, true, true, 0) || isGuidText(old, false, true, 0)) {
+                        next = randomGuidLike(old);
+                    }
+                    if (next.empty()) {
+                        report.skipped.push_back(label + ": shape not known, left alone");
+                    } else if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kWindowsUpdate, id.name, REG_SZ,
+                            stringBytes(widen(next)), opt.dryRun)) {
+                        report.applied.push_back(label + " -> " + next);
+                    } else {
+                        report.failed.push_back(label + ": " + winError());
+                    }
+                }
+            } else {
+                report.skipped.push_back(label + ": type not handled, left alone");
+            }
+        }
+    }
+    // 1.78: TPM cached ids. WindowsAIKHash (SHA-1 or SHA-256 of the AIK) and
+    // ODUID RandomSeed. Same length random bytes, only when present.
+    {
+        struct TpmValue { const wchar_t* path; const wchar_t* name; const char* label; };
+        const TpmValue tpmValues[] = {
+            { kTpmWmi, L"WindowsAIKHash", "registry TPM AIK hash" },
+            { kTpmOduid, L"RandomSeed", "registry TPM ODUID seed" },
+        };
+        for (const TpmValue& tv : tpmValues) {
+            DWORD type = 0;
+            std::vector<uint8_t> raw;
+            if (!regRead(HKEY_LOCAL_MACHINE, tv.path, tv.name, type, raw) || type != REG_BINARY || raw.empty()) {
+                report.skipped.push_back(std::string(utf8(tv.name)) + ": not present");
+                continue;
+            }
+            std::vector<uint8_t> next(raw.size(), 0);
+            if (!randomBytes(next.data(), next.size())) {
+                report.failed.push_back(std::string(tv.label) + ": random failed");
+                continue;
+            }
+            if (next == raw) next[0] ^= 0x5A;
+            if (writeRegValue(backup, HKEY_LOCAL_MACHINE, tv.path, tv.name, REG_BINARY, next, opt.dryRun))
+                report.applied.push_back(std::string(tv.label) + " -> " + std::to_string(next.size()) + " random bytes");
+            else
+                report.failed.push_back(std::string(tv.label) + ": " + winError());
+        }
     }
 
     // 1.9: Dhcpv6DUID (binary, keep byte length and REG type) is the IPv6
@@ -1405,6 +1549,34 @@ void printIdentifiers()
     printValue("BIOSReleaseDate", HKEY_LOCAL_MACHINE, kSystemInformation, L"BIOSReleaseDate"); // 1.75
     printValue("NVIDIA ClientUUID", HKEY_LOCAL_MACHINE, kNvidiaGlobal, L"ClientUUID"); // 1.77
     printValue("NVIDIA PersistId", HKEY_LOCAL_MACHINE, kNvidiaGlobal, L"PersistenceIdentifier");
+    printValue("BuildGUID", HKEY_LOCAL_MACHINE, kCurrentVersion, L"BuildGUID"); // 1.78
+    printValue("NVIDIA ChipsetId", HKEY_LOCAL_MACHINE, kNvidiaCoProc, L"ChipsetMatchID"); // 1.78
+    {
+        std::string gpuGuid;
+        for (const std::wstring& sub : regSubkeys(HKEY_LOCAL_MACHINE, kDisplayClass)) {
+            if (sub.size() != 4) continue;
+            bool digits = true;
+            for (wchar_t c : sub) if (c < L'0' || c > L'9') digits = false;
+            if (!digits) continue;
+            std::wstring value;
+            if (regReadString(HKEY_LOCAL_MACHINE, std::wstring(kDisplayClass) + L"\\" + sub, L"UserModeDriverGUID", value)) {
+                gpuGuid = utf8(value);
+                break;
+            }
+        }
+        if (!gpuGuid.empty())
+            std::printf("  %-20s: %s\n", "GPU DriverGUID", gpuGuid.c_str());
+        else
+            std::printf("  %-20s: (not set)\n", "GPU DriverGUID");
+    }
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> raw;
+        if (regRead(HKEY_LOCAL_MACHINE, kTpmWmi, L"WindowsAIKHash", type, raw) && !raw.empty())
+            std::printf("  %-20s: %zu bytes (%s...)\n", "TPM AIK hash", raw.size(), hexEncode(raw).substr(0, 12).c_str());
+        else
+            std::printf("  %-20s: (not set)\n", "TPM AIK hash");
+    }
     {
         DWORD type = 0;
         std::vector<uint8_t> raw;
@@ -1592,6 +1764,62 @@ std::vector<AuditEntry> collectAudit()
     regString("registry SusClientId", HKEY_LOCAL_MACHINE, kWindowsUpdate, L"SusClientId");
     regString("registry NVIDIA ClientUUID", HKEY_LOCAL_MACHINE, kNvidiaGlobal, L"ClientUUID"); // 1.77
     regString("registry NVIDIA PersistenceId", HKEY_LOCAL_MACHINE, kNvidiaGlobal, L"PersistenceIdentifier");
+    // 1.78: BuildGUID, NVIDIA ChipsetMatchID, GPU driver GUID, WU client ids,
+    // ComputerHardwareProductId and the TPM cached ids.
+    regString("registry BuildGUID", HKEY_LOCAL_MACHINE, kCurrentVersion, L"BuildGUID");
+    regString("registry NVIDIA ChipsetMatchID", HKEY_LOCAL_MACHINE, kNvidiaCoProc, L"ChipsetMatchID");
+    {
+        std::string gpuGuid;
+        for (const std::wstring& sub : regSubkeys(HKEY_LOCAL_MACHINE, kDisplayClass)) {
+            if (sub.size() != 4) continue;
+            bool digits = true;
+            for (wchar_t c : sub) if (c < L'0' || c > L'9') digits = false;
+            if (!digits) continue;
+            std::wstring value;
+            if (regReadString(HKEY_LOCAL_MACHINE, std::wstring(kDisplayClass) + L"\\" + sub, L"UserModeDriverGUID", value)) {
+                gpuGuid = utf8(value);
+                break;
+            }
+        }
+        addAuditEntry(out, "registry GPU UserModeDriverGUID", gpuGuid);
+    }
+    {
+        auto regAny = [&](const std::string& label, const wchar_t* name) {
+            DWORD type = 0;
+            std::vector<uint8_t> raw;
+            if (!regRead(HKEY_LOCAL_MACHINE, kWindowsUpdate, name, type, raw)) {
+                addAuditEntry(out, label, "");
+                return;
+            }
+            if (type == REG_SZ || type == REG_EXPAND_SZ) {
+                std::wstring text;
+                if (regReadString(HKEY_LOCAL_MACHINE, kWindowsUpdate, name, text)) {
+                    addAuditEntry(out, label, utf8(text));
+                    return;
+                }
+            }
+            if (type == REG_BINARY)
+                addAuditEntry(out, label, std::to_string(raw.size()) + " bytes (" + hexEncode(raw).substr(0, 12) + "...)");
+            else
+                addAuditEntry(out, label, std::to_string(raw.size()) + " bytes");
+        };
+        regAny("registry WU AccountDomainSid", L"AccountDomainSid");
+        regAny("registry WU PingID", L"PingID");
+    }
+    regString("registry ComputerHardwareProductId", HKEY_LOCAL_MACHINE, kSystemInformation, L"ComputerHardwareProductId");
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> raw;
+        if (regRead(HKEY_LOCAL_MACHINE, kTpmWmi, L"WindowsAIKHash", type, raw) && !raw.empty())
+            addAuditEntry(out, "registry TPM AIK hash", std::to_string(raw.size()) + " bytes (" + hexEncode(raw).substr(0, 12) + "...)");
+        else
+            addAuditEntry(out, "registry TPM AIK hash", "");
+        raw.clear();
+        if (regRead(HKEY_LOCAL_MACHINE, kTpmOduid, L"RandomSeed", type, raw) && !raw.empty())
+            addAuditEntry(out, "registry TPM ODUID seed", std::to_string(raw.size()) + " bytes");
+        else
+            addAuditEntry(out, "registry TPM ODUID seed", "");
+    }
     {
         DWORD type = 0;
         std::vector<uint8_t> duid;

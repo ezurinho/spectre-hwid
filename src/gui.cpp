@@ -5219,6 +5219,10 @@ int renderGui(const std::string& dir)
         appendLog(state->log, "  + registry InstallDate");
         appendLog(state->log, "  + registry InstallTime");
         appendLog(state->log, "  + registry NVIDIA ClientUUID");
+        appendLog(state->log, "  + registry BuildGUID");
+        appendLog(state->log, "  + registry NVIDIA ChipsetMatchID");
+        appendLog(state->log, "  + registry GPU UserModeDriverGUID");
+        appendLog(state->log, "  + registry TPM AIK hash");
         appendLog(state->log, "  + smbios System UUID");
         appendLog(state->log, "  + smbios System serial");
         appendLog(state->log, "  + smbios Baseboard serial");

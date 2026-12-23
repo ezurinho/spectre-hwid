@@ -27,6 +27,10 @@ bool removeCustomProfile(const std::string& name, std::string& error);
 // Splits --only "registry,mac" into options; true when every token is known.
 bool applyOnlyList(const std::string& list, SpoofOptions& options);
 
+// 1.78: --skip "mac,edid" turns parts off after the profile, --only or default
+// switches are set. True when every token is known.
+bool applySkipList(const std::string& list, SpoofOptions& options);
+
 // 1.9: profile flag strings ("rsvmhtce"), exposed for tests and tools.
 std::string encodeOptions(const SpoofOptions& o);
 SpoofOptions decodeOptions(const std::string& text, bool& ok);

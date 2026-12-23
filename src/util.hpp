@@ -79,6 +79,17 @@ std::string randomProductId();
 // 1.77: NVIDIA ClientUUID / PersistenceIdentifier look like 4 digit groups
 // joined by dashes (for example 2564-19497-7326-359023337). Pure, tested.
 std::string randomNvidiaId();
+// 1.78: random GUID in the same shape as the original value: braces and
+// letter case are kept, the version is 4. Pure, tested.
+std::string randomGuidLike(const std::string& original);
+// 1.78: random decimal id with the same length (first digit not zero). Pure, tested.
+std::string randomDigits(size_t count);
+// 1.78: random bytes with the same length. A binary SID keeps its 8-byte
+// header (revision, sub-authority count, NT authority), the rest changes. Pure, tested.
+std::vector<uint8_t> randomBinaryId(const std::vector<uint8_t>& original);
+// 1.78: text SID "S-1-5-21-a-b-c-d" with the same part count and random
+// numbers. Empty when the text is not a SID. Pure, tested.
+std::string randomSidText(const std::string& original);
 // 1.70: random CHID in the real Windows shape: uppercase UUID v5 in braces.
 std::string randomChid();
 // 1.70: count entries in a REG_MULTI_SZ ComputerHardwareIds value. Empty or

@@ -341,6 +341,72 @@ std::string randomNvidiaId()
     return group(4) + "-" + group(5) + "-" + group(4) + "-" + group(9);
 }
 
+// 1.78: keep the shape of the original GUID (braces, letter case).
+std::string randomGuidLike(const std::string& original)
+{
+    std::string guid = randomGuid();
+    const bool braced = original.size() >= 2 && original.front() == '{' && original.back() == '}';
+    bool upper = false;
+    for (char c : original) {
+        if (c >= 'A' && c <= 'F') { upper = true; break; }
+    }
+    if (upper) {
+        for (char& c : guid) {
+            if (c >= 'a' && c <= 'f') c = static_cast<char>(c - 'a' + 'A');
+        }
+    }
+    if (!braced) guid = guid.substr(1, guid.size() - 2);
+    return guid;
+}
+
+std::string randomDigits(size_t count)
+{
+    std::string out;
+    out.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+        int d = static_cast<int>(randomU32() % 10);
+        if (i == 0 && d == 0) d = 1 + static_cast<int>(randomU32() % 9);
+        out.push_back(static_cast<char>('0' + d));
+    }
+    return out;
+}
+
+std::vector<uint8_t> randomBinaryId(const std::vector<uint8_t>& original)
+{
+    std::vector<uint8_t> out = original;
+    if (out.empty()) return out;
+    size_t keep = 0;
+    // Binary SID: revision 1, at least one sub-authority, NT authority (5),
+    // then one DWORD per sub-authority.
+    if (out.size() >= 8 && out[0] == 1 && out[1] >= 1
+        && out[2] == 0 && out[3] == 0 && out[4] == 0 && out[5] == 0 && out[6] == 0 && out[7] == 5
+        && out.size() == 8 + static_cast<size_t>(out[1]) * 4) {
+        keep = 8;
+    }
+    if (out.size() > keep) randomBytes(out.data() + keep, out.size() - keep);
+    return out;
+}
+
+std::string randomSidText(const std::string& original)
+{
+    std::vector<std::string> parts;
+    size_t start = 0;
+    while (start <= original.size()) {
+        const size_t dash = original.find('-', start);
+        parts.push_back(original.substr(start, dash == std::string::npos ? std::string::npos : dash - start));
+        if (dash == std::string::npos) break;
+        start = dash + 1;
+    }
+    if (parts.size() < 7 || parts[0] != "S" || parts[1] != "1" || parts[2] != "5" || parts[3] != "21") return {};
+    for (size_t i = 4; i < parts.size(); ++i) {
+        if (parts[i].empty()) return {};
+        for (char c : parts[i]) if (c < '0' || c > '9') return {};
+    }
+    std::string out = "S-1-5-21";
+    for (size_t i = 4; i < parts.size(); ++i) out += "-" + randomDigits(10);
+    return out;
+}
+
 // 1.70: real CHIDs are UUID v5 shaped. Build one from random bytes so a
 // fresh value never looks like a v4 GUID next to the derived entries.
 std::string randomChid()

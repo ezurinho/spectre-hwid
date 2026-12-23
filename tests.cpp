@@ -1475,7 +1475,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.77");
+    CHECK(std::string(versionString()) == "1.78");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -3092,6 +3092,140 @@ int main()
         CHECK(hasEdidCode);
         CHECK(auditIsUserMode("monitor EDID DELD12C"));
         CHECK(verifyDeviceClass("monitor EDID DELD12C") == "monitor");
+    }
+
+    // 1.78: BuildGUID, NVIDIA ChipsetMatchID, GPU driver GUID, WU ids, TPM ids,
+    // --skip list.
+    {
+        // randomGuidLike keeps braces and letter case.
+        const std::string bracedUpper = randomGuidLike("{9A516B97-E7C1-451B-9165-C5035994A3F5}");
+        CHECK(isGuidText(bracedUpper, true, true, 4));
+        CHECK(bracedUpper != "{9A516B97-E7C1-451B-9165-C5035994A3F5}");
+        const std::string plainLower = randomGuidLike("ffffffff-ffff-ffff-ffff-ffffffffffff");
+        CHECK(isGuidText(plainLower, false, false, 4));
+        CHECK(plainLower != "ffffffff-ffff-ffff-ffff-ffffffffffff");
+        const std::string bracedLower = randomGuidLike("{1ecaee83-fc65-4797-bc96-0d9defc5fea2}");
+        CHECK(isGuidText(bracedLower, true, false, 4));
+        const std::string plainUpper = randomGuidLike("9A516B97-E7C1-451B-9165-C5035994A3F5");
+        CHECK(isGuidText(plainUpper, false, true, 4));
+        CHECK(isGuidText(randomGuidLike(""), false, false, 4));
+        CHECK(randomGuidLike("") != randomGuidLike(""));
+
+        // randomDigits: same length, digits only, first digit not zero.
+        const std::string digits = randomDigits(16);
+        CHECK(digits.size() == 16);
+        CHECK(digits[0] != '0');
+        for (char c : digits) CHECK(c >= '0' && c <= '9');
+        CHECK(randomDigits(0).empty());
+        const std::string one = randomDigits(1);
+        CHECK(one.size() == 1 && one[0] >= '1' && one[0] <= '9');
+        CHECK(randomDigits(16) != digits);
+
+        // randomBinaryId: a binary SID keeps its 8-byte header, the rest changes.
+        std::vector<uint8_t> sid = { 1, 4, 0, 0, 0, 0, 0, 5, 0xE1, 0x2A, 0x6B, 0x7B, 0x57, 0x66, 0x54, 0xF2,
+            0x78, 0x00, 0xBA, 0x00, 0x83, 0x11, 0x22, 0x33 };
+        const std::vector<uint8_t> sidNext = randomBinaryId(sid);
+        CHECK(sidNext.size() == sid.size());
+        CHECK(std::memcmp(sidNext.data(), sid.data(), 8) == 0);
+        CHECK(std::memcmp(sidNext.data() + 8, sid.data() + 8, sid.size() - 8) != 0);
+        std::vector<uint8_t> sid2 = { 1, 2, 0, 0, 0, 0, 0, 5, 1, 2, 3, 4, 5, 6, 7, 8 };
+        const std::vector<uint8_t> sid2Next = randomBinaryId(sid2);
+        CHECK(sid2Next.size() == 16);
+        CHECK(std::memcmp(sid2Next.data(), sid2.data(), 8) == 0);
+        std::vector<uint8_t> ping(16, 0xAB);
+        const std::vector<uint8_t> pingNext = randomBinaryId(ping);
+        CHECK(pingNext.size() == 16);
+        CHECK(pingNext != ping);
+        CHECK(randomBinaryId({}).empty());
+        std::vector<uint8_t> badSid = { 1, 4, 0, 0, 0, 0, 0, 5, 1, 2, 3, 4 };
+        const std::vector<uint8_t> badSidNext = randomBinaryId(badSid);
+        CHECK(badSidNext.size() == badSid.size());
+        CHECK(std::memcmp(badSidNext.data(), badSid.data(), 8) != 0);
+
+        // randomSidText: same prefix and part count, random numbers.
+        const std::string domainSid = "S-1-5-21-2229937839-1383249143-3977914998";
+        const std::string newSid = randomSidText(domainSid);
+        CHECK(newSid.rfind("S-1-5-21-", 0) == 0);
+        CHECK(newSid != domainSid);
+        size_t parts = 1;
+        for (char c : newSid) if (c == '-') ++parts;
+        CHECK(parts == 7);
+        size_t sidPos = 9;
+        for (int i = 0; i < 3; ++i) {
+            const size_t dash = newSid.find('-', sidPos);
+            const std::string part = newSid.substr(sidPos, dash == std::string::npos ? std::string::npos : dash - sidPos);
+            CHECK(part.size() == 10);
+            CHECK(part[0] != '0');
+            for (char c : part) CHECK(c >= '0' && c <= '9');
+            if (dash == std::string::npos) break;
+            sidPos = dash + 1;
+        }
+        CHECK(randomSidText("S-1-5-21-1-2-3-4").rfind("S-1-5-21-", 0) == 0);
+        CHECK(randomSidText("hello").empty());
+        CHECK(randomSidText("S-1-5-21-abc-def-ghi").empty());
+        CHECK(randomSidText("S-1-5-22-1-2-3").empty());
+        CHECK(randomSidText("S-1-5-21-1-2").empty());
+
+        // applySkipList: turns parts off after the profile / --only / default.
+        SpoofOptions full;
+        full.registry = full.smbios = full.edid = full.mac = full.volume = true;
+        full.hostname = full.traces = full.cleanCaches = true;
+        SpoofOptions skipped = full;
+        CHECK(applySkipList("mac,edid", skipped));
+        CHECK(!skipped.mac && !skipped.edid);
+        CHECK(skipped.registry && skipped.smbios && skipped.volume && skipped.hostname && skipped.traces);
+        CHECK(applySkipList("traces,caches", skipped));
+        CHECK(!skipped.traces && !skipped.cleanCaches);
+        CHECK(applySkipList("hostname", skipped));
+        CHECK(!skipped.hostname);
+        CHECK(applySkipList("registry,smbios,volume", skipped));
+        CHECK(!skipped.registry && !skipped.smbios && !skipped.volume);
+        SpoofOptions spaced = full;
+        CHECK(applySkipList(" MAC , Edid ", spaced));
+        CHECK(!spaced.mac && !spaced.edid && spaced.registry);
+        SpoofOptions emptySkip = full;
+        CHECK(applySkipList("", emptySkip));
+        CHECK(emptySkip.registry && emptySkip.mac);
+        SpoofOptions badSkip = full;
+        CHECK(!applySkipList("mac,bogus", badSkip));
+        SpoofOptions onlyThenSkip;
+        CHECK(applyOnlyList("registry,mac", onlyThenSkip));
+        CHECK(applySkipList("mac", onlyThenSkip));
+        CHECK(onlyThenSkip.registry && !onlyThenSkip.mac && !onlyThenSkip.smbios);
+
+        // Consistency: BuildGUID, ChipsetMatchID, GPU GUID, TPM AIK hash.
+        ConsistencyInput base;
+        base.nowYear = 2026;
+        auto withEntry = [&](const std::string& label, const std::string& value) {
+            ConsistencyInput in = base;
+            in.entries.push_back(AuditEntry{ label, value, true });
+            return in;
+        };
+        auto hasCode = [](const ConsistencyReport& r, const std::string& code) {
+            for (const ConsistencyFinding& f : r.findings) if (f.code == code) return true;
+            return false;
+        };
+        CHECK(consistencyCheck(withEntry("registry BuildGUID", "ffffffff-ffff-ffff-ffff-ffffffffffff")).clean());
+        CHECK(consistencyCheck(withEntry("registry BuildGUID", "9e05ec15-5d3a-491b-809b-c84c79c4c38c")).clean());
+        CHECK(consistencyCheck(withEntry("registry BuildGUID", "{9A516B97-E7C1-451B-9165-C5035994A3F5}")).clean());
+        CHECK(hasCode(consistencyCheck(withEntry("registry BuildGUID", "not-a-guid")), "build-guid-shape"));
+        CHECK(consistencyCheck(withEntry("registry NVIDIA ChipsetMatchID", "1022148010221480")).clean());
+        CHECK(hasCode(consistencyCheck(withEntry("registry NVIDIA ChipsetMatchID", "10221480abcd1480")), "nvidia-chipset-shape"));
+        CHECK(hasCode(consistencyCheck(withEntry("registry NVIDIA ChipsetMatchID", "1234")), "nvidia-chipset-shape"));
+        CHECK(consistencyCheck(withEntry("registry GPU UserModeDriverGUID", "{9A516B97-E7C1-451B-9165-C5035994A3F5}")).clean());
+        CHECK(consistencyCheck(withEntry("registry GPU UserModeDriverGUID", "{1ecaee83-fc65-4797-bc96-0d9defc5fea2}")).clean());
+        CHECK(hasCode(consistencyCheck(withEntry("registry GPU UserModeDriverGUID", "9A516B97-E7C1-451B-9165-C5035994A3F5")), "gpu-driver-guid-shape"));
+        CHECK(consistencyCheck(withEntry("registry TPM AIK hash", "32 bytes (6d66258acecf...)")).clean());
+        CHECK(consistencyCheck(withEntry("registry TPM AIK hash", "20 bytes (6d66258acecf...)")).clean());
+        CHECK(hasCode(consistencyCheck(withEntry("registry TPM AIK hash", "10 bytes (6d66258acecf...)")), "tpm-aik-hash-shape"));
+        CHECK(hasCode(consistencyCheck(withEntry("registry TPM AIK hash", "garbage")), "tpm-aik-hash-shape"));
+        CHECK(auditIsUserMode("registry BuildGUID"));
+        CHECK(auditIsUserMode("registry NVIDIA ChipsetMatchID"));
+        CHECK(auditIsUserMode("registry GPU UserModeDriverGUID"));
+        CHECK(auditIsUserMode("registry WU AccountDomainSid"));
+        CHECK(auditIsUserMode("registry TPM AIK hash"));
+        CHECK(verifyDeviceClass("registry BuildGUID") == "registry");
+        CHECK(verifyDeviceClass("registry TPM AIK hash") == "registry");
     }
 
     restoreDataDir();
