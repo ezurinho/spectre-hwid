@@ -1,8 +1,40 @@
 # spectre
 
-[![Download spectre 1.87](https://img.shields.io/badge/Download-v1.87-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.88](https://img.shields.io/badge/Download-v1.88-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.88 changes
+
+- **Other user registry hives.** `--clean --all-users` now also cleans the registry traces of the
+  other user profiles. For each profile under the users folder (except the current user and the
+  system profiles) spectre loads `NTUSER.DAT` under `HKEY_USERS`, clears the same per-user trace
+  keys as the current user (RecentDocs, RunMRU, TypedPaths, UserAssist, MuiCache, ShellBags,
+  ComDlg32, FeatureUsage, Taskband, Search, GameDVR, AppCompatFlags, Office MRU, FileExts
+  OpenWithList, EAC user registry and more) and unloads the hive again. A profile that is logged
+  in is cleaned in place under its SID. `--dry-run` never loads a hive: it lists the profiles
+  that would be cleaned. `--clean --all-users --only registry` cleans only the registry side.
+- **More trace cleanup.** `--clean` and `--traces` now also clear:
+  - GPU shader caches: `%LOCALAPPDATA%\NVIDIA\DXCache`, `GLCache`, `NV_Cache`,
+    `%LOCALAPPDATA%\AMD\DxCache`, `GLCache` and `%LOCALAPPDATA%\Intel\ShaderCache`
+    (105 files on this PC);
+  - the old IE cache folder (`%LOCALAPPDATA%\Microsoft\Windows\Temporary Internet Files`) and
+    the machine-wide icon cache (`C:\ProgramData\Microsoft\Windows\Caches`);
+  - more service profile traces: `systemprofile` Temp, WebCache, INetCookies, WER and Explorer,
+    the SysWOW64 system profile Temp, and LocalService / NetworkService WebCache, Notifications,
+    CrashDumps, D3DSCache and Caches;
+  - registry: `AutoplayHandlers\UserChosenExecuteHandlers` (which app was picked for each device
+    event) and `TrayNotify` (`IconStreams` / `PastIconsStream`, exe paths of tray icons).
+- **Audit.** `--audit` adds `trace shader caches` (105 files), `trace WMI logs` (34 files),
+  `trace ProgramData caches` (8 files), `trace Autoplay handlers` (1 entry), `trace TrayNotify`
+  and `trace other user hives` (2 hives). `trace service profile` includes the new folders.
+- **Users folder fix.** The other-user scan now takes the users folder from `USERPROFILE`
+  (`C:\Users` on a normal install) instead of a hardcoded `C:\Users`.
+- **GUI.** The Advanced checkbox now says "Clean other user profiles (files + registry)". The
+  demo log shows the new shader cache / WMI / ProgramData cache line.
+- **Help.** `--help` lists the new trace sources and the all-users registry cleanup.
+- **Research.** `docs/TRACE-RESEARCH.md` has the round 18 sources and what is left out.
+- **Tests.** 3307 checks, 0 failures. Renders at docs/renders/spectre-1.88-*.png.
 
 ## What 1.87 changes
 
@@ -1104,12 +1136,12 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 | Volume serial | NTFS (`0x48`), FAT12/16 (`0x27`), FAT32 (`0x43`), exFAT (`0x64`) boot sector, 512 or 4096 byte sectors | new 32-bit serial, verified by re-reading the sector; ReFS skipped; read-only commands open the volume read-only (1.87) |
 | MAC address | `NetworkAddress` on real Ethernet/Wi-Fi NIC class entries only | real vendor OUI kept for universal NICs, last 3 bytes randomized; when `PermanentAddress` is missing the live adapter MAC is read by `NetCfgInstanceId`; LAA NICs keep the LAA bit; virtual/VPN/Bluetooth/debug adapters skipped |
 | Hostname (opt-in, `--hostname`) | `SetComputerNameExW` | `DESKTOP-XXXXXXX` |
-| Traces (`--traces`) | `%TEMP%`, `%LOCALAPPDATA%\Temp`, `C:\Windows\Temp`, `Prefetch`, `%LOCALAPPDATA%\D3DSCache`, `CrashDumps`, WER report archive/queue + `WER\Temp`, `Recent` + Jump Lists (`AutomaticDestinations`, `CustomDestinations`), `%LOCALAPPDATA%\Microsoft\Windows\Explorer\thumbcache_*.db` + `iconcache_*.db` + `ExplorerStartupLog*.etl`, `%LOCALAPPDATA%\IconCache.db`, `%LOCALAPPDATA%\Microsoft\Windows\Caches`, `ConnectedDevicesPlatform`, `Windows\History`, `Windows\Notifications`, `LiveKernelReports`, `Minidump`, `MEMORY.DMP`, `Diagnosis\ETLLogs` + `EventTranscript`, `Logs\CBS`, `RecentFileCache.bcf`, service profile traces, NVIDIA App `Logs` + `SessionLogs`, PowerShell history, setupapi logs, DNS, ARP, USN journal, launcher caches | best-effort delete + cache flush; `--clean --only files,registry,network,logs,caches` picks what to clear; `--clean --json` prints machine output; `--clean --quarantine` moves files to `%ProgramData%\Spectre\quarantine\<id>` instead of deleting (1.87); `--clean --all-users` also clears other user profiles' file traces (1.87) |
-| Registry traces | `RunMRU`, `RecentDocs`, `UserAssist`, `MountPoints2`, `bam\State\UserSettings\*` + `bam\UserSettings` + `dam\State\UserSettings` + `dam\UserSettings`, `DiagTrack\SettingsRequests`, `Dfrg\Statistics`, `BitBucket\Volume` + `LastEnum`, `MountPoints2\CPC\Volume`, `Compatibility Assistant\Store` + `Persisted`, `FeatureUsage`, `ComDlg32`, `TypedPaths`, `WordWheelQuery`, `MuiCache`, `ShellBags` (`BagMRU` + `Bags`), `AppCompatFlags\Custom` + `InstalledSDB`, ShimCache, EAC registry values (`EasyAntiCheat_EOS`, `EasyAntiCheat`, service `Attestation`), `ApplicationAssociationToasts`, `StreamMRU`, Search `RecentApps`, ReadyBoost `EMDMgmt`, `Windows Portable Devices\Devices` subkeys, Office MRU (`File MRU`, `Place MRU`, `Reading Locations`, `TrustRecords`) | values / keys removed (backup not needed, they are usage history); TPM quote key and service settings stay; `--clean --display-cache` also clears `GraphicsDrivers\Configuration`, `Connectivity`, `ScaleFactors` subkeys (1.87) |
+| Traces (`--traces`) | `%TEMP%`, `%LOCALAPPDATA%\Temp`, `C:\Windows\Temp`, `Prefetch`, `%LOCALAPPDATA%\D3DSCache`, `CrashDumps`, WER report archive/queue + `WER\Temp`, `Recent` + Jump Lists (`AutomaticDestinations`, `CustomDestinations`), `%LOCALAPPDATA%\Microsoft\Windows\Explorer\thumbcache_*.db` + `iconcache_*.db` + `ExplorerStartupLog*.etl`, `%LOCALAPPDATA%\IconCache.db`, `%LOCALAPPDATA%\Microsoft\Windows\Caches`, `C:\ProgramData\Microsoft\Windows\Caches`, `ConnectedDevicesPlatform`, `Windows\History`, `Windows\Notifications`, `LiveKernelReports`, `Minidump`, `MEMORY.DMP`, `Diagnosis\ETLLogs` + `EventTranscript`, `Logs\CBS`, `RecentFileCache.bcf`, service profile traces, NVIDIA App `Logs` + `SessionLogs`, GPU shader caches (NVIDIA, AMD, Intel), `Temporary Internet Files`, PowerShell history, setupapi logs, DNS, ARP, USN journal, launcher caches | best-effort delete + cache flush; `--clean --only files,registry,network,logs,caches` picks what to clear; `--clean --json` prints machine output; `--clean --quarantine` moves files to `%ProgramData%\Spectre\quarantine\<id>` instead of deleting (1.87); `--clean --all-users` also clears other user profiles' file traces and registry hives (1.88) |
+| Registry traces | `RunMRU`, `RecentDocs`, `UserAssist`, `MountPoints2`, `bam\State\UserSettings\*` + `bam\UserSettings` + `dam\State\UserSettings` + `dam\UserSettings`, `DiagTrack\SettingsRequests`, `Dfrg\Statistics`, `BitBucket\Volume` + `LastEnum`, `MountPoints2\CPC\Volume`, `Compatibility Assistant\Store` + `Persisted`, `FeatureUsage`, `ComDlg32`, `TypedPaths`, `WordWheelQuery`, `MuiCache`, `ShellBags` (`BagMRU` + `Bags`), `AppCompatFlags\Custom` + `InstalledSDB`, ShimCache, EAC registry values (`EasyAntiCheat_EOS`, `EasyAntiCheat`, service `Attestation`), `ApplicationAssociationToasts`, `StreamMRU`, Search `RecentApps`, ReadyBoost `EMDMgmt`, `Windows Portable Devices\Devices` subkeys, Office MRU (`File MRU`, `Place MRU`, `Reading Locations`, `TrustRecords`), `AutoplayHandlers\UserChosenExecuteHandlers`, `TrayNotify` | values / keys removed (backup not needed, they are usage history); TPM quote key and service settings stay; `--clean --display-cache` also clears `GraphicsDrivers\Configuration`, `Connectivity`, `ScaleFactors` subkeys (1.87); `--clean --all-users` also cleans the other user hives (1.88) |
 | Network history | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkList\Profiles`, `Signatures\Unmanaged`, `Signatures\Managed` | subkeys removed (SSID / gateway MAC / timestamps); the machine reconnects as a new network profile. Not restored by `--restore` |
 | Event logs | Application, System | `ClearEventLog` best effort (Security is skipped; it needs extra rights) |
 
-Options: `--profile full,quick,stealth,security,guard`, `--only registry,smbios,edid,mac,volume,hostname`, `--skip registry,smbios,edid,mac,volume,hostname,traces,caches`, `--dry-run`, `--allow-system-volume`, `--temporary`, `--traces`, `--new-identity`, `--seed HEX`, `--seed-show`, `--seed-save NAME`, `--seed-use NAME`, `--seed-delete NAME`, `--seed-list`, `--tune-bounds`, `--guard`, `--cpu-id`, `--no-caches`, `--silent`, `--force` (skip the anti-cheat preflight). `--clean --only files,registry,network,logs,caches` picks what to clear; `--clean --json` prints machine output; `--clean --quarantine` moves files to the quarantine folder; `--clean --all-users` also clears other user profiles; `--clean --display-cache` also clears the monitor display cache.
+Options: `--profile full,quick,stealth,security,guard`, `--only registry,smbios,edid,mac,volume,hostname`, `--skip registry,smbios,edid,mac,volume,hostname,traces,caches`, `--dry-run`, `--allow-system-volume`, `--temporary`, `--traces`, `--new-identity`, `--seed HEX`, `--seed-show`, `--seed-save NAME`, `--seed-use NAME`, `--seed-delete NAME`, `--seed-list`, `--tune-bounds`, `--guard`, `--cpu-id`, `--no-caches`, `--silent`, `--force` (skip the anti-cheat preflight). `--clean --only files,registry,network,logs,caches` picks what to clear; `--clean --json` prints machine output; `--clean --quarantine` moves files to the quarantine folder; `--clean --all-users` also clears other user profiles (files and registry hives); `--clean --display-cache` also clears the monitor display cache.
 Quarantine: `--quarantine-list`, `--quarantine-restore ID` (`--dry-run` supported), `--quarantine-delete ID`.
 Auto-rotate: `--rotate-enable --rotate-hours N`, `--rotate-disable`, `--rotate-status`, `--rotate-run`, `--rotate-task-install`, `--rotate-task-remove`, `--rotate-task-status`.
 Restore preview: `--restore --dry-run` (reads only, writes nothing).
@@ -1157,7 +1189,7 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.87** (FAT/exFAT/4Kn volume serials, anti-cheat preflight, quarantine clean, all-user traces, display cache). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.88** (other user registry hives, shader caches, WMI logs, ProgramData caches, autoplay handlers, TrayNotify). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 0/1/2/3/4/11/17), the validator,
   audit helpers, the HTML report, the auto-rotate task XML, the restore preview, the system
   volume guard, the CHID count parser, the hostname shape, UUID v4/v5 shape and vectors, MAC OUI
@@ -1166,4 +1198,4 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   against a throwaway `SPECTRE_DATA_DIR` under `%TEMP%`.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
 - Release assets are built by `.github/workflows/release.yml` on every `v*` tag: `spectre.exe`, `SHA256SUMS.txt` and the signed `SHA256SUMS.txt.sig`. The root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe`).
-- Test count: `build\spectre-tests.exe` prints `2833 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `3307 checks, 0 failures`.

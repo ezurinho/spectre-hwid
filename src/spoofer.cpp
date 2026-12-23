@@ -1639,7 +1639,7 @@ SpoofReport runSpoof(const SpoofOptions& options, Backup& backup)
     // 1.3: a dry run must be side-effect free: trace cleaning is skipped and
     // only reported (research P0).
     if (options.traces && options.dryRun) {
-        report.applied.push_back("traces: would clean temp, prefetch, DNS/ARP, shell history, setupapi logs, Explorer history, jump lists, MuiCache, ShellBags, boot logs, update logs, NVIDIA telemetry, Recycle Bin, Taskband, Search history, GameDVR, AppCompatFlags Layers, EAC registry, launcher caches and USN journal (dry run)");
+        report.applied.push_back("traces: would clean temp, prefetch, DNS/ARP, shell history, setupapi logs, Explorer history, jump lists, MuiCache, ShellBags, boot logs, update logs, NVIDIA telemetry, shader caches, WMI logs, Recycle Bin, Taskband, Search history, GameDVR, AppCompatFlags Layers, EAC registry, launcher caches and USN journal (dry run)");
     } else if (options.traces) {
         std::vector<std::string> notes;
         const int removed = cleanTraces(notes);
@@ -2419,13 +2419,14 @@ int countOpenWithListValues()
 }
 
 // 1.84: clear FileExts\*\OpenWithList values. UserChoice and OpenWithProgids
-// stay, so default apps keep working.
-int clearOpenWithListHistory(bool dryRun)
+// stay, so default apps keep working. 1.88: root lets the same code clean
+// another user's loaded hive.
+int clearOpenWithListHistory(HKEY root, bool dryRun)
 {
     const std::wstring base = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts";
     int entries = 0;
-    for (const std::wstring& ext : regSubkeys(HKEY_CURRENT_USER, base))
-        entries += clearAllValues(HKEY_CURRENT_USER, base + L"\\" + ext + L"\\OpenWithList", dryRun);
+    for (const std::wstring& ext : regSubkeys(root, base))
+        entries += clearAllValues(root, base + L"\\" + ext + L"\\OpenWithList", dryRun);
     return entries;
 }
 
@@ -2459,14 +2460,15 @@ int countSubkeyValues(HKEY root, const std::wstring& path)
     return count;
 }
 
-// 1.86: Office MRU keys under HKCU\Software\Microsoft\Office\<ver>\<app>.
+// 1.86: Office MRU keys under <userRoot>\Software\Microsoft\Office\<ver>\<app>.
 // Each entry is { path, tree }: tree keys are deleted, others clear values.
-std::vector<std::pair<std::wstring, bool>> officeMruTargets()
+// 1.88: userRoot lets the same code clean another user's loaded hive.
+std::vector<std::pair<std::wstring, bool>> officeMruTargets(HKEY userRoot)
 {
     std::vector<std::pair<std::wstring, bool>> out;
     const std::wstring root = L"Software\\Microsoft\\Office";
-    for (const std::wstring& ver : regSubkeys(HKEY_CURRENT_USER, root)) {
-        for (const std::wstring& app : regSubkeys(HKEY_CURRENT_USER, root + L"\\" + ver)) {
+    for (const std::wstring& ver : regSubkeys(userRoot, root)) {
+        for (const std::wstring& app : regSubkeys(userRoot, root + L"\\" + ver)) {
             const std::wstring base = root + L"\\" + ver + L"\\" + app;
             out.push_back({ base + L"\\File MRU", false });
             out.push_back({ base + L"\\Place MRU", false });
@@ -3041,6 +3043,9 @@ std::vector<AuditEntry> collectAudit()
             { "trace Panther logs", L"C:\\Windows\\Panther" },
             { "trace System32 logs", L"C:\\Windows\\System32\\LogFiles" },
             { "trace Diagnosis temp", L"C:\\ProgramData\\Microsoft\\Diagnosis\\Temp" },
+            // 1.88: WMI trace logs and the machine-wide icon cache DBs.
+            { "trace WMI logs", L"C:\\Windows\\System32\\LogFiles\\WMI" },
+            { "trace ProgramData caches", L"C:\\ProgramData\\Microsoft\\Windows\\Caches" },
         };
         auto countFilesIn = [](const std::wstring& path) -> int {
             const DWORD attrs = GetFileAttributesW(path.c_str());
@@ -3080,6 +3085,14 @@ std::vector<AuditEntry> collectAudit()
                 if (n > 0) nvidia += n;
             }
             addAuditEntry(out, "trace NVIDIA telemetry", fileCountText(nvidia));
+            // 1.88: GPU shader caches (NVIDIA, AMD, Intel).
+            int shader = 0;
+            for (const wchar_t* sub : { L"\\NVIDIA\\DXCache", L"\\NVIDIA\\GLCache", L"\\NVIDIA\\NV_Cache",
+                    L"\\AMD\\DxCache", L"\\AMD\\GLCache", L"\\Intel\\ShaderCache" }) {
+                const int n = countFilesIn(local + sub);
+                if (n > 0) shader += n;
+            }
+            addAuditEntry(out, "trace shader caches", fileCountText(shader));
             const wchar_t* serviceDirs[] = {
                 L"C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\CrashDumps",
                 L"C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\Notifications",
@@ -3095,6 +3108,22 @@ std::vector<AuditEntry> collectAudit()
                 L"C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\History",
                 // 1.86: LocalService icon cache.
                 L"C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Microsoft\\Windows\\Caches",
+                // 1.88: more service profile traces.
+                L"C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Temp",
+                L"C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\WebCache",
+                L"C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\INetCookies",
+                L"C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\WER",
+                L"C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\Explorer",
+                L"C:\\Windows\\SysWOW64\\config\\systemprofile\\AppData\\Local\\Temp",
+                L"C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Microsoft\\Windows\\WebCache",
+                L"C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Microsoft\\Windows\\Notifications",
+                L"C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\CrashDumps",
+                L"C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\D3DSCache",
+                L"C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\WebCache",
+                L"C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\Notifications",
+                L"C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\CrashDumps",
+                L"C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\D3DSCache",
+                L"C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\Caches",
             };
             int service = 0;
             for (const wchar_t* dir : serviceDirs) {
@@ -3182,7 +3211,7 @@ std::vector<AuditEntry> collectAudit()
                 L"Software\\Microsoft\\Windows\\CurrentVersion\\ApplicationAssociationToasts");
             addAuditEntry(out, "trace ApplicationAssociationToasts", toasts > 0 ? entryCountText(toasts) : "");
             int office = 0;
-            for (const auto& target : officeMruTargets()) {
+            for (const auto& target : officeMruTargets(HKEY_CURRENT_USER)) {
                 office += target.second ? countRegTree(HKEY_CURRENT_USER, target.first)
                                         : countRegValues(HKEY_CURRENT_USER, target.first);
             }
@@ -3195,6 +3224,13 @@ std::vector<AuditEntry> collectAudit()
             addAuditEntry(out, "trace Search recent apps", recentApps > 0 ? entryCountText(recentApps) : "");
             const int streamMru = countRegValues(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StreamMRU");
             addAuditEntry(out, "trace StreamMRU", streamMru > 0 ? entryCountText(streamMru) : "");
+            // 1.88: autoplay handler history and the tray icon cache.
+            const int autoplay = countRegValues(HKEY_CURRENT_USER,
+                L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\AutoplayHandlers\\UserChosenExecuteHandlers");
+            addAuditEntry(out, "trace Autoplay handlers", autoplay > 0 ? entryCountText(autoplay) : "");
+            const int trayNotify = countRegValues(HKEY_CURRENT_USER,
+                L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\TrayNotify");
+            addAuditEntry(out, "trace TrayNotify", trayNotify > 0 ? entryCountText(trayNotify) : "");
             int startupLogs = 0;
             {
                 std::error_code ec;
@@ -3217,13 +3253,20 @@ std::vector<AuditEntry> collectAudit()
                 wchar_t userBuf[256]{};
                 const DWORD userLen = GetEnvironmentVariableW(L"USERNAME", userBuf, 256);
                 const std::string currentUser = userLen ? utf8(std::wstring(userBuf, userLen)) : std::string();
-                const std::vector<std::string> profiles = otherUserProfileDirs("C:\\Users", currentUser);
+                wchar_t profileBuf[MAX_PATH]{};
+                const DWORD profileLen = GetEnvironmentVariableW(L"USERPROFILE", profileBuf, MAX_PATH);
+                const std::string usersRoot = usersRootFromProfile(profileLen ? utf8(std::wstring(profileBuf, profileLen)) : std::string());
+                const std::vector<std::string> profiles = otherUserProfileDirs(usersRoot, currentUser);
                 int otherFiles = 0;
+                int otherHives = 0;
                 for (const std::string& profile : profiles) {
                     const int temp = countFilesIn(std::wstring(widen(profile)) + L"\\AppData\\Local\\Temp");
                     const int recent = countFilesIn(std::wstring(widen(profile)) + L"\\AppData\\Roaming\\Microsoft\\Windows\\Recent");
                     if (temp > 0) otherFiles += temp;
                     if (recent > 0) otherFiles += recent;
+                    std::error_code hiveEc;
+                    if (std::filesystem::is_regular_file(std::filesystem::path(widen(otherUserHivePath(profile))), hiveEc))
+                        ++otherHives;
                 }
                 std::string value;
                 if (!profiles.empty()) {
@@ -3231,6 +3274,8 @@ std::vector<AuditEntry> collectAudit()
                     if (otherFiles > 0) value += ", " + std::to_string(otherFiles) + (otherFiles == 1 ? " file" : " files");
                 }
                 addAuditEntry(out, "trace other users", value);
+                addAuditEntry(out, "trace other user hives", otherHives > 0
+                    ? std::to_string(otherHives) + (otherHives == 1 ? " hive" : " hives") : "");
             }
         }
     }
@@ -3494,6 +3539,44 @@ std::vector<std::string> otherUserProfileDirs(const std::string& usersRoot, cons
     return out;
 }
 
+// 1.88: users folder from the current profile path (C:\Users\me -> C:\Users).
+// Falls back to C:\Users when the path has no parent folder. Pure, tested.
+std::string usersRootFromProfile(const std::string& userProfile)
+{
+    if (userProfile.size() < 4) return "C:\\Users";
+    std::string trimmedProfile = userProfile;
+    while (trimmedProfile.size() > 1 && (trimmedProfile.back() == '\\' || trimmedProfile.back() == '/'))
+        trimmedProfile.pop_back();
+    const size_t slash = trimmedProfile.find_last_of("\\/");
+    if (slash == std::string::npos || slash < 2) return "C:\\Users";
+    const std::string parent = trimmedProfile.substr(0, slash);
+    if (parent.size() < 3) return "C:\\Users";
+    return parent;
+}
+
+// 1.88: registry hive file of one user profile. Pure, tested.
+std::string otherUserHivePath(const std::string& profileDir)
+{
+    if (profileDir.size() < 4) return std::string();
+    return profileDir + "\\NTUSER.DAT";
+}
+
+// 1.88: temporary key name under HKEY_USERS while a profile hive is loaded.
+// Letters, digits and '_' only, "SpectreOther_" prefix, max 32 chars. Pure, tested.
+std::string otherUserHiveKeyName(const std::string& profileName)
+{
+    std::string out = "SpectreOther_";
+    for (char c : profileName) {
+        if (out.size() >= 32) break;
+        const bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+        const bool digit = (c >= '0' && c <= '9');
+        if (letter || digit || c == '_') out += c;
+        else out += '_';
+    }
+    if (out == "SpectreOther_") out += "user";
+    return out;
+}
+
 std::vector<std::string> otherUserTraceDirs(const std::string& profileDir)
 {
     std::vector<std::string> dirs;
@@ -3537,6 +3620,14 @@ std::vector<std::string> otherUserCacheDirs(const std::string& profileDir)
     dirs.push_back(local + "\\Packages\\Microsoft.XboxApp_8wekyb3d8bbwe\\LocalState\\Cache");
     dirs.push_back(roaming + "\\Discord\\Cache");
     dirs.push_back(roaming + "\\Discord\\Code Cache");
+    // 1.88: shader caches and the old IE cache folder.
+    dirs.push_back(local + "\\NVIDIA\\DXCache");
+    dirs.push_back(local + "\\NVIDIA\\GLCache");
+    dirs.push_back(local + "\\NVIDIA\\NV_Cache");
+    dirs.push_back(local + "\\AMD\\DxCache");
+    dirs.push_back(local + "\\AMD\\GLCache");
+    dirs.push_back(local + "\\Intel\\ShaderCache");
+    dirs.push_back(local + "\\Microsoft\\Windows\\Temporary Internet Files");
     return dirs;
 }
 
@@ -3612,6 +3703,14 @@ std::vector<std::string> traceDirTargets(const std::string& temp, const std::str
         dirs.push_back(local + "\\Microsoft\\Windows\\Notifications");
         // 1.85: icon cache DBs (cversions.*.db and {GUID}.*.db).
         dirs.push_back(local + "\\Microsoft\\Windows\\Caches");
+        // 1.88: shader caches and the old IE cache folder.
+        dirs.push_back(local + "\\NVIDIA\\DXCache");
+        dirs.push_back(local + "\\NVIDIA\\GLCache");
+        dirs.push_back(local + "\\NVIDIA\\NV_Cache");
+        dirs.push_back(local + "\\AMD\\DxCache");
+        dirs.push_back(local + "\\AMD\\GLCache");
+        dirs.push_back(local + "\\Intel\\ShaderCache");
+        dirs.push_back(local + "\\Microsoft\\Windows\\Temporary Internet Files");
     }
     if (programData.size() > 5) {
         dirs.push_back(programData + "\\Epic\\EpicGamesLauncher\\Data\\Logs");
@@ -3633,6 +3732,8 @@ std::vector<std::string> traceDirTargets(const std::string& temp, const std::str
         // 1.86: NVIDIA App logs and session logs.
         dirs.push_back(programData + "\\NVIDIA Corporation\\NVIDIA App\\Logs");
         dirs.push_back(programData + "\\NVIDIA Corporation\\NVIDIA App\\SessionLogs");
+        // 1.88: machine-wide icon and thumbnail cache DBs.
+        dirs.push_back(programData + "\\Microsoft\\Windows\\Caches");
     }
     // 1.83: kernel crash dumps and CBS logs.
     dirs.push_back("C:\\Windows\\LiveKernelReports");
@@ -3665,6 +3766,23 @@ std::vector<std::string> traceDirTargets(const std::string& temp, const std::str
     dirs.push_back("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Microsoft\\Windows\\Caches");
     dirs.push_back("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Microsoft\\Windows\\INetCache");
     dirs.push_back("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\INetCache");
+    // 1.88: more service profile traces (temp, web cache, cookies, WER,
+    // Explorer cache, notifications, crash dumps and D3D shader cache).
+    dirs.push_back("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Temp");
+    dirs.push_back("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\WebCache");
+    dirs.push_back("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\INetCookies");
+    dirs.push_back("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\WER");
+    dirs.push_back("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\Explorer");
+    dirs.push_back("C:\\Windows\\SysWOW64\\config\\systemprofile\\AppData\\Local\\Temp");
+    dirs.push_back("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Microsoft\\Windows\\WebCache");
+    dirs.push_back("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Microsoft\\Windows\\Notifications");
+    dirs.push_back("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\CrashDumps");
+    dirs.push_back("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\D3DSCache");
+    dirs.push_back("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\WebCache");
+    dirs.push_back("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\Notifications");
+    dirs.push_back("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\CrashDumps");
+    dirs.push_back("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\D3DSCache");
+    dirs.push_back("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\Caches");
     return dirs;
 }
 
@@ -3702,8 +3820,190 @@ std::vector<TraceRegTarget> traceRegistryTargets()
         { "Search recent apps", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Search\\RecentApps", kTraceTree, nullptr },
         { "ReadyBoost history", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\EMDMgmt", kTraceTree, nullptr },
         { "Portable devices", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows Portable Devices\\Devices", kTraceSubkeys, nullptr },
+        // 1.88: autoplay handler history and the tray icon cache (exe paths).
+        { "Autoplay handlers", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\AutoplayHandlers\\UserChosenExecuteHandlers", kTraceValues, nullptr },
+        { "TrayNotify", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\TrayNotify", kTraceValues, nullptr },
     };
 }
+
+namespace {
+
+// 1.88: SID of a user profile folder from ProfileList (empty when not found).
+std::string profileSidForDir(const std::string& profileDir)
+{
+    const std::wstring base = L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList";
+    for (const std::wstring& sid : regSubkeys(HKEY_LOCAL_MACHINE, base)) {
+        std::wstring value;
+        if (!regReadString(HKEY_LOCAL_MACHINE, base + L"\\" + sid, L"ProfileImagePath", value)) continue;
+        std::string path = utf8(value);
+        if (path.find('%') != std::string::npos) {
+            wchar_t expanded[MAX_PATH]{};
+            const DWORD n = ExpandEnvironmentStringsW(value.c_str(), expanded, MAX_PATH);
+            if (n > 0 && n <= MAX_PATH) path = utf8(std::wstring(expanded, n - 1));
+        }
+        if (_stricmp(path.c_str(), profileDir.c_str()) == 0) return utf8(sid);
+    }
+    return std::string();
+}
+
+// 1.88: per-user registry trace cleanup. Runs the same targets for HKCU and
+// for another user's loaded hive (HKEY_USERS\<sid>). Returns entries cleared.
+int cleanUserRegistryTraces(HKEY userRoot, std::vector<std::string>& notes, bool dryRun)
+{
+    int total = 0;
+    auto addNote = [&](const std::string& label, int entries) {
+        if (entries > 0) {
+            notes.push_back(label + ": " + entryCountText(entries));
+            total += entries;
+        }
+    };
+
+    // Explorer / shell history.
+    struct MruTarget { const char* label; const wchar_t* path; };
+    const MruTarget mruTargets[] = {
+        { "RDP history", L"Software\\Microsoft\\Terminal Server Client\\Default" },
+        { "Run dialog history", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RunMRU" },
+        { "RecentDocs history", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RecentDocs" },
+    };
+    for (const MruTarget& target : mruTargets)
+        addNote(target.label, clearMruValues(userRoot, target.path, dryRun));
+
+    // MountPoints2: one key per drive / share the user opened.
+    {
+        const std::wstring path = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MountPoints2";
+        HKEY key = nullptr;
+        int entries = 0;
+        if (RegOpenKeyExW(userRoot, path.c_str(), 0, dryRun ? KEY_READ : KEY_ALL_ACCESS, &key) == ERROR_SUCCESS) {
+            std::vector<std::wstring> subs;
+            for (DWORD index = 0;; ++index) {
+                wchar_t name[512]{};
+                DWORD length = 512;
+                if (RegEnumKeyExW(key, index, name, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+                subs.emplace_back(name);
+            }
+            for (const std::wstring& sub : subs) {
+                if (dryRun) { ++entries; continue; }
+                if (deleteKeyTree(key, sub) > 0) ++entries;
+            }
+            RegCloseKey(key);
+        }
+        addNote("MountPoints2", entries);
+    }
+
+    // UserAssist: ROT13-encoded list of launched programs (each child key holds a
+    // Count subkey with the run data).
+    addNote("UserAssist history", deleteKeyTree(userRoot,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\UserAssist", dryRun) > 0 ? 1 : 0);
+
+    // 1.79: volume history keys (btbd/hwid list).
+    {
+        struct KeyTarget { const char* label; const wchar_t* path; };
+        const KeyTarget keyTargets[] = {
+            { "BitBucket volume history", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume" },
+            { "MountPoints2 volume history", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MountPoints2\\CPC\\Volume" },
+        };
+        for (const KeyTarget& target : keyTargets)
+            addNote(target.label, deleteKeyTree(userRoot, target.path, dryRun));
+    }
+
+    // 1.81: Compatibility Assistant store: one value per program the user ran.
+    addNote("Compatibility Assistant store", clearAllValues(userRoot,
+        L"Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Compatibility Assistant\\Store", dryRun));
+
+    // 1.82: Explorer usage history: program launch counts, file dialog MRU,
+    // typed paths and search box history.
+    {
+        struct ClearTarget { const char* label; const wchar_t* path; };
+        const ClearTarget valueTargets[] = {
+            { "FeatureUsage AppSwitched", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FeatureUsage\\AppSwitched" },
+            { "FeatureUsage AppLaunch", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FeatureUsage\\AppLaunch" },
+            { "FeatureUsage AppBadgeUpdated", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FeatureUsage\\AppBadgeUpdated" },
+            { "FeatureUsage ShowJumpView", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FeatureUsage\\ShowJumpView" },
+            { "TypedPaths", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\TypedPaths" },
+        };
+        for (const ClearTarget& target : valueTargets)
+            addNote(target.label, clearAllValues(userRoot, target.path, dryRun));
+        const ClearTarget comDlgMruTargets[] = {
+            { "ComDlg32 CIDSizeMRU", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32\\CIDSizeMRU" },
+            { "ComDlg32 LastVisitedPidlMRU", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32\\LastVisitedPidlMRU" },
+            { "WordWheelQuery", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\WordWheelQuery" },
+        };
+        for (const ClearTarget& target : comDlgMruTargets)
+            addNote(target.label, clearMruValues(userRoot, target.path, dryRun));
+        addNote("ComDlg32 OpenSavePidlMRU", deleteKeyTree(userRoot,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32\\OpenSavePidlMRU", dryRun));
+    }
+
+    // 1.83: MuiCache: display names of every program the user ran.
+    addNote("MuiCache", clearAllValues(userRoot,
+        L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\MuiCache", dryRun));
+
+    // 1.83: ShellBags: folder view history (BagMRU + Bags, current and legacy keys).
+    {
+        const wchar_t* bagKeys[] = {
+            L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\BagMRU",
+            L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\Bags",
+            L"Software\\Microsoft\\Windows\\Shell\\BagMRU",
+            L"Software\\Microsoft\\Windows\\Shell\\Bags",
+            L"Software\\Microsoft\\Windows\\ShellNoRoam\\BagMRU",
+            L"Software\\Microsoft\\Windows\\ShellNoRoam\\Bags",
+        };
+        int entries = 0;
+        for (const wchar_t* path : bagKeys) entries += deleteKeyTree(userRoot, path, dryRun);
+        addNote("ShellBags", entries);
+    }
+
+    // 1.83: AppCompatFlags: the persisted compatibility list.
+    addNote("Compatibility Assistant persisted", clearAllValues(userRoot,
+        L"Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Compatibility Assistant\\Persisted", dryRun));
+
+    // 1.83: BitBucket LastEnum value (the Volume subkey is cleared above).
+    addNote("BitBucket LastEnum", clearAllValues(userRoot,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket", dryRun));
+
+    // 1.84: Taskband, Search history, GameDVR, AppCompatFlags Layers and the old
+    // Explorer MRU keys. 1.85: EAC user registry. 1.86: app toasts, StreamMRU,
+    // Search recent apps. 1.88: autoplay handlers and TrayNotify.
+    for (const TraceRegTarget& target : traceRegistryTargets()) {
+        if (target.root != HKEY_CURRENT_USER) continue;
+        int entries = 0;
+        if (target.kind == kTraceValues) {
+            entries = clearAllValues(userRoot, target.path, dryRun);
+        } else if (target.kind == kTraceMru) {
+            entries = clearMruValues(userRoot, target.path, dryRun);
+        } else if (target.kind == kTraceTree) {
+            entries = deleteKeyTree(userRoot, target.path, dryRun);
+        } else if (target.kind == kTraceSubkeys) {
+            const std::wstring base = target.path;
+            for (const std::wstring& sub : regSubkeys(userRoot, base))
+                entries += deleteKeyTree(userRoot, base + L"\\" + sub, dryRun);
+        } else if (target.kind == kTraceValue && target.value) {
+            DWORD type = 0;
+            std::vector<uint8_t> data;
+            if (regRead(userRoot, target.path, target.value, type, data)) {
+                if (dryRun || regDelete(userRoot, target.path, target.value)) entries = 1;
+            }
+        }
+        addNote(target.label, entries);
+    }
+
+    // 1.84: FileExts OpenWithList: last apps used to open each file type.
+    addNote("FileExts OpenWithList", clearOpenWithListHistory(userRoot, dryRun));
+
+    // 1.86: Office MRU: recent documents, places, reading positions and
+    // trusted documents.
+    {
+        int entries = 0;
+        for (const auto& target : officeMruTargets(userRoot)) {
+            entries += target.second ? deleteKeyTree(userRoot, target.first, dryRun)
+                                     : clearAllValues(userRoot, target.first, dryRun);
+        }
+        addNote("Office MRU", entries);
+    }
+    return total;
+}
+
+} // namespace
 
 int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categories,
     bool allUsers, bool quarantine, bool displayCache, std::string* quarantineId)
@@ -3924,47 +4224,9 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
     }
 
     if (categories & kCleanRegistry) {
-        // Explorer / shell history.
-        struct MruTarget { const char* label; const wchar_t* path; };
-        const MruTarget mruTargets[] = {
-            { "RDP history", L"Software\\Microsoft\\Terminal Server Client\\Default" },
-            { "Run dialog history", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RunMRU" },
-            { "RecentDocs history", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RecentDocs" },
-        };
-        for (const MruTarget& target : mruTargets) {
-            const int entries = clearMruValues(HKEY_CURRENT_USER, target.path, dryRun);
-            if (entries > 0) notes.push_back(std::string(target.label) + ": " + entryCountText(entries));
-        }
-
-        // MountPoints2: one key per drive / share the user opened.
-        {
-            const std::wstring path = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MountPoints2";
-            HKEY key = nullptr;
-            int entries = 0;
-            if (RegOpenKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, dryRun ? KEY_READ : KEY_ALL_ACCESS, &key) == ERROR_SUCCESS) {
-                std::vector<std::wstring> subs;
-                for (DWORD index = 0;; ++index) {
-                    wchar_t name[512]{};
-                    DWORD length = 512;
-                    if (RegEnumKeyExW(key, index, name, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
-                    subs.emplace_back(name);
-                }
-                for (const std::wstring& sub : subs) {
-                    if (dryRun) { ++entries; continue; }
-                    if (deleteKeyTree(key, sub) > 0) ++entries;
-                }
-                RegCloseKey(key);
-            }
-            if (entries > 0) notes.push_back("MountPoints2: " + entryCountText(entries));
-        }
-
-        // UserAssist: ROT13-encoded list of launched programs (each child key holds a
-        // Count subkey with the run data).
-        {
-            const std::wstring path = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\UserAssist";
-            const int entries = deleteKeyTree(HKEY_CURRENT_USER, path, dryRun) > 0 ? 1 : 0;
-            if (entries > 0) notes.push_back("UserAssist history cleared");
-        }
+        // 1.88: per-user registry traces (current user). The same helper runs
+        // for the other user hives below when --all-users is on.
+        cleanUserRegistryTraces(HKEY_CURRENT_USER, notes, dryRun);
 
         // BAM / DAM (Background / Desktop Activity Moderator): last-executed
         // binaries per user SID. 1.86: also the old bam\UserSettings path and
@@ -3984,14 +4246,12 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
             if (entries > 0) notes.push_back("BAM/DAM history: " + entryCountText(entries));
         }
 
-        // 1.79: telemetry / defrag / volume history keys (btbd/hwid list).
+        // 1.79: telemetry / defrag keys (btbd/hwid list).
         {
             struct KeyTarget { const char* label; HKEY root; const wchar_t* path; };
             const KeyTarget keyTargets[] = {
                 { "DiagTrack settings requests", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Diagnostics\\DiagTrack\\SettingsRequests" },
                 { "defrag statistics", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Dfrg\\Statistics" },
-                { "BitBucket volume history", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume" },
-                { "MountPoints2 volume history", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MountPoints2\\CPC\\Volume" },
             };
             for (const KeyTarget& target : keyTargets) {
                 const int entries = deleteKeyTree(target.root, target.path, dryRun);
@@ -4000,96 +4260,26 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
             }
         }
 
-        // 1.81: Compatibility Assistant store: one value per program the user ran.
+        // 1.81: Compatibility Assistant store (machine): one value per program.
         {
-            struct StoreTarget { const char* label; HKEY root; const wchar_t* path; };
-            const StoreTarget stores[] = {
-                { "Compatibility Assistant store", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Compatibility Assistant\\Store" },
-                { "Compatibility Assistant store (machine)", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Compatibility Assistant\\Store" },
-            };
-            for (const StoreTarget& s : stores) {
-                const int entries = clearAllValues(s.root, s.path, dryRun);
-                if (entries > 0)
-                    notes.push_back(std::string(s.label) + ": " + entryCountText(entries));
-            }
+            const int entries = clearAllValues(HKEY_LOCAL_MACHINE,
+                L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Compatibility Assistant\\Store", dryRun);
+            if (entries > 0)
+                notes.push_back("Compatibility Assistant store (machine): " + entryCountText(entries));
         }
 
-        // 1.82: Explorer usage history: program launch counts, file dialog MRU,
-        // typed paths and search box history.
+        // 1.83: AppCompatFlags machine keys: compatibility shim entries.
         {
-            struct ClearTarget { const char* label; const wchar_t* path; };
-            const ClearTarget valueTargets[] = {
-                { "FeatureUsage AppSwitched", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FeatureUsage\\AppSwitched" },
-                { "FeatureUsage AppLaunch", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FeatureUsage\\AppLaunch" },
-                { "FeatureUsage AppBadgeUpdated", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FeatureUsage\\AppBadgeUpdated" },
-                { "FeatureUsage ShowJumpView", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FeatureUsage\\ShowJumpView" },
-                { "TypedPaths", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\TypedPaths" },
-            };
-            for (const ClearTarget& target : valueTargets) {
-                const int entries = clearAllValues(HKEY_CURRENT_USER, target.path, dryRun);
-                if (entries > 0)
-                    notes.push_back(std::string(target.label) + ": " + entryCountText(entries));
-            }
-            const ClearTarget comDlgMruTargets[] = {
-                { "ComDlg32 CIDSizeMRU", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32\\CIDSizeMRU" },
-                { "ComDlg32 LastVisitedPidlMRU", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32\\LastVisitedPidlMRU" },
-                { "WordWheelQuery", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\WordWheelQuery" },
-            };
-            for (const ClearTarget& target : comDlgMruTargets) {
-                const int entries = clearMruValues(HKEY_CURRENT_USER, target.path, dryRun);
-                if (entries > 0)
-                    notes.push_back(std::string(target.label) + ": " + entryCountText(entries));
-            }
-            const int openSave = deleteKeyTree(HKEY_CURRENT_USER,
-                L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32\\OpenSavePidlMRU", dryRun);
-            if (openSave > 0)
-                notes.push_back("ComDlg32 OpenSavePidlMRU: " + entryCountText(openSave));
-        }
-
-        // 1.83: MuiCache: display names of every program the user ran.
-        {
-            const int entries = clearAllValues(HKEY_CURRENT_USER,
-                L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\MuiCache", dryRun);
-            if (entries > 0) notes.push_back("MuiCache: " + entryCountText(entries));
-        }
-
-        // 1.83: ShellBags: folder view history (BagMRU + Bags, current and legacy keys).
-        {
-            const wchar_t* bagKeys[] = {
-                L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\BagMRU",
-                L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\Bags",
-                L"Software\\Microsoft\\Windows\\Shell\\BagMRU",
-                L"Software\\Microsoft\\Windows\\Shell\\Bags",
-                L"Software\\Microsoft\\Windows\\ShellNoRoam\\BagMRU",
-                L"Software\\Microsoft\\Windows\\ShellNoRoam\\Bags",
-            };
-            int entries = 0;
-            for (const wchar_t* path : bagKeys) entries += deleteKeyTree(HKEY_CURRENT_USER, path, dryRun);
-            if (entries > 0) notes.push_back("ShellBags: " + entryCountText(entries));
-        }
-
-        // 1.83: AppCompatFlags: compatibility shim entries and the persisted list.
-        {
-            struct CompatTarget { const char* label; HKEY root; const wchar_t* path; bool valuesOnly; };
+            struct CompatTarget { const char* label; HKEY root; const wchar_t* path; };
             const CompatTarget compatTargets[] = {
-                { "Compatibility Assistant persisted", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Compatibility Assistant\\Persisted", true },
-                { "AppCompatFlags Custom", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Custom", false },
-                { "AppCompatFlags InstalledSDB", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\InstalledSDB", false },
+                { "AppCompatFlags Custom", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Custom" },
+                { "AppCompatFlags InstalledSDB", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\InstalledSDB" },
             };
             for (const CompatTarget& target : compatTargets) {
-                const int entries = target.valuesOnly
-                    ? clearAllValues(target.root, target.path, dryRun)
-                    : deleteKeyTree(target.root, target.path, dryRun);
+                const int entries = deleteKeyTree(target.root, target.path, dryRun);
                 if (entries > 0)
                     notes.push_back(std::string(target.label) + ": " + entryCountText(entries));
             }
-        }
-
-        // 1.83: BitBucket LastEnum value (the Volume subkey is cleared above).
-        {
-            const int entries = clearAllValues(HKEY_CURRENT_USER,
-                L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket", dryRun);
-            if (entries > 0) notes.push_back("BitBucket LastEnum: " + entryCountText(entries));
         }
 
         // 1.81: ShimCache (AppCompatCache): one blob of programs that ran. Windows
@@ -4108,9 +4298,10 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
             }
         }
 
-        // 1.84: Taskband, Search history, GameDVR, AppCompatFlags Layers,
-        // DiagTrack event log state and the old Explorer MRU keys.
+        // 1.84: machine-wide trace targets (AppCompatFlags Layers, DiagTrack
+        // event log state, EAC registry, ReadyBoost, portable devices).
         for (const TraceRegTarget& target : traceRegistryTargets()) {
+            if (target.root != HKEY_LOCAL_MACHINE) continue;
             int entries = 0;
             if (target.kind == kTraceValues) {
                 entries = clearAllValues(target.root, target.path, dryRun);
@@ -4133,23 +4324,6 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
                 notes.push_back(std::string(target.label) + ": " + entryCountText(entries));
         }
 
-        // 1.84: FileExts OpenWithList: last apps used to open each file type.
-        {
-            const int entries = clearOpenWithListHistory(dryRun);
-            if (entries > 0) notes.push_back("FileExts OpenWithList: " + entryCountText(entries));
-        }
-
-        // 1.86: Office MRU: recent documents, places, reading positions and
-        // trusted documents.
-        {
-            int entries = 0;
-            for (const auto& target : officeMruTargets()) {
-                entries += target.second ? deleteKeyTree(HKEY_CURRENT_USER, target.first, dryRun)
-                                         : clearAllValues(HKEY_CURRENT_USER, target.first, dryRun);
-            }
-            if (entries > 0) notes.push_back("Office MRU: " + entryCountText(entries));
-        }
-
         // 1.87: monitor display cache (GraphicsDrivers Configuration,
         // Connectivity, ScaleFactors). Subkeys only; the parent keys stay.
         // Opt-in: the monitor layout resets after a reboot.
@@ -4160,6 +4334,67 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
                     entries += deleteKeyTree(HKEY_LOCAL_MACHINE, path + L"\\" + sub, dryRun);
             }
             if (entries > 0) notes.push_back("Display cache: " + entryCountText(entries));
+        }
+
+        // 1.88: --clean --all-users also cleans the registry traces of the
+        // other user profiles. A hive that is not loaded is loaded under
+        // HKEY_USERS, cleaned and unloaded again. Dry run never loads a hive.
+        if (allUsers) {
+            wchar_t userBuf[256]{};
+            const DWORD userLen = GetEnvironmentVariableW(L"USERNAME", userBuf, 256);
+            const std::string currentUser = userLen ? utf8(std::wstring(userBuf, userLen)) : std::string();
+            wchar_t profileBuf[MAX_PATH]{};
+            const DWORD profileLen = GetEnvironmentVariableW(L"USERPROFILE", profileBuf, MAX_PATH);
+            const std::string usersRoot = usersRootFromProfile(profileLen ? utf8(std::wstring(profileBuf, profileLen)) : std::string());
+            const std::vector<std::string> profiles = otherUserProfileDirs(usersRoot, currentUser);
+            int hivesCleaned = 0;
+            bool hiveProblem = false;
+            for (const std::string& profile : profiles) {
+                const std::string name = utf8(std::filesystem::path(widen(profile)).filename().wstring());
+                const std::string hive = otherUserHivePath(profile);
+                std::error_code ec;
+                if (!std::filesystem::is_regular_file(std::filesystem::path(widen(hive)), ec)) continue;
+                const std::string sid = profileSidForDir(profile);
+                const std::wstring tempKey = widen(otherUserHiveKeyName(name));
+                HKEY root = nullptr;
+                bool unloadAfter = false;
+                if (!sid.empty() && RegOpenKeyExW(HKEY_USERS, widen(sid).c_str(), 0,
+                        dryRun ? KEY_READ : KEY_ALL_ACCESS, &root) == ERROR_SUCCESS) {
+                    // The user is logged in: clean the loaded hive in place.
+                } else if (RegOpenKeyExW(HKEY_USERS, tempKey.c_str(), 0,
+                        dryRun ? KEY_READ : KEY_ALL_ACCESS, &root) == ERROR_SUCCESS) {
+                    // A hive left loaded by an earlier run: clean it and unload.
+                    unloadAfter = true;
+                } else if (dryRun) {
+                    notes.push_back("other user " + name + ": registry hive would be cleaned");
+                    continue;
+                } else {
+                    enablePrivilege(L"SeBackupPrivilege");
+                    enablePrivilege(L"SeRestorePrivilege");
+                    if (RegLoadKeyW(HKEY_USERS, tempKey.c_str(), widen(hive).c_str()) != ERROR_SUCCESS) {
+                        notes.push_back("other user " + name + ": hive busy or locked");
+                        hiveProblem = true;
+                        continue;
+                    }
+                    if (RegOpenKeyExW(HKEY_USERS, tempKey.c_str(), 0, KEY_ALL_ACCESS, &root) != ERROR_SUCCESS) {
+                        RegUnLoadKeyW(HKEY_USERS, tempKey.c_str());
+                        notes.push_back("other user " + name + ": hive could not be opened");
+                        hiveProblem = true;
+                        continue;
+                    }
+                    unloadAfter = true;
+                }
+                std::vector<std::string> subNotes;
+                const int entries = cleanUserRegistryTraces(root, subNotes, dryRun);
+                RegCloseKey(root);
+                if (unloadAfter) RegUnLoadKeyW(HKEY_USERS, tempKey.c_str());
+                if (entries > 0) {
+                    notes.push_back("other user " + name + ": " + entryCountText(entries) + " registry");
+                    ++hivesCleaned;
+                }
+            }
+            if (hivesCleaned == 0 && !dryRun && !hiveProblem)
+                notes.push_back("other users: no registry traces to remove");
         }
     }
 

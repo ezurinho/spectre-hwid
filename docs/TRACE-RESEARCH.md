@@ -1,10 +1,71 @@
-# Trace research notes (round 16, version 1.86)
+# Trace research notes (round 18, version 1.88)
 
 Date: 2026-12-23
 
-This file lists the public sources read for the 1.84, 1.85, 1.86 and 1.87
+This file lists the public sources read for the 1.84, 1.85, 1.86, 1.87 and 1.88
 trace cleanup rounds, what spectre now clears, and what is left out on purpose.
 All checks on this PC were read-only (key and folder counts only).
+
+## 1.88 round (round 18)
+
+Sources read for 1.88:
+
+- `docs.ducks-services.com` Game Ban Trace Cleaner guide: leftover folders under
+  `ProgramData`, `AppData\Local`, `AppData\Roaming`, Temp and Prefetch after a
+  game is removed.
+- `semihcevik/hwidspoofer`: the user-mode part cleans registry traces tied to
+  hardware info and driver mappings plus common tracking files.
+- `tateware.com` "What is an HWID spoofer (2026)" and `hwidchange.com` "Best HWID
+  spoofer (2026)": which identifiers anti-cheats collect and what user-mode tools
+  can and cannot change.
+- `skycheats.com` HWID spoofer guide and `cheat.bz` HWID spoofer 2026: hardware
+  ban fingerprint parts (disk, SMBIOS, MAC, GPU, TPM, USB peripherals, registry
+  traces).
+- `aegischeats.com` HWID spoofer FAQ 2026: kernel vs user-mode limits.
+- Microsoft Learn and PDQ: loading another user's `NTUSER.DAT` with `RegLoadKey`
+  under `HKEY_USERS` and unloading it with `RegUnLoadKey`; `SE_BACKUP_NAME` and
+  `SE_RESTORE_NAME` privileges.
+- Microsoft Q&A and Ten Forums: `TrayNotify` (`IconStreams`, `PastIconsStream`)
+  holds the tray icon history and can be cleared.
+- `C:\Windows\System32\LogFiles\WMI` holds WMI autologger `.etl` traces
+  (`Wifi.etl`, `NetCore.etl`, `GamingServices.etl`, ...).
+
+Read-only counts on this PC (2026-12-23):
+
+| Target | Files or entries on this PC |
+|---|---:|
+| `%LOCALAPPDATA%\NVIDIA\DXCache` / `GLCache` | 85 / 20 files |
+| `C:\ProgramData\Microsoft\Windows\Caches` | 8 files |
+| `C:\Windows\System32\LogFiles\WMI` | 34 files (inside `System32\LogFiles`, 40 files) |
+| `%LOCALAPPDATA%\Microsoft\Windows\Temporary Internet Files` | 8 files |
+| `HKCU\...\Explorer\AutoplayHandlers\UserChosenExecuteHandlers` | 1 value |
+| `HKCU\...\Explorer\TrayNotify` | not set on this PC |
+| Other user profiles under `C:\Users` | 2 profiles (`RobloxFix`, `edesc`), 2 `NTUSER.DAT` hives |
+| `--audit` | `trace shader caches` 105 files, `trace WMI logs` 34 files, `trace ProgramData caches` 8 files, `trace other user hives` 2 hives |
+
+What 1.88 adds:
+
+- `--clean --all-users` also loads the other user hives (`NTUSER.DAT`) under
+  `HKEY_USERS`, clears the per-user trace keys and unloads them again. Dry run
+  never loads a hive.
+- GPU shader caches (NVIDIA, AMD, Intel), `Temporary Internet Files`,
+  `C:\ProgramData\Microsoft\Windows\Caches`, more service profile folders,
+  `AutoplayHandlers\UserChosenExecuteHandlers` and `TrayNotify`.
+- The users folder comes from `USERPROFILE` instead of a hardcoded `C:\Users`.
+
+What 1.88 leaves out on purpose:
+
+- Other users' hives that are locked by a running logon session are skipped with a
+  note (`hive busy or locked`); a hive that Windows already has under
+  `HKEY_USERS\<SID>` is cleaned in place.
+- Same as 1.84 to 1.87: Amcache.hve, SRUDB.dat, Windows.edb, SYSTEM.LOG1/2,
+  pagefile, hiberfil, swapfile, Windows.old, event logs beyond Application and
+  System, Appraiser, TelemetryController, Orchestrator, AppRepository, UserChoice,
+  OpenWithProgids, Search settings, GameDVR settings, TPM quote key, EAC service
+  settings and the `Security` blob, `Enum\USBSTOR` / `Enum\USB`, `MountedDevices`,
+  `DeviceContainers` / `DeviceClasses`, shadow copies, ReFS volume serial,
+  removable drive volume serials, `SoftwareDistribution\Download` / `DataStore`,
+  `SleepStudy`, `sru`, `StartupApproved`, `BackgroundAccessApplications`.
 
 ## 1.87 round (round 17)
 

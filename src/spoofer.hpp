@@ -129,6 +129,8 @@ struct CleanQuarantine {
 // moves files to the quarantine folder instead of deleting them; displayCache
 // also clears the monitor display cache keys. quarantineId receives the
 // session id when files were moved.
+// 1.88: allUsers also loads the other user registry hives (NTUSER.DAT) and
+// clears their per-user trace keys.
 int cleanTraces(std::vector<std::string>& notes, bool dryRun = false, unsigned categories = kCleanAll,
     bool allUsers = false, bool quarantine = false, bool displayCache = false,
     std::string* quarantineId = nullptr);
@@ -146,6 +148,14 @@ std::vector<std::string> otherUserCacheDirs(const std::string& profileDir);
 std::vector<std::string> otherUserTraceFiles(const std::string& profileDir);
 // 1.87: other user profile folders under usersRoot. Read-only. Tested.
 std::vector<std::string> otherUserProfileDirs(const std::string& usersRoot, const std::string& currentUser);
+// 1.88: users folder from the current profile path (C:\Users\me -> C:\Users).
+// Falls back to C:\Users. Pure, tested.
+std::string usersRootFromProfile(const std::string& userProfile);
+// 1.88: registry hive file of one user profile: <profileDir>\NTUSER.DAT. Pure, tested.
+std::string otherUserHivePath(const std::string& profileDir);
+// 1.88: temporary key name under HKEY_USERS while a profile hive is loaded:
+// "SpectreOther_" + letters, digits and '_' only, max 32 chars. Pure, tested.
+std::string otherUserHiveKeyName(const std::string& profileName);
 // 1.87: monitor display cache keys under HKLM (GraphicsDrivers Configuration,
 // Connectivity, ScaleFactors). --clean --display-cache clears their subkeys.
 // Pure, tested.
@@ -176,7 +186,7 @@ struct TraceRegTarget {
 // 1.84: Taskband, Search history, GameDVR, AppCompatFlags Layers, DiagTrack
 // event log state and the old Explorer MRU keys. 1.85: EAC registry values.
 // 1.86: app toasts, StreamMRU, Search recent apps, ReadyBoost and portable
-// devices. Pure, tested.
+// devices. 1.88: autoplay handlers and TrayNotify. Pure, tested.
 std::vector<TraceRegTarget> traceRegistryTargets();
 
 // 1.9: clears game launcher caches (Ubisoft, Riot, Epic, Discord, Xbox) that

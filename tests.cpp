@@ -1544,7 +1544,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.87");
+    CHECK(std::string(versionString()) == "1.88");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -3703,7 +3703,7 @@ int main()
         CHECK(hasDir("C:\\Users\\me\\AppData\\Local\\Microsoft\\Windows\\Notifications"));
         const auto emptyDirs = traceDirTargets("", "", "", "");
         for (const std::string& d : emptyDirs) CHECK(d.rfind("\\\\", 0) != 0);
-        CHECK(emptyDirs.size() == 29);
+        CHECK(emptyDirs.size() == 44);
 
         CHECK(auditIsUserMode("trace MuiCache"));
         CHECK(auditIsUserMode("trace ShellBags"));
@@ -3762,11 +3762,11 @@ int main()
         CHECK(hasDir("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Temp"));
         CHECK(hasDir("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Temp"));
         const auto emptyDirs = traceDirTargets("", "", "", "");
-        CHECK(emptyDirs.size() == 29);
+        CHECK(emptyDirs.size() == 44);
         for (const std::string& d : emptyDirs) CHECK(d.rfind("\\\\", 0) != 0);
 
         const auto regTargets = traceRegistryTargets();
-        CHECK(regTargets.size() == 25);
+        CHECK(regTargets.size() == 27);
         auto hasTarget = [&regTargets](const std::string& label, HKEY root, const std::wstring& path, TraceRegKind kind) {
             for (const TraceRegTarget& t : regTargets) {
                 if (label == t.label && t.root == root && path == t.path && t.kind == kind) return true;
@@ -3825,7 +3825,7 @@ int main()
         CHECK(hasDir("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\INetCache"));
 
         const auto regTargets = traceRegistryTargets();
-        CHECK(regTargets.size() == 25);
+        CHECK(regTargets.size() == 27);
         auto hasTarget = [&regTargets](const std::string& label, HKEY root, const std::wstring& path, TraceRegKind kind) {
             for (const TraceRegTarget& t : regTargets) {
                 if (label == t.label && t.root == root && path == t.path && t.kind == kind) return true;
@@ -3871,7 +3871,7 @@ int main()
         CHECK(hasDir("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\INetCache"));
 
         const auto regTargets = traceRegistryTargets();
-        CHECK(regTargets.size() == 25);
+        CHECK(regTargets.size() == 27);
         auto hasTarget = [&regTargets](const std::string& label, HKEY root, const std::wstring& path, TraceRegKind kind) {
             for (const TraceRegTarget& t : regTargets) {
                 if (label == t.label && t.root == root && path == t.path && t.kind == kind) return true;
@@ -4137,6 +4137,91 @@ int main()
         const std::string qj = cleanJson(false, kCleanAll, 2, { "quarantine 20261223-120000: 2 files moved" }, "20261223-120000");
         CHECK(qj.find("\"quarantine\":\"20261223-120000\"") != std::string::npos);
         CHECK(cleanJson(false, kCleanAll, 2, {}).find("\"quarantine\"") == std::string::npos);
+    }
+
+    // 1.88: other user registry hives, shader caches, WMI logs, ProgramData
+    // caches, autoplay handlers and TrayNotify.
+    {
+        CHECK(usersRootFromProfile("C:\\Users\\Alice") == "C:\\Users");
+        CHECK(usersRootFromProfile("C:\\Users\\Alice\\") == "C:\\Users");
+        CHECK(usersRootFromProfile("D:\\Profiles\\Bob") == "D:\\Profiles");
+        CHECK(usersRootFromProfile("") == "C:\\Users");
+        CHECK(usersRootFromProfile("C:\\") == "C:\\Users");
+        CHECK(otherUserHivePath("C:\\Users\\Alice") == "C:\\Users\\Alice\\NTUSER.DAT");
+        CHECK(otherUserHivePath("").empty());
+        CHECK(otherUserHivePath("C:\\").empty());
+        CHECK(otherUserHiveKeyName("edesc") == "SpectreOther_edesc");
+        CHECK(otherUserHiveKeyName("John Doe") == "SpectreOther_John_Doe");
+        CHECK(otherUserHiveKeyName("a/b") == "SpectreOther_a_b");
+        CHECK(otherUserHiveKeyName("") == "SpectreOther_user");
+        CHECK(otherUserHiveKeyName("---") == "SpectreOther____");
+        const std::string longName = otherUserHiveKeyName("a-very-long-profile-name-that-keeps-going-and-going");
+        CHECK(longName.size() == 32);
+        CHECK(longName.rfind("SpectreOther_", 0) == 0);
+
+        const auto dirs = traceDirTargets("C:\\Temp", "C:\\Users\\me\\AppData\\Local",
+            "C:\\Users\\me\\AppData\\Roaming", "C:\\ProgramData");
+        auto hasDir = [&dirs](const std::string& path) {
+            for (const std::string& d : dirs) if (d == path) return true;
+            return false;
+        };
+        CHECK(hasDir("C:\\Users\\me\\AppData\\Local\\NVIDIA\\DXCache"));
+        CHECK(hasDir("C:\\Users\\me\\AppData\\Local\\NVIDIA\\GLCache"));
+        CHECK(hasDir("C:\\Users\\me\\AppData\\Local\\NVIDIA\\NV_Cache"));
+        CHECK(hasDir("C:\\Users\\me\\AppData\\Local\\AMD\\DxCache"));
+        CHECK(hasDir("C:\\Users\\me\\AppData\\Local\\AMD\\GLCache"));
+        CHECK(hasDir("C:\\Users\\me\\AppData\\Local\\Intel\\ShaderCache"));
+        CHECK(hasDir("C:\\Users\\me\\AppData\\Local\\Microsoft\\Windows\\Temporary Internet Files"));
+        CHECK(hasDir("C:\\ProgramData\\Microsoft\\Windows\\Caches"));
+        CHECK(hasDir("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Temp"));
+        CHECK(hasDir("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\WebCache"));
+        CHECK(hasDir("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\INetCookies"));
+        CHECK(hasDir("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\WER"));
+        CHECK(hasDir("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\Explorer"));
+        CHECK(hasDir("C:\\Windows\\SysWOW64\\config\\systemprofile\\AppData\\Local\\Temp"));
+        CHECK(hasDir("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Microsoft\\Windows\\WebCache"));
+        CHECK(hasDir("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Microsoft\\Windows\\Notifications"));
+        CHECK(hasDir("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\CrashDumps"));
+        CHECK(hasDir("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\D3DSCache"));
+        CHECK(hasDir("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\WebCache"));
+        CHECK(hasDir("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\Notifications"));
+        CHECK(hasDir("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\CrashDumps"));
+        CHECK(hasDir("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\D3DSCache"));
+        CHECK(hasDir("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\Caches"));
+        const auto emptyDirs = traceDirTargets("", "", "", "");
+        CHECK(emptyDirs.size() == 44);
+        for (const std::string& d : emptyDirs) CHECK(d.rfind("\\\\", 0) != 0);
+
+        const auto regTargets = traceRegistryTargets();
+        CHECK(regTargets.size() == 27);
+        auto hasTarget = [&regTargets](const std::string& label, HKEY root, const std::wstring& path, TraceRegKind kind) {
+            for (const TraceRegTarget& t : regTargets) {
+                if (label == t.label && t.root == root && path == t.path && t.kind == kind) return true;
+            }
+            return false;
+        };
+        CHECK(hasTarget("Autoplay handlers", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\AutoplayHandlers\\UserChosenExecuteHandlers", kTraceValues));
+        CHECK(hasTarget("TrayNotify", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\TrayNotify", kTraceValues));
+
+        const std::string profile = "C:\\Users\\Alice";
+        const auto caches = otherUserCacheDirs(profile);
+        auto has = [](const std::vector<std::string>& list, const std::string& path) {
+            return std::find(list.begin(), list.end(), path) != list.end();
+        };
+        CHECK(has(caches, profile + "\\AppData\\Local\\NVIDIA\\DXCache"));
+        CHECK(has(caches, profile + "\\AppData\\Local\\NVIDIA\\GLCache"));
+        CHECK(has(caches, profile + "\\AppData\\Local\\AMD\\DxCache"));
+        CHECK(has(caches, profile + "\\AppData\\Local\\Intel\\ShaderCache"));
+        CHECK(has(caches, profile + "\\AppData\\Local\\Microsoft\\Windows\\Temporary Internet Files"));
+
+        CHECK(auditIsUserMode("trace shader caches"));
+        CHECK(auditIsUserMode("trace WMI logs"));
+        CHECK(auditIsUserMode("trace ProgramData caches"));
+        CHECK(auditIsUserMode("trace Autoplay handlers"));
+        CHECK(auditIsUserMode("trace TrayNotify"));
+        CHECK(auditIsUserMode("trace other user hives"));
+        CHECK(verifyDeviceClass("trace shader caches") == "other");
+        CHECK(verifyDeviceClass("trace other user hives") == "other");
     }
 
     restoreDataDir();
