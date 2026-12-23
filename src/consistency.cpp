@@ -98,6 +98,29 @@ ConsistencyReport consistencyCheck(const ConsistencyInput& input)
         if (!isGdidHex(gdid))
             issue("gdid-shape", "GDID LID is not 16 hex digits with a 0018 prefix");
     }
+    // 1.92: machine GDID LID copy and GDID Property value names.
+    const std::string machineLid = entryValue(input.entries, "registry GDID machine LID");
+    if (!machineLid.empty()) {
+        ++report.checks;
+        if (!isGdidHex(machineLid))
+            issue("gdid-machine-lid-shape", "GDID machine LID is not 16 hex digits with a 0018 prefix");
+    }
+    if (!input.gdidProperties.empty()) {
+        ++report.checks;
+        bool ok = true;
+        for (const std::string& name : input.gdidProperties) {
+            if (!isGdidHex(name)) { ok = false; break; }
+        }
+        if (!ok)
+            issue("gdid-property-shape", "GDID Property has a value name that is not 16 hex digits with a 0018 prefix");
+    }
+    // 1.92: Windows InstallationID is a plain lowercase GUID.
+    const std::string installationId = entryValue(input.entries, "registry InstallationID");
+    if (!installationId.empty()) {
+        ++report.checks;
+        if (!isGuidText(installationId, false, false, 0))
+            issue("installation-id-shape", "InstallationID does not look like a plain lowercase GUID");
+    }
 
     // 1.78: BuildGUID is a GUID (all f's on many retail installs, a random
     // GUID after a spoof). Any case and braces are fine.
@@ -399,6 +422,7 @@ ConsistencyInput collectConsistencyInput()
 {
     ConsistencyInput input;
     input.entries = collectAudit();
+    input.gdidProperties = gdidPropertyNames(); // 1.92
     const std::time_t now = std::time(nullptr);
     std::tm local{};
     localtime_s(&local, &now);

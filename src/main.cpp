@@ -113,6 +113,7 @@ void usage()
         "      --tune-bounds              keep the spoofed BIOS date within +-3 years of the original\n"
         "      --guard                    guard mode: same as --new-identity plus bios date tuned\n"
         "      --force                    run even when an anti-cheat process or service is running\n"
+        "      --run <exe>                after the spoof, start this app and restore the backup when it exits\n"
         "      --status                   one-shot status (verify/rotate/backup/history)\n"
         "      --watch[=SECS]             with --status or --doctor: re-run every SECS seconds (default 30)\n"
         "  spectre                        open the Windows GUI (default - no terminal)\n"
@@ -157,7 +158,9 @@ void usage()
         "                                 WMI logs, ProgramData caches, autoplay handlers, TrayNotify,\n"
         "                                 UPnP devices and folder, Windows Update id, SoftwareDistribution\n"
         "                                 cache, LogonUI last user, setupapi offline log, Firefox crash\n"
-        "                                 dumps, Roblox logs, Rockstar log\n"
+        "                                 dumps, Roblox logs, Rockstar log, GDID negative cache and\n"
+        "                                 device logs, TokenBroker cache, Discord logs, game crash\n"
+        "                                 reports, Windows Store cache\n"
         "                                 (--only files,registry,network,logs,caches: pick what to clear)\n"
         "                                 (--dry-run: show what would be removed, delete nothing)\n"
         "                                 (--json: machine output)\n"
@@ -175,8 +178,8 @@ void usage()
         "  spectre --quarantine-delete ID   delete one quarantine session\n"
         "\n"
         "Registry IDs: MachineGuid, HwProfileGuid, ProductId, Setup\\Pid, SQM MachineId,\n"
-        "SusClientId(+Validation), TraceId, GDID LID (+ Token DeviceId), DigitalProductId\n"
-        "(only when present).\n"
+        "SusClientId(+Validation), TraceId, GDID LID (+ Token DeviceId, Property names,\n"
+        "machine LID), InstallationID, DigitalProductId (only when present).\n"
         "SMBIOS: type 1 UUID, type 1/2/3 serials, type 4 processor ID.\n"
         "\n"
         "Needs an elevated prompt. Backup file: %%ProgramData%%\\Spectre\\backup.json\n");
@@ -341,6 +344,8 @@ SpoofOptions parseOnly(const std::string& list, bool& valid)
     return opt;
 }
 
+bool doRestore(bool force, bool dryRun = false);
+
 bool doSpoof(const SpoofOptions& opt, const std::string& label = "custom",
              const std::string& reportFile = "", const std::string& action = "spoof")
 {
@@ -348,6 +353,8 @@ bool doSpoof(const SpoofOptions& opt, const std::string& label = "custom",
     backup.loadOrCreate();
     const SpoofReport report = runSpoof(opt, backup);
     printReport(opt.dryRun ? "dry run" : "spoof", report);
+    if (!opt.runCommand.empty() && opt.dryRun)
+        std::printf("%s\n", runTargetNote(opt.runCommand, true).c_str());
     if (!reportFile.empty()) {
         std::string items;
         auto addItem = [&](const std::string& s, const char* state) {
@@ -389,6 +396,34 @@ bool doSpoof(const SpoofOptions& opt, const std::string& label = "custom",
         std::printf("\n[i] original values saved to %s\n", backup.path().c_str());
         std::printf("[i] reboot for SMBIOS / hostname / volume serial to show everywhere.\n");
     }
+    // 1.92: --run <exe>: start one app with the new IDs, then restore the
+    // backup when the app exits. The spoof is not left behind.
+    if (!opt.runCommand.empty() && !opt.dryRun) {
+        if (!report.ok()) {
+            std::printf("[run] skipped: the spoof had errors\n");
+            return false;
+        }
+        std::printf("\n%s\n", runStartNote(opt.runCommand).c_str());
+        std::wstring command = widen(opt.runCommand);
+        std::vector<wchar_t> commandLine(command.begin(), command.end());
+        commandLine.push_back(L'\0');
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        if (!CreateProcessW(nullptr, commandLine.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+            std::printf("[!] cannot start %s: %s\n", opt.runCommand.c_str(), winError().c_str());
+            doRestore(false);
+            return false;
+        }
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        DWORD exitCode = 0;
+        GetExitCodeProcess(pi.hProcess, &exitCode);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        std::printf("%s (exit code %lu)\n", runTargetNote(opt.runCommand, false).c_str(),
+            static_cast<unsigned long>(exitCode));
+        return doRestore(false);
+    }
     return report.ok();
 }
 
@@ -421,7 +456,7 @@ bool doBackupStatus(bool jsonOut)
     return true;
 }
 
-bool doRestore(bool force, bool dryRun = false)
+bool doRestore(bool force, bool dryRun)
 {
     Backup backup;
     if (!backup.exists()) {
@@ -1010,6 +1045,7 @@ int main(int argc, char** argv)
     std::string exportCsvPath;
     std::string backupSaveName;
     std::string backupRestoreName;
+    std::string runCommand; // 1.92: --run <exe> with --spoof
 
     for (int i = 1; i < argc; ++i) {
         const char* arg = argv[i];
@@ -1048,6 +1084,10 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--status") == 0) mode = "status"; // 1.37
         else if (std::strcmp(arg, "--restore-status") == 0) mode = "restore-status"; // 1.41
         else if (std::strcmp(arg, "--force") == 0) flagForce = true;
+        else if (std::strcmp(arg, "--run") == 0) { // 1.92: start one app, restore when it exits
+            if (i + 1 >= argc) { std::printf("[!] --run needs an exe path\n"); return 1; }
+            runCommand = argv[++i];
+        }
         else if (std::strcmp(arg, "--json") == 0) flagJson = true;
         else if (std::strcmp(arg, "--spoof-report") == 0) {
             if (i + 1 >= argc) { std::printf("missing value for --spoof-report\n"); return 1; }
@@ -1262,6 +1302,13 @@ int main(int argc, char** argv)
     if (flagAllowSystemVolume) opt.allowSystemVolume = true; // 1.70
     if (flagTemporary) opt.temporary = true; // 1.74
     if (flagForce) opt.force = true; // 1.87: skip the anti-cheat preflight
+    if (!runCommand.empty()) { // 1.92: --run <exe> with --spoof
+        if (mode != "spoof") {
+            std::printf("[!] --run only works with --spoof\n");
+            return 1;
+        }
+        opt.runCommand = runCommand;
+    }
     if (hasSkip) { // 1.78: turn parts off after the profile / --only / default
         if (!applySkipList(skipList, opt)) {
             std::printf("[!] bad --skip list: %s\n", skipList.c_str());

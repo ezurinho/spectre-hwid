@@ -1544,7 +1544,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.91");
+    CHECK(std::string(versionString()) == "1.92");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -3779,7 +3779,7 @@ int main()
         for (const std::string& d : emptyDirs) CHECK(d.rfind("\\\\", 0) != 0);
 
         const auto regTargets = traceRegistryTargets();
-        CHECK(regTargets.size() == 31);
+        CHECK(regTargets.size() == 32);
         auto hasTarget = [&regTargets](const std::string& label, HKEY root, const std::wstring& path, TraceRegKind kind) {
             for (const TraceRegTarget& t : regTargets) {
                 if (label == t.label && t.root == root && path == t.path && t.kind == kind) return true;
@@ -3838,7 +3838,7 @@ int main()
         CHECK(hasDir("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\INetCache"));
 
         const auto regTargets = traceRegistryTargets();
-        CHECK(regTargets.size() == 31);
+        CHECK(regTargets.size() == 32);
         auto hasTarget = [&regTargets](const std::string& label, HKEY root, const std::wstring& path, TraceRegKind kind) {
             for (const TraceRegTarget& t : regTargets) {
                 if (label == t.label && t.root == root && path == t.path && t.kind == kind) return true;
@@ -3884,7 +3884,7 @@ int main()
         CHECK(hasDir("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\INetCache"));
 
         const auto regTargets = traceRegistryTargets();
-        CHECK(regTargets.size() == 31);
+        CHECK(regTargets.size() == 32);
         auto hasTarget = [&regTargets](const std::string& label, HKEY root, const std::wstring& path, TraceRegKind kind) {
             for (const TraceRegTarget& t : regTargets) {
                 if (label == t.label && t.root == root && path == t.path && t.kind == kind) return true;
@@ -4207,7 +4207,7 @@ int main()
         for (const std::string& d : emptyDirs) CHECK(d.rfind("\\\\", 0) != 0);
 
         const auto regTargets = traceRegistryTargets();
-        CHECK(regTargets.size() == 31);
+        CHECK(regTargets.size() == 32);
         auto hasTarget = [&regTargets](const std::string& label, HKEY root, const std::wstring& path, TraceRegKind kind) {
             for (const TraceRegTarget& t : regTargets) {
                 if (label == t.label && t.root == root && path == t.path && t.kind == kind) return true;
@@ -4564,6 +4564,151 @@ int main()
         CHECK(verifyDeviceClass("trace Storage history") == "other");
         CHECK(verifyDeviceClass("trace launcher web caches") == "other");
         CHECK(verifyDeviceClass("trace Roblox logs") == "other");
+    }
+
+    // 1.92: GDID Property names, machine LID, GDID logs, TokenBroker cache,
+    // game traces, InstallationID and --spoof --run.
+    {
+        CHECK(scanGdidProperties() >= 0);
+        CHECK(scanGdidNegativeCache() >= 0);
+        CHECK(scanGdidDeviceLogs() >= 0);
+        const std::string machineLid = readGdidMachineLid();
+        CHECK(machineLid.empty() || isGdidHex(machineLid));
+        const std::vector<std::string> props = gdidPropertyNames();
+        for (const std::string& name : props) CHECK(isGdidHex(name));
+
+        CHECK(runStartNote("C:\\Games\\game.exe").find("starting C:\\Games\\game.exe") != std::string::npos);
+        CHECK(runStartNote("C:\\Games\\game.exe").find("restore") != std::string::npos);
+        CHECK(runStartNote("").empty());
+        const std::string dryNote = runTargetNote("C:\\Games\\game.exe", true);
+        CHECK(dryNote.find("dry run") != std::string::npos);
+        CHECK(dryNote.find("C:\\Games\\game.exe") != std::string::npos);
+        CHECK(dryNote.find("restore") != std::string::npos);
+        const std::string realNote = runTargetNote("C:\\Games\\game.exe", false);
+        CHECK(realNote.find("exited") != std::string::npos);
+        CHECK(realNote.find("restoring") != std::string::npos);
+        CHECK(runTargetNote("", true).empty());
+        CHECK(runTargetNote("", false).empty());
+
+        auto hasPath = [](const std::vector<std::string>& list, const std::string& path) {
+            return std::find(list.begin(), list.end(), path) != list.end();
+        };
+        const auto launcher = launcherWebCacheDirs("C:\\Users\\me\\AppData\\Local", "C:\\Users\\me\\AppData\\Roaming");
+        CHECK(hasPath(launcher, "C:\\Users\\me\\AppData\\Local\\Riot Games\\Riot Client\\Logs"));
+        CHECK(hasPath(launcher, "C:\\Users\\me\\AppData\\Local\\Packages\\Microsoft.WindowsStore_8wekyb3d8bbwe\\LocalCache"));
+        CHECK(hasPath(launcher, "C:\\Users\\me\\AppData\\Local\\Packages\\Microsoft.WindowsStore_8wekyb3d8bbwe\\LocalState\\EBWebView"));
+        CHECK(hasPath(launcher, "C:\\Users\\me\\AppData\\Local\\Discord\\logs"));
+        CHECK(hasPath(launcher, "C:\\Users\\me\\AppData\\Roaming\\Discord\\logs"));
+        CHECK(hasPath(launcher, "C:\\Users\\me\\AppData\\Roaming\\Discord\\DawnGraphiteCache"));
+        CHECK(hasPath(launcher, "C:\\Users\\me\\AppData\\Roaming\\Discord\\DawnWebGPUCache"));
+        CHECK(hasPath(launcher, "C:\\Users\\me\\AppData\\Roaming\\Discord\\GrShaderCache"));
+        CHECK(hasPath(launcher, "C:\\Users\\me\\AppData\\Roaming\\Discord\\GPUPersistentCache"));
+        CHECK(hasPath(launcher, "C:\\Users\\me\\AppData\\Roaming\\Discord\\Service Worker"));
+        CHECK(!hasPath(launcher, "C:\\Users\\me\\AppData\\Roaming\\Discord\\IndexedDB"));
+        CHECK(!hasPath(launcher, "C:\\Users\\me\\AppData\\Roaming\\Discord\\Local Storage"));
+        CHECK(!hasPath(launcher, "C:\\Users\\me\\AppData\\Roaming\\Discord\\Network"));
+        CHECK(!hasPath(launcher, "C:\\Users\\me\\AppData\\Roaming\\Discord\\Crashpad"));
+
+        const auto dirs = traceDirTargets("C:\\Temp", "C:\\Users\\me\\AppData\\Local",
+            "C:\\Users\\me\\AppData\\Roaming", "C:\\ProgramData");
+        CHECK(hasPath(dirs, "C:\\Users\\me\\AppData\\Local\\Microsoft\\TokenBroker\\Cache"));
+        CHECK(hasPath(dirs, "C:\\Users\\me\\AppData\\Local\\Activision\\Call of Duty\\crash_reports"));
+        CHECK(hasPath(dirs, "C:\\Users\\me\\AppData\\Local\\Activision\\bootstrapper\\crash_reports"));
+        CHECK(!hasPath(dirs, "C:\\Users\\me\\AppData\\Local\\Activision\\Call of Duty\\players"));
+        CHECK(hasPath(dirs, "C:\\Users\\me\\AppData\\Local\\VALORANT\\Saved\\Logs"));
+        CHECK(hasPath(dirs, "C:\\Users\\me\\AppData\\Local\\VALORANT\\Saved\\Crashes"));
+        CHECK(hasPath(dirs, "C:\\Users\\me\\AppData\\Local\\EpicGamesLauncher\\Saved\\Crashes"));
+
+        bool hasNegativeCache = false;
+        for (const TraceRegTarget& target : traceRegistryTargets()) {
+            if (std::string(target.label) == "GDID negative cache"
+                && std::wstring(target.path) == L"SOFTWARE\\Microsoft\\IdentityCRL\\NegativeCache"
+                && target.kind == kTraceSubkeys) hasNegativeCache = true;
+        }
+        CHECK(hasNegativeCache);
+
+        CHECK(auditIsUserMode("registry GDID Property"));
+        CHECK(auditIsUserMode("registry GDID machine LID"));
+        CHECK(auditIsUserMode("registry InstallationID"));
+        CHECK(auditIsUserMode("trace GDID negative cache"));
+        CHECK(auditIsUserMode("trace GDID device logs"));
+        CHECK(auditIsUserMode("trace TokenBroker cache"));
+        CHECK(auditIsUserMode("trace Discord logs"));
+        CHECK(auditIsUserMode("trace Activision crashes"));
+        CHECK(auditIsUserMode("trace VALORANT logs"));
+        CHECK(auditIsUserMode("trace Epic crashes"));
+        CHECK(verifyDeviceClass("registry GDID Property") == "registry");
+        CHECK(verifyDeviceClass("registry GDID machine LID") == "registry");
+        CHECK(verifyDeviceClass("registry InstallationID") == "registry");
+        CHECK(verifyDeviceClass("trace GDID negative cache") == "other");
+        CHECK(verifyDeviceClass("trace GDID device logs") == "other");
+        CHECK(verifyDeviceClass("trace TokenBroker cache") == "other");
+        CHECK(verifyDeviceClass("trace Discord logs") == "other");
+        CHECK(verifyDeviceClass("trace Activision crashes") == "other");
+
+        CHECK(rootName(HKEY_USERS) == L"HKU");
+        CHECK(rootFromName(L"HKU") == HKEY_USERS);
+        CHECK(rootFromName(L"HKLM") == HKEY_LOCAL_MACHINE);
+        CHECK(rootFromName(L"HKCU") == HKEY_CURRENT_USER);
+        CHECK(rootFromName(L"HKCR") == HKEY_CLASSES_ROOT);
+        CHECK(rootFromName(L"unknown") == HKEY_LOCAL_MACHINE);
+
+        auto hasCode = [](const ConsistencyReport& report, const char* code) {
+            for (const ConsistencyFinding& f : report.findings) if (f.code == code) return true;
+            return false;
+        };
+        {
+            ConsistencyInput in;
+            in.entries.push_back(AuditEntry{ "registry GDID machine LID", "0018C0173E8C927D", true });
+            in.entries.push_back(AuditEntry{ "registry InstallationID", "9e05ec15-5d3a-491b-809b-c84c79c4c38c", true });
+            in.gdidProperties = { "00188018BE6EE081", "001840199DAE8D99" };
+            const ConsistencyReport ok = consistencyCheck(in);
+            CHECK(ok.clean());
+            CHECK(ok.checks == 3);
+            ConsistencyInput bad;
+            bad.entries.push_back(AuditEntry{ "registry GDID machine LID", "g:1234", true });
+            bad.entries.push_back(AuditEntry{ "registry InstallationID", "{9E05EC15-5D3A-491B-809B-C84C79C4C38C}", true });
+            bad.gdidProperties = { "00188018BE6EE081", "not-a-gdid" };
+            const ConsistencyReport report = consistencyCheck(bad);
+            CHECK(hasCode(report, "gdid-machine-lid-shape"));
+            CHECK(hasCode(report, "installation-id-shape"));
+            CHECK(hasCode(report, "gdid-property-shape"));
+        }
+
+        // Live renameRegValue test on a temp HKCU key (needs admin).
+        const std::wstring renameSub = L"Software\\SpectreTest192";
+        HKEY renameKey = nullptr;
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, renameSub.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS,
+                nullptr, &renameKey, nullptr) == ERROR_SUCCESS) {
+            const std::wstring oldName = L"001840199DAE8D99";
+            const std::wstring newName = L"0018ABCDEF123456";
+            const std::wstring payload = L"payload";
+            RegSetValueExW(renameKey, oldName.c_str(), 0, REG_SZ,
+                reinterpret_cast<const BYTE*>(payload.c_str()),
+                static_cast<DWORD>((payload.size() + 1) * sizeof(wchar_t)));
+            RegCloseKey(renameKey);
+            Backup renameBackup;
+            renameBackup.data = nlohmann::json::object();
+            renameBackup.data["registry"] = nlohmann::json::array();
+            DWORD type = 0;
+            std::vector<uint8_t> bytes;
+            CHECK(regRead(HKEY_CURRENT_USER, renameSub, oldName.c_str(), type, bytes));
+            CHECK(renameRegValue(renameBackup, HKEY_CURRENT_USER, renameSub, oldName, newName, type, bytes, true));
+            std::wstring text;
+            CHECK(regReadString(HKEY_CURRENT_USER, renameSub, oldName.c_str(), text));
+            CHECK(!regReadString(HKEY_CURRENT_USER, renameSub, newName.c_str(), text));
+            CHECK(renameRegValue(renameBackup, HKEY_CURRENT_USER, renameSub, oldName, newName, type, bytes, false));
+            CHECK(!regReadString(HKEY_CURRENT_USER, renameSub, oldName.c_str(), text));
+            CHECK(regReadString(HKEY_CURRENT_USER, renameSub, newName.c_str(), text));
+            CHECK(text == payload);
+            SpoofReport restoreReport;
+            restoreRegistry(renameBackup, restoreReport);
+            CHECK(restoreReport.ok());
+            CHECK(regReadString(HKEY_CURRENT_USER, renameSub, oldName.c_str(), text));
+            CHECK(text == payload);
+            CHECK(!regReadString(HKEY_CURRENT_USER, renameSub, newName.c_str(), text));
+            RegDeleteTreeW(HKEY_CURRENT_USER, renameSub.c_str());
+        }
     }
 
     restoreDataDir();

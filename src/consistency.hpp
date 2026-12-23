@@ -33,6 +33,7 @@ struct ConsistencyInput {
     std::vector<std::string> chids; // ComputerHardwareIds entries
     std::vector<NicMacInfo> nics;
     std::vector<EdidInfo> edids; // 1.77: monitor EDID cache entries
+    std::vector<std::string> gdidProperties; // 1.92: GDID Property value names
     std::string liveHostname;
     std::string tcpipHostname;
     std::string tcpipNvHostname;

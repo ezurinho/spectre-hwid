@@ -27,6 +27,7 @@ struct SpoofOptions {
     bool temporary = false; // 1.74: install a one-shot logon task that restores the backup
     bool edid = true;       // 1.77: monitor EDID serial in the registry cache
     bool force = false;     // 1.87: run even when an anti-cheat process or service is running
+    std::string runCommand; // 1.92: --run <exe>: start this app after the spoof, restore when it exits
 };
 
 struct SpoofReport {
@@ -38,6 +39,16 @@ struct SpoofReport {
 
 SpoofReport runSpoof(const SpoofOptions& options, Backup& backup);
 SpoofReport runRestore(Backup& backup);
+
+// 1.92: records the original value, then writes the new one. Tested.
+bool writeRegValue(Backup& backup, HKEY root, const std::wstring& path, const std::wstring& name,
+    DWORD type, const std::vector<uint8_t>& data, bool dryRun);
+// 1.92: renames a registry value keeping its type and data. Records the old
+// value and the new name so --restore puts both back. Tested.
+bool renameRegValue(Backup& backup, HKEY root, const std::wstring& path, const std::wstring& oldName,
+    const std::wstring& newName, DWORD type, const std::vector<uint8_t>& data, bool dryRun);
+// 1.92: writes the saved registry values back (type 0 deletes the value). Tested.
+void restoreRegistry(Backup& backup, SpoofReport& report);
 
 // 1.69: --restore --dry-run. Compares the backup with the current values and
 // reports what restore would change. Reads only, writes nothing.
@@ -202,6 +213,18 @@ std::string randomGdidLike(const std::string& old);
 // 1.91: count of DeviceId values under IdentityCRL\Immersive\production\Token.
 // Read-only.
 int scanGdidTokens();
+// 1.92: GDID Property value names (one value per GDID). Read-only.
+std::vector<std::string> gdidPropertyNames();
+int scanGdidProperties();
+// 1.92: machine GDID LID copy (HKEY_USERS .DEFAULT or S-1-5-18). Read-only.
+std::string readGdidMachineLid();
+// 1.92: count of GDID NegativeCache subkeys and DeviceIdentities log subkeys.
+// Read-only.
+int scanGdidNegativeCache();
+int scanGdidDeviceLogs();
+// 1.92: --spoof --run note lines. Pure, tested.
+std::string runStartNote(const std::string& command);
+std::string runTargetNote(const std::string& command, bool dryRun);
 
 // 1.90: trace event log channels that --clean --event-logs clears. Pure, tested.
 std::vector<std::wstring> eventLogTraceChannels();

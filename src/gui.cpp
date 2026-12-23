@@ -5323,7 +5323,7 @@ int renderGui(const std::string& dir)
         appendLog(state->log, "  + cleared boot logs, update logs, NVIDIA telemetry");
         appendLog(state->log, "  + cleared EAC registry traces, 7 launcher caches");
         appendLog(state->log, "  + cleared shader caches, WMI logs, ProgramData caches");
-        appendLog(state->log, "  + cleared old device history, event logs, scheduled locked traces");
+        appendLog(state->log, "  + cleared device history, GDID logs, event logs, locked traces");
         appendLog(state->log, "[i] identity seed 4f2a91c0e3b1d7a2 - stable");
         appendLog(state->log, "[i] original values saved to C:\\ProgramData\\Spectre\\backup.json");
         updateSummaryAndControls(hwnd, *state);
