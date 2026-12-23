@@ -94,6 +94,12 @@ std::string windowsBuildLabel(int major, int minor, int build, int ubr);
 // 1.74: "Windows 11 Pro" when the build is 22000+ and the registry still says
 // "Windows 10 ...". Pure, tested.
 std::string windowsEditionLabel(const std::string& productName, int build);
+// 1.75: "Windows 11 Pro 25H2" from ProductName, build and DisplayVersion.
+// Empty when ProductName is empty. Pure, tested.
+std::string windowsFullLabel(const std::string& productName, int build, const std::string& displayVersion);
+// 1.75: compare the registry "MM/DD/YYYY" BIOS date with the SMBIOS type 0
+// string, which can be "MM/DD/YYYY" or the older "MM/DD/YY". Pure, tested.
+bool biosDatesMatch(const std::string& registryDate, const std::string& smbiosDate);
 // 1.9: random hex string of `bytes` bytes, uppercase, no separators (EFI var ids, DUID blobs).
 std::string randomHexUpper(size_t bytes);                       // {XXXXXXXX-XXXX-4XXX-YXXX-XXXXXXXXXXXX} uppercase
 // 1.8: deterministic CHID derived from a serial: the same serial always yields

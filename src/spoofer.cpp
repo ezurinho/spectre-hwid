@@ -58,7 +58,8 @@ std::string macWithColons(const std::string& hex)
     return out;
 }
 
-void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
+void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& report,
+    const std::string& biosDate)
 {
     struct Entry {
         const wchar_t* path;
@@ -152,26 +153,15 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
     // Windows; a random date looks more native than a constant).
     // 1.16: with tuneBounds, keep the new date within +-3 years of the original
     // so a 2025 machine does not suddenly report a 2020 BIOS.
+    // 1.75: runSpoof builds the date once and passes the same text to the
+    // SMBIOS type 0 string, so WMI and the registry agree.
     {
         std::wstring dateText;
-        if (regReadString(HKEY_LOCAL_MACHINE, kSystemInformation, L"BIOSReleaseDate", dateText)) {
-            int origYear = 0, origMonth = 0, origDay = 0;
-            {
-                std::istringstream dateIn(utf8(dateText));
-                char slash1 = 0, slash2 = 0;
-                if (!(dateIn >> origMonth >> slash1 >> origDay >> slash2 >> origYear)
-                    || slash1 != '/' || slash2 != '/')
-                    origYear = 0;
-            }
-            char buf[16]{};
-            uint8_t r[2]{};
-            randomBytes(r, 2);
-            int year = 2020 + (r[0] % 6), month = 1 + (r[0] % 12), day = 1 + (r[1] % 28);
-            if (opt.tuneBounds) applyBoundsTune(origYear, origMonth, origDay, year, month, day);
-            std::snprintf(buf, sizeof(buf), "%02u/%02u/%04u", month, day, year);
+        if (regReadString(HKEY_LOCAL_MACHINE, kSystemInformation, L"BIOSReleaseDate", dateText)
+            && !biosDate.empty()) {
             if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kSystemInformation, L"BIOSReleaseDate", REG_SZ,
-                    stringBytes(widen(buf)), opt.dryRun))
-                report.applied.push_back(std::string("registry BIOSReleaseDate -> ") + buf);
+                    stringBytes(widen(biosDate)), opt.dryRun))
+                report.applied.push_back("registry BIOSReleaseDate -> " + biosDate);
             else
                 report.failed.push_back("registry BIOSReleaseDate: " + winError());
         }
@@ -248,7 +238,8 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
     }
 }
 
-void spoofSmbios(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
+void spoofSmbios(Backup& backup, const SpoofOptions& opt, SpoofReport& report,
+    const std::string& biosDate)
 {
     DWORD type = 0;
     std::vector<uint8_t> blob;
@@ -263,6 +254,7 @@ void spoofSmbios(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
     std::string message;
     SmbiosPatchOptions patchOptions;
     patchOptions.processorId = opt.smbiosProcessorId;
+    patchOptions.biosDate = biosDate; // 1.75: type 0 release date matches the registry mirror
     if (!patchSmbiosTableEx(patched, result, message, patchOptions)) {
         report.failed.push_back("smbios: " + message);
         return;
@@ -829,6 +821,23 @@ void applyBoundsTune(int originalYear, int originalMonth, int originalDay,
     (void)originalDay;
 }
 
+std::string randomBiosDate(const std::string& original, uint8_t r0, uint8_t r1, bool tuneBounds)
+{
+    int origYear = 0, origMonth = 0, origDay = 0;
+    {
+        std::istringstream dateIn(original);
+        char slash1 = 0, slash2 = 0;
+        if (!(dateIn >> origMonth >> slash1 >> origDay >> slash2 >> origYear)
+            || slash1 != '/' || slash2 != '/')
+            origYear = 0;
+    }
+    int year = 2020 + (r0 % 6), month = 1 + (r0 % 12), day = 1 + (r1 % 28);
+    if (tuneBounds) applyBoundsTune(origYear, origMonth, origDay, year, month, day);
+    char buf[16]{};
+    std::snprintf(buf, sizeof(buf), "%02d/%02d/%04d", month, day, year);
+    return buf;
+}
+
 SpoofReport runSpoof(const SpoofOptions& options, Backup& backup)
 {
     SpoofReport report;
@@ -850,10 +859,21 @@ SpoofReport runSpoof(const SpoofOptions& options, Backup& backup)
             static_cast<unsigned long long>(seed), created ? "new" : "reused");
         report.applied.push_back(line);
     }
-    if (options.registry) spoofRegistryIds(backup, options, report);
+    // 1.75: one new BIOS date for the registry mirror and the SMBIOS type 0
+    // string, so Win32_BIOS.ReleaseDate and BIOSReleaseDate agree.
+    std::string biosDate;
+    {
+        std::wstring dateText;
+        if (regReadString(HKEY_LOCAL_MACHINE, kSystemInformation, L"BIOSReleaseDate", dateText)) {
+            uint8_t r[2]{};
+            randomBytes(r, 2);
+            biosDate = randomBiosDate(utf8(dateText), r[0], r[1], options.tuneBounds);
+        }
+    }
+    if (options.registry) spoofRegistryIds(backup, options, report, biosDate);
     if (options.smbios) {
         const size_t failedBefore = report.failed.size();
-        spoofSmbios(backup, options, report);
+        spoofSmbios(backup, options, report, biosDate);
         // 1.3: regenerate CHIDs only when the SMBIOS patch itself succeeded, so
         // the cached list never points at a table that was left alone.
         if (report.failed.size() == failedBefore) {
@@ -1215,6 +1235,7 @@ void printIdentifiers()
     printValue("Setup Pid", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Setup", L"Pid");
     printValue("SQM MachineId", HKEY_LOCAL_MACHINE, kSqmClient, L"MachineId");
     printValue("WU SusClientId", HKEY_LOCAL_MACHINE, kWindowsUpdate, L"SusClientId");
+    printValue("BIOSReleaseDate", HKEY_LOCAL_MACHINE, kSystemInformation, L"BIOSReleaseDate"); // 1.75
     {
         DWORD type = 0;
         std::vector<uint8_t> raw;
@@ -1437,7 +1458,7 @@ std::vector<AuditEntry> collectAudit()
             std::memcpy(&length, blob.data() + 4, sizeof(length));
             const size_t tableEnd = (8 + static_cast<size_t>(length) < blob.size()) ? 8 + length : blob.size();
             size_t pos = 8;
-            std::string sysSerial, boardSerial, chassisSerial, uuidText, memSerial, memPart, oemStrings;
+            std::string sysSerial, boardSerial, chassisSerial, uuidText, memSerial, memPart, oemStrings, biosDate;
             int memCount = 0;
             while (pos + 4 <= tableEnd) {
                 const uint8_t stype = blob[pos];
@@ -1447,7 +1468,10 @@ std::vector<AuditEntry> collectAudit()
                 size_t scan = stringsStart;
                 while (scan + 1 < tableEnd && !(blob[scan] == 0 && blob[scan + 1] == 0)) ++scan;
                 const size_t next = (scan + 1 < tableEnd) ? scan + 2 : tableEnd;
-                if (stype == 1 && slen >= 0x19) {
+                if (stype == 0 && slen > 0x08) {
+                    // BIOS Information: 08 BIOS Release Date (string index).
+                    biosDate = smbiosString(blob, stringsStart, next, blob[pos + 0x08]);
+                } else if (stype == 1 && slen >= 0x19) {
                     sysSerial = smbiosString(blob, stringsStart, next, blob[pos + 0x07]);
                     const uint8_t* u = blob.data() + pos + 0x08;
                     char uuid[64]{};
@@ -1484,7 +1508,7 @@ std::vector<AuditEntry> collectAudit()
                         uint32_t fl = 0;
                         std::memcpy(&fl, fw.data() + 4, sizeof(fl));
                         const size_t fend = (8 + static_cast<size_t>(fl) < fw.size()) ? 8 + fl : fw.size();
-                        std::string fwUuid, fwSerial;
+                        std::string fwUuid, fwSerial, fwBiosDate;
                         size_t fp = 8;
                         while (fp + 4 <= fend) {
                             const uint8_t st = fw[fp], sl = fw[fp + 1];
@@ -1493,7 +1517,9 @@ std::vector<AuditEntry> collectAudit()
                             size_t scan = ss;
                             while (scan + 1 < fend && !(fw[scan] == 0 && fw[scan + 1] == 0)) ++scan;
                             const size_t nx = (scan + 1 < fend) ? scan + 2 : fend;
-                            if (st == 1 && sl >= 0x19) {
+                            if (st == 0 && sl > 0x08) {
+                                fwBiosDate = smbiosString(fw, ss, nx, fw[fp + 0x08]);
+                            } else if (st == 1 && sl >= 0x19) {
                                 fwSerial = smbiosString(fw, ss, nx, fw[fp + 0x07]);
                                 const uint8_t* u = fw.data() + fp + 0x08;
                                 char ub[64]{};
@@ -1508,6 +1534,7 @@ std::vector<AuditEntry> collectAudit()
                         }
                         addAuditEntry(out, "hw firmware SMBIOS UUID", fwUuid);
                         addAuditEntry(out, "hw firmware SMBIOS serial", fwSerial);
+                        addAuditEntry(out, "hw firmware BIOS date", fwBiosDate);
                         if (!fwUuid.empty() && !uuidText.empty() && fwUuid != uuidText)
                             addAuditEntry(out, "smbios cache vs firmware", "DIFFERS (cache " + uuidText + " vs fw " + fwUuid + ")");
                         else if (!fwUuid.empty() && fwUuid == uuidText)
@@ -1522,6 +1549,7 @@ std::vector<AuditEntry> collectAudit()
             addAuditEntry(out, "smbios Memory serial", memSerial);
             addAuditEntry(out, "smbios Memory part", memPart);
             addAuditEntry(out, "smbios OEM strings", oemStrings);
+            addAuditEntry(out, "smbios BIOS release date", biosDate);
         } else {
             addAuditEntry(out, "smbios System UUID", "");
             addAuditEntry(out, "smbios System serial", "");
@@ -1530,6 +1558,7 @@ std::vector<AuditEntry> collectAudit()
             addAuditEntry(out, "smbios Memory serial", "");
             addAuditEntry(out, "smbios Memory part", "");
             addAuditEntry(out, "smbios OEM strings", "");
+            addAuditEntry(out, "smbios BIOS release date", "");
         }
     }
 
@@ -1776,12 +1805,10 @@ std::vector<AuditEntry> collectAudit()
         if (!buildLabel.empty()) addAuditEntry(out, "hw Windows build", buildLabel);
         std::wstring productName;
         if (regReadString(HKEY_LOCAL_MACHINE, kCurrentVersion, L"ProductName", productName)) {
-            std::string edition = windowsEditionLabel(utf8(productName), build);
             std::wstring displayVersion;
-            if (regReadString(HKEY_LOCAL_MACHINE, kCurrentVersion, L"DisplayVersion", displayVersion)
-                && !displayVersion.empty())
-                edition += " " + utf8(displayVersion);
-            addAuditEntry(out, "hw OS edition", edition);
+            regReadString(HKEY_LOCAL_MACHINE, kCurrentVersion, L"DisplayVersion", displayVersion);
+            const std::string edition = windowsFullLabel(utf8(productName), build, utf8(displayVersion));
+            if (!edition.empty()) addAuditEntry(out, "hw OS edition", edition);
         }
     }
     return out;

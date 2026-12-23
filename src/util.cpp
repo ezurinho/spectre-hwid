@@ -422,6 +422,23 @@ std::string windowsEditionLabel(const std::string& productName, int build)
     return productName;
 }
 
+std::string windowsFullLabel(const std::string& productName, int build, const std::string& displayVersion)
+{
+    std::string edition = windowsEditionLabel(productName, build);
+    if (edition.empty()) return {};
+    if (!displayVersion.empty()) edition += " " + displayVersion;
+    return edition;
+}
+
+bool biosDatesMatch(const std::string& registryDate, const std::string& smbiosDate)
+{
+    if (registryDate.empty() || smbiosDate.empty()) return false;
+    if (registryDate == smbiosDate) return true;
+    if (registryDate.size() == 10 && smbiosDate.size() == 8)
+        return smbiosDate == registryDate.substr(0, 6) + registryDate.substr(8, 2);
+    return false;
+}
+
 // 1.71: pure shape checks for --consistency. They read text only, so the tests
 // can pin every rule without touching the registry or disk.
 bool isGuidText(const std::string& text, bool braced, bool upper, int requiredVersion)
@@ -2006,7 +2023,21 @@ std::vector<DoctorCheck> collectDoctorChecks()
     std::wstring product;
     const bool hasWindows = regReadString(HKEY_LOCAL_MACHINE,
         L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"ProductName", product);
-    add("windows", hasWindows, hasWindows ? utf8(product) : "version not readable");
+    std::string windowsLabel = hasWindows ? utf8(product) : "version not readable";
+    if (hasWindows) {
+        // 1.75: Windows 11 still says "Windows 10 Pro" in ProductName, so use
+        // the build number and DisplayVersion like --audit does.
+        std::wstring buildText, displayVersion;
+        int build = 0;
+        if (regReadString(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
+                L"CurrentBuildNumber", buildText))
+            build = std::atoi(utf8(buildText).c_str());
+        regReadString(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
+            L"DisplayVersion", displayVersion);
+        const std::string full = windowsFullLabel(utf8(product), build, utf8(displayVersion));
+        if (!full.empty()) windowsLabel = full;
+    }
+    add("windows", hasWindows, windowsLabel);
 
     const bool admin = isAdmin();
     add("elevated", admin, admin ? "yes" : "no (registry/SMBIOS/volume writes need elevation)");

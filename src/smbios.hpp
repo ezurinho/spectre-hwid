@@ -15,6 +15,7 @@ struct SmbiosPatchResult {
     int placeholdersSkipped = 0; // 1.8: vendor placeholder serials left alone ("Default string", ...)
     int memorySerialsPatched = 0; // 1.8: type 17 memory serial / part / asset strings
     int oemStringsPatched = 0;   // 1.8: type 11 OEM strings
+    int biosDatePatched = 0;     // 1.75: type 0 BIOS release date string
 };
 
 // Patches a raw SMBIOS table (the SMBiosData registry blob: the 8 byte
@@ -35,9 +36,15 @@ struct SmbiosPatchOptions {
     bool processorId = false;
     bool oemStrings = true;
     bool memory = true;
+    std::string biosDate; // 1.75: new "MM/DD/YYYY" for type 0; empty = leave alone
 };
 bool patchSmbiosTableEx(std::vector<uint8_t>& blob, SmbiosPatchResult& result,
     std::string& message, const SmbiosPatchOptions& options);
+
+// 1.75: new text for the SMBIOS type 0 BIOS release date string. The table
+// stores it as "MM/DD/YYYY" or the older "MM/DD/YY", so the replacement keeps
+// the same length. Empty when the original is not a date string. Pure, tested.
+std::string smbiosBiosDateReplacement(const std::string& original, const std::string& newDate);
 
 // 1.8: pure validator for a raw SMBIOS table (RawSMBIOSData blob). Checks the
 // header length fits, each structure length >= 4, double-NUL string sets inside

@@ -85,4 +85,9 @@ std::vector<uint8_t> randomDuids(size_t size);
 void applyBoundsTune(int originalYear, int originalMonth, int originalDay,
     int& year, int& month, int& day);
 
+// 1.75: new BIOS release date "MM/DD/YYYY" from two random bytes. Same range
+// as before (2020..2025); tuneBounds keeps it within +-3 years of the original.
+// Pure, tested.
+std::string randomBiosDate(const std::string& original, uint8_t r0, uint8_t r1, bool tuneBounds);
+
 } // namespace spectre
