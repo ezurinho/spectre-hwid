@@ -5224,6 +5224,9 @@ int renderGui(const std::string& dir)
         appendLog(state->log, "  + registry GPU UserModeDriverGUID");
         appendLog(state->log, "  + registry TPM AIK hash");
         appendLog(state->log, "  + registry DiskPeripheral id");
+        appendLog(state->log, "  + registry disk serial 1");
+        appendLog(state->log, "  + registry BIOS cache date");
+        appendLog(state->log, "  + registry HardwareConfig GUID");
         appendLog(state->log, "  + smbios System UUID");
         appendLog(state->log, "  + smbios System serial");
         appendLog(state->log, "  + smbios Baseboard serial");

@@ -61,6 +61,10 @@ public:
     void recordBootSector(const std::wstring& volume, uint32_t disk, uint64_t offset,
         const std::vector<uint8_t>& sector);
 
+    // 1.80: a subkey that was copied to a new name and removed (HardwareConfig).
+    bool hasRenamedKey(const std::wstring& from) const;
+    void recordRenamedKey(HKEY root, const std::wstring& from, const std::wstring& to);
+
     void recordHostname(const std::wstring& name);
     bool hasHostname() const;
 

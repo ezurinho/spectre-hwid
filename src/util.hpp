@@ -98,6 +98,15 @@ bool isDiskIdShape(const std::string& text);
 std::string randomDiskIdLike(const std::string& original);
 // 1.79: --clean summary line. dryRun says "would remove" instead of "removed".
 std::string cleanSummaryLine(int files, bool dryRun);
+// 1.80: disk serial cache shape "0025_3856_3190_CA9F." (hex groups joined by
+// underscores, trailing dot). Pure, tested.
+bool isDiskSerialShape(const std::string& text);
+// 1.80: new disk serial with the same group layout and letter case. Pure, tested.
+std::string randomDiskSerialLike(const std::string& original);
+// 1.80: SCSI VPD page 0x80 cache ("eui." + the serial hex digits). Replaces
+// the digits with newSerial (same length and case). False when the page does
+// not have that shape. Pure, tested.
+bool patchDeviceIdentifierPage(std::vector<uint8_t>& page, const std::string& newSerial);
 // 1.70: random CHID in the real Windows shape: uppercase UUID v5 in braces.
 std::string randomChid();
 // 1.70: count entries in a REG_MULTI_SZ ComputerHardwareIds value. Empty or

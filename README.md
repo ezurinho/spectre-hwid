@@ -1,8 +1,36 @@
 # spectre
 
-[![Download spectre 1.79](https://img.shields.io/badge/Download-v1.79-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.80](https://img.shields.io/badge/Download-v1.80-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.80 changes
+
+- **Disk serial cache.** `--spoof` now also changes the cached disk serial under
+  `HKLM\HARDWARE\DEVICEMAP\Scsi\Scsi Port <n>\Scsi Bus <n>\Target Id <n>\Logical Unit Id <n>`:
+  - `SerialNumber` (shape `0025_3856_3190_CA9F.`): new hex digits, same groups, separators
+    and letter case;
+  - `DeviceIdentifierPage` (the SCSI VPD page 0x80, `eui.` + the same hex digits): the digits
+    change with the serial, the 8-byte header stays.
+  EAC's driver reads this key (`SerialNumber`), so the cache now matches the spoofed disk.
+  This is a volatile cache (Windows rebuilds it at boot), so it is best effort. Backed up and
+  restored like the other values.
+- **BIOS date caches.** The new BIOS date is now also written into the two caches EAC reads:
+  `HKLM\HARDWARE\DESCRIPTION\System\BIOS\BIOSReleaseDate` and
+  `HKLM\SYSTEM\HardwareConfig\Current\BIOSReleaseDate`. Before, only the registry mirror and
+  the SMBIOS type 0 string changed, so EAC still saw the real date in these caches.
+- **HardwareConfig GUID.** Windows keeps the hardware profile under
+  `HKLM\SYSTEM\HardwareConfig\{GUID}` and points `LastConfig` at it. `--spoof` copies the
+  profile to a new GUID, removes the old key and moves `LastConfig` to the new name.
+  `--restore` moves the key back to the first name. The backup file now has a `renamed_keys`
+  list for this.
+- **Audit, list and consistency.** `--audit` shows `registry disk serial <n>`,
+  `registry BIOS cache date`, `registry HardwareConfig BIOS date` and
+  `registry HardwareConfig GUID`. `--list` shows `disk serial <n>`, `BIOS cache date`,
+  `HWConfig BIOS date` and `HWConfig GUID`. `--consistency` has new checks
+  `disk-serial-shape`, `bios-cache-date-mismatch`, `hwconfig-bios-date-mismatch` and
+  `hwconfig-guid-shape`.
+- **Tests.** 2661 checks, 0 failures. Renders at docs/renders/spectre-1.80-*.png.
 
 ## What 1.79 changes
 
@@ -847,6 +875,9 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 | `WindowsAIKHash` | `HKLM\SYSTEM\CurrentControlSet\Services\TPM\WMI` | same length random bytes when the value exists |
 | `RandomSeed` | `HKLM\SYSTEM\CurrentControlSet\Services\TPM\ODUID` | same length random bytes when the value exists |
 | DiskPeripheral id | `HKLM\HARDWARE\DESCRIPTION\System\MultifunctionAdapter\0\DiskController\0\DiskPeripheral\<n>\Identifier` | new 8 hex digits, suffix and case kept (`e80b8b8f-00000000-A`); volatile cache, best effort |
+| Disk serial cache | `HKLM\HARDWARE\DEVICEMAP\Scsi\Scsi Port <n>\Scsi Bus <n>\Target Id <n>\Logical Unit Id <n>` | `SerialNumber` gets new hex digits with the same groups and case (`0025_3856_3190_CA9F.`); `DeviceIdentifierPage` (`eui.` + the same digits) follows, header kept; volatile cache, best effort |
+| BIOS date caches | `HKLM\HARDWARE\DESCRIPTION\System\BIOS\BIOSReleaseDate`, `HKLM\SYSTEM\HardwareConfig\Current\BIOSReleaseDate` | same new date as the registry `BIOSReleaseDate` and the SMBIOS type 0 string |
+| HardwareConfig GUID | `HKLM\SYSTEM\HardwareConfig\{GUID}` + `LastConfig` | profile key copied to a new GUID, old key removed, `LastConfig` moved; `--restore` moves the key back |
 | Monitor EDID serial | `HKLM\SYSTEM\CurrentControlSet\Enum\DISPLAY\*\*\Device Parameters\EDID` | new numeric serial (`0x0C..0x0F`) and `0xFF` serial text (same shape), base block checksum fixed; timings and model stay |
 | `SusClientId` / `SusClientIdValidation` | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate` | new GUID when the value exists |
 | SMBIOS UUID | `HKLM\SYSTEM\CurrentControlSet\Services\mssmbios\Data\SMBiosData` | 16-byte version-4 UUID in place, SMBIOS byte order |
@@ -914,7 +945,7 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.79** (disk peripheral id, more trace cleanup, --clean --dry-run). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.80** (disk serial cache, BIOS date caches, HardwareConfig GUID, consistency checks). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 0/1/2/3/4/11/17), the validator,
   audit helpers, the HTML report, the auto-rotate task XML, the restore preview, the system
   volume guard, the CHID count parser, the hostname shape, UUID v4/v5 shape and vectors, MAC OUI
@@ -923,4 +954,4 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   against a throwaway `SPECTRE_DATA_DIR` under `%TEMP%`.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
 - Release assets are built by `.github/workflows/release.yml` on every `v*` tag: `spectre.exe`, `SHA256SUMS.txt` and the signed `SHA256SUMS.txt.sig`. The root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe`).
-- Test count: `build\spectre-tests.exe` prints `2571 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `2661 checks, 0 failures`.

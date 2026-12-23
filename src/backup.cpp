@@ -140,6 +140,8 @@ bool Backup::loadOrCreate()
     if (!data.contains("registry") || !data["registry"].is_array()) data["registry"] = nlohmann::json::array();
     if (!data.contains("boot_sectors") || !data["boot_sectors"].is_array())
         data["boot_sectors"] = nlohmann::json::array();
+    if (!data.contains("renamed_keys") || !data["renamed_keys"].is_array())
+        data["renamed_keys"] = nlohmann::json::array();
     if (!data.contains("created")) data["created"] = timestamp();
     return true;
 }
@@ -237,6 +239,28 @@ void Backup::recordRegistry(HKEY root, const std::wstring& subkey, const std::ws
         entry["data"] = hexEncode(bytes);
     }
     data["registry"].push_back(std::move(entry));
+}
+
+bool Backup::hasRenamedKey(const std::wstring& from) const
+{
+    if (!data.contains("renamed_keys") || !data["renamed_keys"].is_array()) return false;
+    const std::string fromText = utf8(from);
+    for (const auto& entry : data["renamed_keys"]) {
+        if (entry.value("from", "") == fromText) return true;
+    }
+    return false;
+}
+
+void Backup::recordRenamedKey(HKEY root, const std::wstring& from, const std::wstring& to)
+{
+    if (hasRenamedKey(from)) return;
+    if (!data.contains("renamed_keys") || !data["renamed_keys"].is_array())
+        data["renamed_keys"] = nlohmann::json::array();
+    data["renamed_keys"].push_back({
+        { "root", utf8(rootName(root)) },
+        { "from", utf8(from) },
+        { "to", utf8(to) }
+    });
 }
 
 bool Backup::hasBootSector(const std::wstring& volume) const
