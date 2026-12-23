@@ -1475,7 +1475,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.81");
+    CHECK(std::string(versionString()) == "1.82");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -3512,6 +3512,47 @@ int main()
         CHECK(auditIsUserMode("file MachineGuid.txt"));
         CHECK(verifyDeviceClass("registry HardwareCache disk serial") == "registry");
         CHECK(verifyDeviceClass("file MachineGuid.txt") == "file");
+    }
+
+    // 1.82: PowerShell history, setupapi logs, Explorer history traces.
+    {
+        const auto withAppData = traceFileTargets("C:\\Users\\me\\AppData\\Roaming");
+        CHECK(withAppData.size() == 4);
+        CHECK(withAppData[0].first == "PowerShell history");
+        CHECK(withAppData[0].second == "C:\\Users\\me\\AppData\\Roaming\\Microsoft\\Windows\\PowerShell\\PSReadLine\\ConsoleHost_history.txt");
+        CHECK(withAppData[1].first == "setupapi logs");
+        CHECK(withAppData[1].second == "C:\\Windows\\INF\\setupapi.dev.log");
+        CHECK(withAppData[2].first == "setupapi logs");
+        CHECK(withAppData[2].second == "C:\\Windows\\INF\\setupapi.setup.log");
+        CHECK(withAppData[3].first == "setupapi logs");
+        CHECK(withAppData[3].second == "C:\\Windows\\INF\\setupapi.app.log");
+        const auto noAppData = traceFileTargets("");
+        CHECK(noAppData.size() == 3);
+        CHECK(noAppData[0].first == "setupapi logs");
+        CHECK(traceFileTargets("C:\\short").size() == 3);
+
+        CHECK(auditIsUserMode("trace PowerShell history"));
+        CHECK(auditIsUserMode("trace setupapi log"));
+        CHECK(auditIsUserMode("trace WER machine reports"));
+        CHECK(auditIsUserMode("trace Compatibility Assistant"));
+        CHECK(auditIsUserMode("trace ShimCache"));
+        CHECK(auditIsUserMode("trace USN journal"));
+        CHECK(verifyDeviceClass("trace PowerShell history") == "other");
+        CHECK(verifyDeviceClass("trace USN journal") == "other");
+
+        std::vector<AuditEntry> traceEntries = {
+            AuditEntry{ "trace PowerShell history", "13977 bytes", true },
+            AuditEntry{ "trace setupapi log", "1 file", true },
+            AuditEntry{ "trace WER machine reports", "", false },
+            AuditEntry{ "trace Compatibility Assistant", "133 entries", true },
+            AuditEntry{ "trace ShimCache", "1234 bytes", true },
+            AuditEntry{ "trace USN journal", "active on C:", true },
+        };
+        const AuditCounts traceCounts = auditSummarize(traceEntries);
+        CHECK(traceCounts.present == 5);
+        CHECK(traceCounts.missing == 1);
+        CHECK(traceCounts.userMode == 6);
+        CHECK(traceCounts.hardware == 0);
     }
 
     restoreDataDir();

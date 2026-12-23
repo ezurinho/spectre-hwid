@@ -1,8 +1,27 @@
 # spectre
 
-[![Download spectre 1.81](https://img.shields.io/badge/Download-v1.81-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.82](https://img.shields.io/badge/Download-v1.82-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.82 changes
+
+- **More trace cleanup.** `--clean` and `--traces` now also clear:
+  - PowerShell command history (`%APPDATA%\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt`);
+  - SetupAPI device install logs (`C:\Windows\INF\setupapi.dev.log`, `setupapi.setup.log`,
+    `setupapi.app.log`);
+  - machine-wide WER reports (`C:\ProgramData\Microsoft\Windows\WER\ReportArchive` and
+    `ReportQueue`);
+  - Explorer usage history: `FeatureUsage` (`AppSwitched`, `AppLaunch`, `AppBadgeUpdated`,
+    `ShowJumpView`), `ComDlg32` (`CIDSizeMRU`, `LastVisitedPidlMRU`, `OpenSavePidlMRU`),
+    `TypedPaths` and `WordWheelQuery`.
+- **Audit.** `--audit` now lists the trace sources that `--clean` removes: `trace PowerShell
+  history`, `trace setupapi log`, `trace WER machine reports`, `trace Compatibility Assistant`,
+  `trace ShimCache` and `trace USN journal`.
+- **Dry run and help.** `--spoof --dry-run` names the new trace sources, and `--help` lists
+  them under `--clean`.
+- **GUI.** The demo log in the dialog shows the new trace cleanup line.
+- **Tests.** 2764 checks, 0 failures. Renders at docs/renders/spectre-1.82-*.png.
 
 ## What 1.81 changes
 
@@ -975,7 +994,7 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.81** (HardwareCache ids, MachineGuid.txt, WAT MachineId, trace cleanup, consistency checks). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.82** (PowerShell history, setupapi logs, WER reports, Explorer history traces, audit trace entries). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 0/1/2/3/4/11/17), the validator,
   audit helpers, the HTML report, the auto-rotate task XML, the restore preview, the system
   volume guard, the CHID count parser, the hostname shape, UUID v4/v5 shape and vectors, MAC OUI
@@ -984,4 +1003,4 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   against a throwaway `SPECTRE_DATA_DIR` under `%TEMP%`.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
 - Release assets are built by `.github/workflows/release.yml` on every `v*` tag: `spectre.exe`, `SHA256SUMS.txt` and the signed `SHA256SUMS.txt.sig`. The root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe`).
-- Test count: `build\spectre-tests.exe` prints `2740 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `2764 checks, 0 failures`.

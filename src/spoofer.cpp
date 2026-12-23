@@ -1599,7 +1599,7 @@ SpoofReport runSpoof(const SpoofOptions& options, Backup& backup)
     // 1.3: a dry run must be side-effect free: trace cleaning is skipped and
     // only reported (research P0).
     if (options.traces && options.dryRun) {
-        report.applied.push_back("traces: would clean temp, prefetch, DNS/ARP, RDP MRU and shell history (dry run)");
+        report.applied.push_back("traces: would clean temp, prefetch, DNS/ARP, shell history, setupapi logs, Explorer history and USN journal (dry run)");
     } else if (options.traces) {
         std::vector<std::string> notes;
         const int removed = cleanTraces(notes);
@@ -2724,6 +2724,9 @@ std::vector<AuditEntry> collectAudit()
             { "trace Fortnite crashes", local + L"\\FortniteGame\\Saved\\Crashes" },
             { "trace Fortnite webcache", local + L"\\FortniteGame\\Saved\\WebCache" },
             { "trace Epic device id cache", local + L"\\EpicGamesLauncher\\Saved\\DeviceIdCache" },
+            { "trace PowerShell history", appdata + L"\\Microsoft\\Windows\\PowerShell\\PSReadLine\\ConsoleHost_history.txt" },
+            { "trace setupapi log", L"C:\\Windows\\INF\\setupapi.dev.log" },
+            { "trace WER machine reports", L"C:\\ProgramData\\Microsoft\\Windows\\WER\\ReportArchive" },
         };
         for (const DirProbe& probe : dirs) {
             if (probe.path.size() <= 12) continue;
@@ -2740,7 +2743,40 @@ std::vector<AuditEntry> collectAudit()
             } else {
                 files = 1;
             }
-            addAuditEntry(out, probe.label, files > 0 ? std::to_string(files) + " files" : "");
+            addAuditEntry(out, probe.label, files > 0 ? std::to_string(files) + (files == 1 ? " file" : " files") : "");
+        }
+        // 1.82: registry trace sources that --clean removes.
+        {
+            auto countValues = [](HKEY root, const wchar_t* path) {
+                HKEY key = nullptr;
+                int count = 0;
+                if (RegOpenKeyExW(root, path, 0, KEY_READ, &key) == ERROR_SUCCESS) {
+                    for (DWORD index = 0;; ++index) {
+                        wchar_t name[512]{};
+                        DWORD length = 512;
+                        if (RegEnumValueW(key, index, name, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+                        ++count;
+                    }
+                    RegCloseKey(key);
+                }
+                return count;
+            };
+            const int compat = countValues(HKEY_CURRENT_USER,
+                L"Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Compatibility Assistant\\Store");
+            addAuditEntry(out, "trace Compatibility Assistant", compat > 0 ? std::to_string(compat) + " entries" : "");
+            DWORD type = 0;
+            std::vector<uint8_t> blob;
+            if (regRead(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\AppCompatCache",
+                    L"AppCompatCache", type, blob) && !blob.empty())
+                addAuditEntry(out, "trace ShimCache", std::to_string(blob.size()) + " bytes");
+            else
+                addAuditEntry(out, "trace ShimCache", "");
+            std::string usnError;
+            const wchar_t sys = systemVolumeLetter();
+            if (deleteUsnJournal(sys, true, usnError))
+                addAuditEntry(out, "trace USN journal", std::string("active on ") + static_cast<char>(sys) + ":");
+            else
+                addAuditEntry(out, "trace USN journal", "");
         }
     }
 
@@ -2874,6 +2910,17 @@ int cleanLauncherCaches(std::vector<std::string>& notes, bool dryRun)
     return removed;
 }
 
+std::vector<std::pair<std::string, std::string>> traceFileTargets(const std::string& appdata)
+{
+    std::vector<std::pair<std::string, std::string>> files;
+    if (appdata.size() > 10)
+        files.push_back({ "PowerShell history", appdata + "\\Microsoft\\Windows\\PowerShell\\PSReadLine\\ConsoleHost_history.txt" });
+    files.push_back({ "setupapi logs", "C:\\Windows\\INF\\setupapi.dev.log" });
+    files.push_back({ "setupapi logs", "C:\\Windows\\INF\\setupapi.setup.log" });
+    files.push_back({ "setupapi logs", "C:\\Windows\\INF\\setupapi.app.log" });
+    return files;
+}
+
 int cleanTraces(std::vector<std::string>& notes, bool dryRun)
 {
     std::vector<std::string> dirs;
@@ -2906,6 +2953,9 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun)
     if (!programData.empty() && programData.size() > 5) {
         dirs.push_back(programData + "\\Epic\\EpicGamesLauncher\\Data\\Logs");
         dirs.push_back(programData + "\\Epic\\EasyAntiCheat\\Logs");
+        // 1.82: machine-wide WER reports (crash dumps with machine ids).
+        dirs.push_back(programData + "\\Microsoft\\Windows\\WER\\ReportArchive");
+        dirs.push_back(programData + "\\Microsoft\\Windows\\WER\\ReportQueue");
     }
     // 1.79: TEMP and LOCALAPPDATA\Temp are often the same folder; count it once.
     {
@@ -2957,6 +3007,28 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun)
             }
             if (inDir > 0) notes.push_back("thumbnail cache: " + std::to_string(inDir) + " files");
             removed += inDir;
+        }
+    }
+
+    // 1.82: PowerShell command history and SetupAPI device install logs.
+    // Both list programs and devices the user touched.
+    {
+        const std::string appdata = envPath(L"APPDATA");
+        const auto files = traceFileTargets(appdata);
+        for (const char* label : { "PowerShell history", "setupapi logs" }) {
+            int count = 0;
+            for (const auto& file : files) {
+                if (file.first != label) continue;
+                std::error_code ec;
+                const std::filesystem::path path = std::filesystem::path(widen(file.second));
+                if (!std::filesystem::is_regular_file(path, ec)) continue;
+                if (!dryRun && !std::filesystem::remove(path, ec)) continue;
+                ++count;
+            }
+            if (count > 0) {
+                notes.push_back(std::string(label) + ": " + std::to_string(count) + (count == 1 ? " file" : " files"));
+                removed += count;
+            }
         }
     }
 
@@ -3075,6 +3147,38 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun)
             if (entries > 0)
                 notes.push_back(std::string(s.label) + ": " + std::to_string(entries) + " entries");
         }
+    }
+
+    // 1.82: Explorer usage history: program launch counts, file dialog MRU,
+    // typed paths and search box history.
+    {
+        struct ClearTarget { const char* label; const wchar_t* path; };
+        const ClearTarget valueTargets[] = {
+            { "FeatureUsage AppSwitched", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FeatureUsage\\AppSwitched" },
+            { "FeatureUsage AppLaunch", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FeatureUsage\\AppLaunch" },
+            { "FeatureUsage AppBadgeUpdated", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FeatureUsage\\AppBadgeUpdated" },
+            { "FeatureUsage ShowJumpView", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FeatureUsage\\ShowJumpView" },
+            { "TypedPaths", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\TypedPaths" },
+        };
+        for (const ClearTarget& target : valueTargets) {
+            const int entries = clearAllValues(HKEY_CURRENT_USER, target.path, dryRun);
+            if (entries > 0)
+                notes.push_back(std::string(target.label) + ": " + std::to_string(entries) + " entries");
+        }
+        const ClearTarget mruTargets[] = {
+            { "ComDlg32 CIDSizeMRU", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32\\CIDSizeMRU" },
+            { "ComDlg32 LastVisitedPidlMRU", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32\\LastVisitedPidlMRU" },
+            { "WordWheelQuery", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\WordWheelQuery" },
+        };
+        for (const ClearTarget& target : mruTargets) {
+            const int entries = clearMruValues(HKEY_CURRENT_USER, target.path, dryRun);
+            if (entries > 0)
+                notes.push_back(std::string(target.label) + ": " + std::to_string(entries) + " entries");
+        }
+        const int openSave = deleteKeyTree(HKEY_CURRENT_USER,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32\\OpenSavePidlMRU", dryRun);
+        if (openSave > 0)
+            notes.push_back("ComDlg32 OpenSavePidlMRU: " + std::to_string(openSave) + " entries");
     }
 
     // 1.81: ShimCache (AppCompatCache): one blob of programs that ran. Windows

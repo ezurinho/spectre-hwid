@@ -74,6 +74,10 @@ std::vector<AuditEntry> collectAudit();
 // 1.79: dryRun counts what would be removed and deletes nothing.
 int cleanTraces(std::vector<std::string>& notes, bool dryRun = false);
 
+// 1.82: files that --clean removes: PowerShell history and setupapi logs.
+// Each entry is { label, path }. Pure, tested.
+std::vector<std::pair<std::string, std::string>> traceFileTargets(const std::string& appdata);
+
 // 1.9: clears game launcher caches (Ubisoft, Riot, Epic, Discord, Xbox) that
 // cache machine ids. Returns files removed; notes gets one line per entry.
 // 1.79: dryRun counts what would be removed and deletes nothing.
