@@ -284,6 +284,17 @@ std::vector<std::string> traceDirTargets(const std::string& temp, const std::str
 std::string localLowFromLocal(const std::string& localAppData);
 // 1.94: Fortnite Saved\webcache* folders (webcache_7727 and WebCache). Read-only. Tested.
 std::vector<std::string> fortniteWebCacheDirs(const std::string& savedDir);
+// 1.95: Epic Games Launcher Saved\DeviceIdCache* folders. Read-only. Tested.
+std::vector<std::string> epicDeviceIdCacheDirs(const std::string& localAppData);
+// 1.95: Epic Games Launcher Saved\webcache* folders. Read-only. Tested.
+std::vector<std::string> epicWebCacheDirs(const std::string& localAppData);
+// 1.95: Xbox package cache folders (GamingServices, Game Bar overlay, Xbox app). Pure, tested.
+std::vector<std::string> xboxCacheDirs(const std::string& localAppData);
+// 1.95: Battle.net Agent log folders under ProgramData. Read-only. Tested.
+std::vector<std::string> battleNetAgentLogDirs(const std::string& programData);
+// 1.95: Windows Diagnosis store files (EventStore.db* and events*.rbs) under
+// ProgramData\Microsoft\Diagnosis. Read-only. Tested.
+std::vector<std::string> diagnosisStoreFiles(const std::string& programData);
 // 1.94: Activision crash_reports folders under LocalAppData\Activision. Read-only. Tested.
 std::vector<std::string> activisionCrashDirs(const std::string& localAppData);
 // 1.94: anti-cheat trace folders (EAC, BattlEye, Vanguard, EA AC, Fortnite,

@@ -1,8 +1,61 @@
 # spectre
 
-[![Download spectre 1.94](https://img.shields.io/badge/Download-v1.94-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.95](https://img.shields.io/badge/Download-v1.95-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.95 changes
+
+- **Xbox Live Device ID.** `--spoof` now rotates
+  `HKLM\SOFTWARE\Microsoft\XboxLive\DeviceId` (16 uppercase hex digits that start
+  with F, same shape kept). `--list` shows `XboxLive DeviceId`, `--audit` adds
+  `registry XboxLive DeviceId` and `--consistency` adds
+  `xboxlive-deviceid-shape`. A missing value or a different shape is skipped and
+  reported.
+- **Xbox caches.** `--clean` and `--traces` now clear the Xbox package caches:
+  `Microsoft.GamingServices` `LocalCache`, `LocalState\EBWebView` and
+  `LocalState\Logs`, `Microsoft.XboxGamingOverlay` `AC`, `LocalState\Logs` and
+  `LocalState\DiagOutputDir`, `Microsoft.GamingApp` `AC` and
+  `C:\ProgramData\Microsoft\XboxLive\NSALCache` (249 files, about 25 MB on this
+  PC). The Xbox WebView cache keeps a copy of the Xbox Network Device ID.
+  `--audit` adds `trace Xbox caches`.
+- **Epic and Fortnite caches.** `--clean` and `--traces` now clear Epic
+  `Saved\DeviceIdCache*` (fixes the cache that `--audit` counted before but
+  `--clean` did not remove), `Saved\webcache*`, `Saved\HardwareSurvey`,
+  `Saved\Config\CrashReportClient`, `HiddenWebhelperCache`,
+  `C:\ProgramData\Epic\SocialBackendCache`, Fortnite
+  `Saved\Config\CrashReportClient` (7 files on this PC) and standalone Unreal
+  `CrashReportClient\Saved\Logs` (71 files, 0.8 MB). `--audit` adds
+  `trace Epic caches`, `trace Fortnite config` and
+  `trace CrashReportClient logs`; `trace Epic device id cache` now uses the same
+  scan.
+- **EA Javelin crash dumps.** `--clean`, `--traces` and `--clean --only anticheat`
+  now clear `C:\ProgramData\eaanticheat\Crashdumps` and
+  `%APPDATA%\EAAntiCheat.Installer.Tool`. `--audit` adds `trace EA AC crashes`
+  and counts the installer tool in `trace EA AC cache`.
+- **OneDrive, Battle.net and Windows Diagnosis traces.** `--clean` and `--traces`
+  now clear `%LOCALAPPDATA%\Microsoft\OneDrive\logs`, `...\setup\logs`,
+  `C:\Windows\System32\LogFiles\CloudFiles`,
+  `C:\ProgramData\Battle.net\Agent\Logs` plus `Agent.*\Logs` (24 files, 8.3 MB),
+  `%APPDATA%\Battle.net\Telemetry` and `%LOCALAPPDATA%\Battle.net\Telemetry`, and
+  the top-level Windows Diagnosis store files `EventStore.db*` and `events*.rbs`
+  (5 files, 32 MB). `--audit` adds `trace OneDrive logs`, `trace Battle.net logs`
+  and `trace Diagnosis store`.
+- **SysWOW64 Cryptnet cache.** `--clean` and `--traces` now clear the 32-bit
+  `SysWOW64\config\systemprofile\AppData\LocalLow\Microsoft\CryptnetUrlCache`
+  (12 more files on this PC). `trace Cryptnet cache` now counts 1,170 files (was
+  1,158).
+- **Audit and consistency.** `--audit` now has 200 entries (was 191): present 157,
+  missing 43, user-mode 191, hardware 9, realism 72/100. `--consistency` now runs
+  46 checks (was 45), still 5 issues and 2 notes on this PC. `--clean --dry-run
+  --only anticheat` now counts 637 files (was 310), `--only files` counts 92,690
+  files, `--only caches` counts 38,656 files (was 38,062) and the full
+  `--clean --dry-run` counts 131,257 files.
+- **GUI.** The demo log adds `registry XboxLive DeviceId` and new lines for the
+  1.95 caches (48 lines).
+- **Research.** `docs/TRACE-RESEARCH.md` has the round 25 sources and what is
+  left out.
+- **Tests.** 3854 checks, 0 failures. Renders at docs/renders/spectre-1.95-*.png.
 
 ## What 1.94 changes
 

@@ -569,6 +569,24 @@ std::string guidTextLike(const std::string& plainGuid, const std::string& origin
     return out;
 }
 
+bool isXboxDeviceId(const std::string& text)
+{
+    if (text.size() != 16 || text[0] != 'F') return false;
+    for (char c : text) {
+        const bool hex = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F');
+        if (!hex) return false;
+    }
+    return true;
+}
+
+std::string randomXboxDeviceId(const std::string& original)
+{
+    if (!isXboxDeviceId(original)) return {};
+    std::string out = "F" + randomHexUpper(8).substr(0, 15);
+    if (out == original) out[15] = out[15] == '0' ? '1' : '0';
+    return out;
+}
+
 std::string randomTextLike(const std::string& original)
 {
     if (original.empty()) return {};

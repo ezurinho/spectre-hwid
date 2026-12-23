@@ -48,6 +48,7 @@ const wchar_t* kIdentityToken = L"SOFTWARE\\Microsoft\\IdentityCRL\\Immersive\\p
 const wchar_t* kIdentityProperty = L"SOFTWARE\\Microsoft\\IdentityCRL\\Immersive\\production\\Property"; // 1.92
 const wchar_t* kTcpip = L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters";
 const wchar_t* kDeveloperTools = L"SOFTWARE\\Microsoft\\DeveloperTools"; // 1.94
+const wchar_t* kXboxLive = L"SOFTWARE\\Microsoft\\XboxLive"; // 1.95
 const wchar_t* kOneDrive = L"SOFTWARE\\Microsoft\\OneDrive"; // 1.94
 const wchar_t* kOneDriveQos = L"SOFTWARE\\Microsoft\\OneDrive\\QoS"; // 1.94
 struct OneDriveIdTarget { const wchar_t* path; const wchar_t* name; };
@@ -738,6 +739,24 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
             report.applied.push_back("registry OneDrive ids -> " + std::to_string(otherChanged) + " value(s)");
         else if (present == 0)
             report.skipped.push_back("OneDrive ids: not present");
+    }
+    // 1.95: Xbox Network Device ID (HKLM). 16 uppercase hex digits that start
+    // with F. Missing or different shapes are skipped and reported.
+    {
+        std::wstring value;
+        if (regReadString(HKEY_LOCAL_MACHINE, kXboxLive, L"DeviceId", value)) {
+            const std::string next = randomXboxDeviceId(utf8(value));
+            if (next.empty()) {
+                report.skipped.push_back("XboxLive DeviceId: shape kept");
+            } else if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kXboxLive, L"DeviceId", REG_SZ,
+                    stringBytes(widen(next)), opt.dryRun)) {
+                report.applied.push_back("registry XboxLive DeviceId -> " + next);
+            } else {
+                report.failed.push_back("registry XboxLive DeviceId: " + winError());
+            }
+        } else {
+            report.skipped.push_back("XboxLive DeviceId: not present");
+        }
     }
     // 1.81: Windows Activation Technologies MachineId (EAC GetMachineId reads
     // it). Only exists on Windows 10 and older builds; new text with the same
@@ -1846,7 +1865,7 @@ SpoofReport runSpoof(const SpoofOptions& options, Backup& backup)
     // 1.3: a dry run must be side-effect free: trace cleaning is skipped and
     // only reported (research P0).
     if (options.traces && options.dryRun) {
-        report.applied.push_back("traces: would clean temp, prefetch, DNS/ARP, shell history, setupapi logs, Explorer history, jump lists, MuiCache, ShellBags, boot logs, update logs, WDI, USO, Delivery Optimization, WinSAT, NVIDIA telemetry, shader caches, WMI logs, Recycle Bin, Taskband, Search history, GameDVR, AppCompatFlags Layers, EAC registry, EAC/BattlEye/Vanguard logs, EA AC cache, EAC roaming cache, Cryptnet cache, Fortnite webcache, PCA logs, Windows Update id, SoftwareDistribution cache, launcher caches, browser caches and USN journal (dry run)");
+        report.applied.push_back("traces: would clean temp, prefetch, DNS/ARP, shell history, setupapi logs, Explorer history, jump lists, MuiCache, ShellBags, boot logs, update logs, WDI, USO, Delivery Optimization, WinSAT, NVIDIA telemetry, shader caches, WMI logs, Recycle Bin, Taskband, Search history, GameDVR, AppCompatFlags Layers, EAC registry, EAC/BattlEye/Vanguard logs, EA AC cache and crash dumps, EAC roaming cache, Cryptnet cache, Fortnite webcache and crash config, Epic device id cache and web caches, Xbox caches, CrashReportClient logs, OneDrive and Battle.net Agent logs, Diagnosis store, PCA logs, Windows Update id, SoftwareDistribution cache, launcher caches, browser caches and USN journal (dry run)");
     } else if (options.traces) {
         std::vector<std::string> notes;
         const int removed = cleanTraces(notes);
@@ -2423,6 +2442,8 @@ void printIdentifiers()
     // 1.94: Developer Tools device id and the OneDrive copy of MachineGuid.
     printValue("DevTools deviceid", HKEY_CURRENT_USER, kDeveloperTools, L"deviceid");
     printValue("OneDrive MachineGuid", HKEY_CURRENT_USER, kOneDrive, L"MachineGuidCollection");
+    // 1.95: Xbox Network Device ID.
+    printValue("XboxLive DeviceId", HKEY_LOCAL_MACHINE, kXboxLive, L"DeviceId");
     printValue("WAT MachineId", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows Activation Technologies\\AdminObject\\Store", L"MachineId");
     {
         std::vector<uint8_t> bytes;
@@ -2843,6 +2864,8 @@ std::vector<AuditEntry> collectAudit()
         }
         addAuditEntry(out, "registry OneDrive ids", oneDriveIds > 0 ? std::to_string(oneDriveIds) + " value(s)" : "");
     }
+    // 1.95: Xbox Network Device ID.
+    regString("registry XboxLive DeviceId", HKEY_LOCAL_MACHINE, kXboxLive, L"DeviceId");
     regString("registry WAT MachineId", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows Activation Technologies\\AdminObject\\Store", L"MachineId");
     {
         std::vector<uint8_t> bytes;
@@ -3278,17 +3301,16 @@ std::vector<AuditEntry> collectAudit()
         struct DirProbe { const char* label; std::wstring path; };
         const std::wstring local = envDir(L"LOCALAPPDATA");
         const std::wstring appdata = envDir(L"APPDATA");
+        const std::wstring programData = envDir(L"ProgramData");
         std::vector<DirProbe> dirs = {
             { "trace EAC logs", L"C:\\ProgramData\\Epic\\EasyAntiCheat\\Logs" },
             { "trace Fortnite logs", local + L"\\FortniteGame\\Saved\\Logs" },
             { "trace Fortnite crashes", local + L"\\FortniteGame\\Saved\\Crashes" },
-            // 1.94: EA Javelin cache, EAC roaming cache and PCA launch logs.
-            { "trace EA AC cache", appdata + L"\\EA\\AC" },
+            // 1.94: EAC roaming cache and PCA launch logs.
             { "trace EAC roaming cache", appdata + L"\\EasyAntiCheat" },
             { "trace PCA logs", L"C:\\Windows\\appcompat\\pca" },
             // 1.91: Roblox client logs.
             { "trace Roblox logs", local + L"\\Roblox\\logs" },
-            { "trace Epic device id cache", local + L"\\EpicGamesLauncher\\Saved\\DeviceIdCache" },
             // 1.92: TokenBroker cache, Discord logs and Epic crash reports.
             { "trace TokenBroker cache", local + L"\\Microsoft\\TokenBroker\\Cache" },
             { "trace Discord logs", appdata + L"\\Discord\\logs" },
@@ -3391,7 +3413,63 @@ std::vector<AuditEntry> collectAudit()
             addCount(cryptnet, countFilesIn(L"C:\\Windows\\System32\\config\\systemprofile\\AppData\\LocalLow\\Microsoft\\CryptnetUrlCache"));
             addCount(cryptnet, countFilesIn(L"C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\LocalLow\\Microsoft\\CryptnetUrlCache"));
             addCount(cryptnet, countFilesIn(L"C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\LocalLow\\Microsoft\\CryptnetUrlCache"));
+            // 1.95: SysWOW64 Cryptnet cache.
+            addCount(cryptnet, countFilesIn(L"C:\\Windows\\SysWOW64\\config\\systemprofile\\AppData\\LocalLow\\Microsoft\\CryptnetUrlCache"));
             addAuditEntry(out, "trace Cryptnet cache", fileCountText(cryptnet));
+            // 1.95: EA Javelin cache + installer tool and crash dumps.
+            int eaAc = 0;
+            addCount(eaAc, countFilesIn(appdata + L"\\EA\\AC"));
+            addCount(eaAc, countFilesIn(appdata + L"\\EAAntiCheat.Installer.Tool"));
+            addAuditEntry(out, "trace EA AC cache", fileCountText(eaAc));
+            int eaCrashes = 0;
+            addCount(eaCrashes, countFilesIn(L"C:\\ProgramData\\eaanticheat\\Crashdumps"));
+            addAuditEntry(out, "trace EA AC crashes", fileCountText(eaCrashes));
+            // 1.95: Epic device id cache (scan), Epic caches, Fortnite crash config,
+            // CrashReportClient logs, Xbox caches, OneDrive logs, Battle.net Agent
+            // logs and the Diagnosis store.
+            int epicDevice = 0;
+            for (const std::string& dir : epicDeviceIdCacheDirs(utf8(local)))
+                addCount(epicDevice, countFilesIn(widen(dir)));
+            addAuditEntry(out, "trace Epic device id cache", fileCountText(epicDevice));
+            int epicCache = 0;
+            for (const std::string& dir : epicWebCacheDirs(utf8(local)))
+                addCount(epicCache, countFilesIn(widen(dir)));
+            addCount(epicCache, countFilesIn(local + L"\\EpicGamesLauncher\\Saved\\HardwareSurvey"));
+            addCount(epicCache, countFilesIn(local + L"\\EpicGamesLauncher\\Saved\\Config\\CrashReportClient"));
+            addCount(epicCache, countFilesIn(local + L"\\EpicGamesLauncher\\HiddenWebhelperCache"));
+            addCount(epicCache, countFilesIn(L"C:\\ProgramData\\Epic\\SocialBackendCache"));
+            addAuditEntry(out, "trace Epic caches", fileCountText(epicCache));
+            int fortniteConfig = 0;
+            addCount(fortniteConfig, countFilesIn(local + L"\\FortniteGame\\Saved\\Config\\CrashReportClient"));
+            addAuditEntry(out, "trace Fortnite config", fileCountText(fortniteConfig));
+            int crashReportClient = 0;
+            addCount(crashReportClient, countFilesIn(local + L"\\CrashReportClient\\Saved\\Logs"));
+            addAuditEntry(out, "trace CrashReportClient logs", fileCountText(crashReportClient));
+            int xbox = 0;
+            for (const std::string& dir : xboxCacheDirs(utf8(local)))
+                addCount(xbox, countFilesIn(widen(dir)));
+            addCount(xbox, countFilesIn(L"C:\\ProgramData\\Microsoft\\XboxLive\\NSALCache"));
+            addAuditEntry(out, "trace Xbox caches", fileCountText(xbox));
+            int oneDriveLogs = 0;
+            addCount(oneDriveLogs, countFilesIn(local + L"\\Microsoft\\OneDrive\\logs"));
+            addCount(oneDriveLogs, countFilesIn(local + L"\\Microsoft\\OneDrive\\setup\\logs"));
+            addCount(oneDriveLogs, countFilesIn(L"C:\\Windows\\System32\\LogFiles\\CloudFiles"));
+            addAuditEntry(out, "trace OneDrive logs", fileCountText(oneDriveLogs));
+            int battleLogs = 0;
+            for (const std::string& dir : battleNetAgentLogDirs(utf8(programData)))
+                addCount(battleLogs, countFilesIn(widen(dir)));
+            addAuditEntry(out, "trace Battle.net logs", fileCountText(battleLogs));
+            int diagFiles = 0;
+            uint64_t diagBytes = 0;
+            for (const std::string& file : diagnosisStoreFiles(utf8(programData))) {
+                std::error_code fileEc;
+                if (!std::filesystem::is_regular_file(std::filesystem::path(widen(file)), fileEc)) continue;
+                ++diagFiles;
+                std::error_code sizeEc;
+                const auto fileBytes = std::filesystem::file_size(std::filesystem::path(widen(file)), sizeEc);
+                if (!sizeEc) diagBytes += fileBytes;
+            }
+            addAuditEntry(out, "trace Diagnosis store", traceSizeText(diagFiles, diagBytes));
         }
         // 1.84: NVIDIA telemetry, service profile traces and the Recycle Bin.
         {
@@ -3853,6 +3931,7 @@ int cleanLauncherCaches(std::vector<std::string>& notes, bool dryRun, CleanQuara
 {
     const std::string local = envPathUtf8(L"LOCALAPPDATA");
     const std::string appdata = envPathUtf8(L"APPDATA");
+    const std::string programData = envPathUtf8(L"ProgramData");
     std::vector<std::string> dirs;
     std::vector<std::string> files;
     if (!local.empty() && local.size() > 10) {
@@ -3860,13 +3939,27 @@ int cleanLauncherCaches(std::vector<std::string>& notes, bool dryRun, CleanQuara
         // 1.91: Ubisoft Connect uses a folder name with spaces.
         dirs.push_back(local + "\\Ubisoft Game Launcher\\cache");
         dirs.push_back(local + "\\Riot Games\\Riot Client\\Cache");
-        dirs.push_back(local + "\\EpicGamesLauncher\\Saved\\WebCache");
+        // 1.95: Epic device id cache, web caches, HardwareSurvey, crash config.
+        for (const std::string& dir : epicWebCacheDirs(local)) dirs.push_back(dir);
+        for (const std::string& dir : epicDeviceIdCacheDirs(local)) dirs.push_back(dir);
+        dirs.push_back(local + "\\EpicGamesLauncher\\Saved\\HardwareSurvey");
+        dirs.push_back(local + "\\EpicGamesLauncher\\Saved\\Config\\CrashReportClient");
+        dirs.push_back(local + "\\EpicGamesLauncher\\HiddenWebhelperCache");
         dirs.push_back(local + "\\FortniteGame\\Saved\\PersistentDownloadDir\\WebCache");
+        // 1.95: all Fortnite Saved\webcache* folders and crash config.
+        for (const std::string& dir : fortniteWebCacheDirs(local + "\\FortniteGame\\Saved")) dirs.push_back(dir);
         dirs.push_back(local + "\\FortniteGame\\Saved\\Logs");
         dirs.push_back(local + "\\FortniteGame\\Saved\\Crashes");
+        dirs.push_back(local + "\\FortniteGame\\Saved\\Config\\CrashReportClient");
+        dirs.push_back(local + "\\CrashReportClient\\Saved\\Logs");
         dirs.push_back(local + "\\Discord\\Cache");
         dirs.push_back(local + "\\Discord\\GPUCache"); // 1.92
         dirs.push_back(local + "\\Packages\\Microsoft.XboxApp_8wekyb3d8bbwe\\LocalState\\Cache");
+        // 1.95: Xbox package caches (GamingServices, Game Bar overlay, Xbox app).
+        for (const std::string& dir : xboxCacheDirs(local)) dirs.push_back(dir);
+        // 1.95: OneDrive setup and sync logs.
+        dirs.push_back(local + "\\Microsoft\\OneDrive\\logs");
+        dirs.push_back(local + "\\Microsoft\\OneDrive\\setup\\logs");
         // 1.79: more caches that hold machine ids (btbd/hwid list).
         dirs.push_back(local + "\\NVIDIA Corporation\\GfeSDK");
         dirs.push_back(local + "\\Microsoft\\Feeds");
@@ -3880,6 +3973,13 @@ int cleanLauncherCaches(std::vector<std::string>& notes, bool dryRun, CleanQuara
         dirs.push_back(appdata + "\\Discord\\Cache");
         dirs.push_back(appdata + "\\Discord\\Code Cache");
         dirs.push_back(appdata + "\\Discord\\GPUCache"); // 1.92
+    }
+    if (!programData.empty() && programData.size() > 5) {
+        // 1.95: Xbox Live cache, Epic cache, Battle.net Agent logs, CloudFiles log.
+        dirs.push_back(programData + "\\Microsoft\\XboxLive\\NSALCache");
+        dirs.push_back(programData + "\\Epic\\SocialBackendCache");
+        for (const std::string& dir : battleNetAgentLogDirs(programData)) dirs.push_back(dir);
+        dirs.push_back("C:\\Windows\\System32\\LogFiles\\CloudFiles");
     }
     return cleanCachePaths(dirs, files, notes, dryRun, quarantine);
 }
@@ -4062,6 +4162,17 @@ std::vector<std::string> otherUserTraceDirs(const std::string& profileDir)
     const std::string localLow = localLowFromLocal(local);
     if (!localLow.empty()) dirs.push_back(localLow + "\\Microsoft\\CryptnetUrlCache");
     for (const std::string& dir : fortniteWebCacheDirs(local + "\\FortniteGame\\Saved")) dirs.push_back(dir);
+    // 1.95: Epic device id cache, web caches, crash config and Xbox caches.
+    for (const std::string& dir : epicDeviceIdCacheDirs(local)) dirs.push_back(dir);
+    for (const std::string& dir : epicWebCacheDirs(local)) dirs.push_back(dir);
+    dirs.push_back(local + "\\EpicGamesLauncher\\Saved\\HardwareSurvey");
+    dirs.push_back(local + "\\EpicGamesLauncher\\Saved\\Config\\CrashReportClient");
+    dirs.push_back(local + "\\EpicGamesLauncher\\HiddenWebhelperCache");
+    dirs.push_back(local + "\\FortniteGame\\Saved\\Config\\CrashReportClient");
+    dirs.push_back(local + "\\CrashReportClient\\Saved\\Logs");
+    for (const std::string& dir : xboxCacheDirs(local)) dirs.push_back(dir);
+    dirs.push_back(local + "\\Microsoft\\OneDrive\\logs");
+    dirs.push_back(local + "\\Microsoft\\OneDrive\\setup\\logs");
     for (const std::string& dir : activisionCrashDirs(local)) dirs.push_back(dir);
     return dirs;
 }
@@ -4091,6 +4202,13 @@ std::vector<std::string> otherUserCacheDirs(const std::string& profileDir)
     dirs.push_back(local + "\\Packages\\Microsoft.XboxApp_8wekyb3d8bbwe\\LocalState\\Cache");
     dirs.push_back(roaming + "\\Discord\\Cache");
     dirs.push_back(roaming + "\\Discord\\Code Cache");
+    // 1.95: Epic device id cache, web caches and Xbox caches.
+    for (const std::string& dir : epicDeviceIdCacheDirs(local)) dirs.push_back(dir);
+    for (const std::string& dir : epicWebCacheDirs(local)) dirs.push_back(dir);
+    for (const std::string& dir : xboxCacheDirs(local)) dirs.push_back(dir);
+    dirs.push_back(local + "\\CrashReportClient\\Saved\\Logs");
+    dirs.push_back(local + "\\Microsoft\\OneDrive\\logs");
+    dirs.push_back(local + "\\Microsoft\\OneDrive\\setup\\logs");
     // 1.88: shader caches and the old IE cache folder.
     dirs.push_back(local + "\\NVIDIA\\DXCache");
     dirs.push_back(local + "\\NVIDIA\\GLCache");
@@ -4519,6 +4637,7 @@ std::vector<std::string> launcherWebCacheDirs(const std::string& localAppData, c
         for (const char* rel : {
                  "\\Steam\\htmlcache", "\\Steam\\logs",
                  "\\Battle.net\\BrowserCaches", "\\Battle.net\\Cache", "\\Battle.net\\Logs",
+                 "\\Battle.net\\Telemetry", // 1.95
                  "\\Blizzard Entertainment\\Battle.net\\Cache",
                  "\\Electronic Arts\\EA Desktop\\CEF", "\\Electronic Arts\\EA Desktop\\Logs",
                  "\\Electronic Arts\\EA Desktop\\IGOCache",
@@ -4541,7 +4660,7 @@ std::vector<std::string> launcherWebCacheDirs(const std::string& localAppData, c
         }
     }
     if (appData.size() > 10) {
-        for (const char* rel : { "\\Battle.net\\Cache", "\\Battle.net\\Logs",
+        for (const char* rel : { "\\Battle.net\\Cache", "\\Battle.net\\Logs", "\\Battle.net\\Telemetry",
                  // 1.92: Discord logs and shader caches (user data stays).
                  "\\Discord\\logs", "\\Discord\\DawnGraphiteCache", "\\Discord\\DawnWebGPUCache",
                  "\\Discord\\GrShaderCache", "\\Discord\\GPUPersistentCache", "\\Discord\\Service Worker" }) {
@@ -4583,23 +4702,118 @@ std::string localLowFromLocal(const std::string& localAppData)
     return s.substr(0, slash) + "\\LocalLow";
 }
 
-// 1.94: Fortnite Saved\webcache* folders (webcache_7727, WebCache, ...).
-std::vector<std::string> fortniteWebCacheDirs(const std::string& savedDir)
+namespace {
+
+std::vector<std::string> childDirsWithPrefix(const std::string& base, const char* prefix)
 {
     std::vector<std::string> dirs;
-    if (savedDir.size() < 4) return dirs;
+    if (base.size() < 4 || !prefix || !*prefix) return dirs;
+    const size_t n = std::strlen(prefix);
     std::error_code ec;
-    const std::filesystem::path root = std::filesystem::path(widen(savedDir));
+    const std::filesystem::path root = std::filesystem::path(widen(base));
     if (!std::filesystem::is_directory(root, ec)) return dirs;
     for (const auto& entry : std::filesystem::directory_iterator(root,
             std::filesystem::directory_options::skip_permission_denied, ec)) {
         std::error_code dirEc;
         if (!entry.is_directory(dirEc)) continue;
         const std::string name = utf8(entry.path().filename().wstring());
-        if (name.size() < 8 || _strnicmp(name.c_str(), "webcache", 8) != 0) continue;
+        if (name.size() < n || _strnicmp(name.c_str(), prefix, n) != 0) continue;
         dirs.push_back(utf8(entry.path().wstring()));
     }
+    std::sort(dirs.begin(), dirs.end());
     return dirs;
+}
+
+} // namespace
+
+// 1.94: Fortnite Saved\webcache* folders (webcache_7727, WebCache, ...).
+std::vector<std::string> fortniteWebCacheDirs(const std::string& savedDir)
+{
+    return childDirsWithPrefix(savedDir, "webcache");
+}
+
+// 1.95: Epic Games Launcher Saved\DeviceIdCache* folders.
+std::vector<std::string> epicDeviceIdCacheDirs(const std::string& localAppData)
+{
+    if (localAppData.size() <= 10) return {};
+    return childDirsWithPrefix(localAppData + "\\EpicGamesLauncher\\Saved", "deviceidcache");
+}
+
+// 1.95: Epic Games Launcher Saved\webcache* folders.
+std::vector<std::string> epicWebCacheDirs(const std::string& localAppData)
+{
+    if (localAppData.size() <= 10) return {};
+    return childDirsWithPrefix(localAppData + "\\EpicGamesLauncher\\Saved", "webcache");
+}
+
+// 1.95: Xbox package caches (GamingServices, Game Bar overlay, Xbox app).
+std::vector<std::string> xboxCacheDirs(const std::string& localAppData)
+{
+    std::vector<std::string> dirs;
+    if (localAppData.size() <= 10) return dirs;
+    for (const char* rel : {
+        "\\Packages\\Microsoft.GamingServices_8wekyb3d8bbwe\\AC",
+        "\\Packages\\Microsoft.GamingServices_8wekyb3d8bbwe\\LocalCache",
+        "\\Packages\\Microsoft.GamingServices_8wekyb3d8bbwe\\LocalState\\EBWebView",
+        "\\Packages\\Microsoft.GamingServices_8wekyb3d8bbwe\\LocalState\\Logs",
+        "\\Packages\\Microsoft.XboxGamingOverlay_8wekyb3d8bbwe\\AC",
+        "\\Packages\\Microsoft.XboxGamingOverlay_8wekyb3d8bbwe\\LocalCache",
+        "\\Packages\\Microsoft.XboxGamingOverlay_8wekyb3d8bbwe\\LocalState\\Logs",
+        "\\Packages\\Microsoft.XboxGamingOverlay_8wekyb3d8bbwe\\LocalState\\DiagOutputDir",
+        "\\Packages\\Microsoft.GamingApp_8wekyb3d8bbwe\\AC",
+    }) {
+        dirs.push_back(localAppData + rel);
+    }
+    return dirs;
+}
+
+// 1.95: Battle.net Agent log folders under ProgramData\Battle.net\Agent.
+std::vector<std::string> battleNetAgentLogDirs(const std::string& programData)
+{
+    std::vector<std::string> dirs;
+    if (programData.size() <= 5) return dirs;
+    const std::string agent = programData + "\\Battle.net\\Agent";
+    std::error_code ec;
+    const std::filesystem::path root = std::filesystem::path(widen(agent));
+    if (!std::filesystem::is_directory(root, ec)) return dirs;
+    const std::filesystem::path direct = root / L"Logs";
+    std::error_code directEc;
+    if (std::filesystem::is_directory(direct, directEc)) dirs.push_back(utf8(direct.wstring()));
+    for (const auto& entry : std::filesystem::directory_iterator(root,
+            std::filesystem::directory_options::skip_permission_denied, ec)) {
+        std::error_code dirEc;
+        if (!entry.is_directory(dirEc)) continue;
+        const std::string name = utf8(entry.path().filename().wstring());
+        if (name.size() < 6 || _strnicmp(name.c_str(), "Agent.", 6) != 0) continue;
+        const std::filesystem::path logs = entry.path() / L"Logs";
+        std::error_code logEc;
+        if (std::filesystem::is_directory(logs, logEc)) dirs.push_back(utf8(logs.wstring()));
+    }
+    std::sort(dirs.begin(), dirs.end());
+    return dirs;
+}
+
+// 1.95: Windows Diagnosis store files (EventStore.db* and events*.rbs).
+std::vector<std::string> diagnosisStoreFiles(const std::string& programData)
+{
+    std::vector<std::string> files;
+    if (programData.size() <= 5) return files;
+    const std::filesystem::path root = std::filesystem::path(widen(programData + "\\Microsoft\\Diagnosis"));
+    std::error_code ec;
+    if (!std::filesystem::is_directory(root, ec)) return files;
+    for (const auto& entry : std::filesystem::directory_iterator(root,
+            std::filesystem::directory_options::skip_permission_denied, ec)) {
+        std::error_code fileEc;
+        if (!entry.is_regular_file(fileEc)) continue;
+        const std::string name = utf8(entry.path().filename().wstring());
+        const bool store = name.size() >= 13 && _strnicmp(name.c_str(), "EventStore.db", 13) == 0;
+        const bool events = name.size() >= 11 && _strnicmp(name.c_str(), "events", 6) == 0
+            && _stricmp(name.c_str() + name.size() - 4, ".rbs") == 0;
+        if (!store && !events) continue;
+        files.push_back(utf8(entry.path().wstring()));
+    }
+    std::sort(files.begin(), files.end());
+    return files;
 }
 
 // 1.94: Activision crash_reports folders under LocalAppData\Activision.
@@ -4637,6 +4851,15 @@ std::vector<std::string> antiCheatTraceDirs(const std::string& localAppData, con
             dirs.push_back(dir);
         dirs.push_back(localAppData + "\\EpicGamesLauncher\\Saved\\Logs");
         dirs.push_back(localAppData + "\\EpicGamesLauncher\\Saved\\Crashes");
+        // 1.95: Epic device id cache and web caches, HardwareSurvey, crash config.
+        for (const std::string& dir : epicDeviceIdCacheDirs(localAppData)) dirs.push_back(dir);
+        for (const std::string& dir : epicWebCacheDirs(localAppData)) dirs.push_back(dir);
+        dirs.push_back(localAppData + "\\EpicGamesLauncher\\Saved\\HardwareSurvey");
+        dirs.push_back(localAppData + "\\EpicGamesLauncher\\Saved\\Config\\CrashReportClient");
+        dirs.push_back(localAppData + "\\EpicGamesLauncher\\HiddenWebhelperCache");
+        // 1.95: Fortnite crash config, standalone Unreal CrashReportClient logs.
+        dirs.push_back(localAppData + "\\FortniteGame\\Saved\\Config\\CrashReportClient");
+        dirs.push_back(localAppData + "\\CrashReportClient\\Saved\\Logs");
         dirs.push_back(localAppData + "\\EasyAntiCheat_EOS\\Cache");
         dirs.push_back(localAppData + "\\Activision\\Call of Duty\\crash_reports");
         dirs.push_back(localAppData + "\\Activision\\bootstrapper\\crash_reports");
@@ -4645,17 +4868,24 @@ std::vector<std::string> antiCheatTraceDirs(const std::string& localAppData, con
         dirs.push_back(localAppData + "\\VALORANT\\Saved\\Crashes");
         dirs.push_back(localAppData + "\\BattlEye");
         dirs.push_back(localAppData + "\\EasyAntiCheat");
+        // 1.95: Xbox package caches (GamingServices, Game Bar overlay, Xbox app).
+        for (const std::string& dir : xboxCacheDirs(localAppData)) dirs.push_back(dir);
     }
     if (appData.size() > 10) {
         dirs.push_back(appData + "\\EasyAntiCheat");
         dirs.push_back(appData + "\\EA\\AC");
+        dirs.push_back(appData + "\\EAAntiCheat.Installer.Tool"); // 1.95
     }
     if (programData.size() > 5) {
         dirs.push_back(programData + "\\Epic\\EpicGamesLauncher\\Data\\Logs");
         dirs.push_back(programData + "\\Epic\\EasyAntiCheat\\Logs");
+        dirs.push_back(programData + "\\Epic\\SocialBackendCache"); // 1.95
         dirs.push_back(programData + "\\EasyAntiCheat");
         dirs.push_back(programData + "\\EasyAntiCheat_EOS");
         dirs.push_back(programData + "\\BattlEye");
+        // 1.95: EA Javelin crash dumps and Xbox Live cache.
+        dirs.push_back(programData + "\\eaanticheat\\Crashdumps");
+        dirs.push_back(programData + "\\Microsoft\\XboxLive\\NSALCache");
     }
     dirs.push_back("C:\\Program Files\\Riot Vanguard\\Logs");
     return dirs;
@@ -4807,6 +5037,9 @@ std::vector<std::string> traceDirTargets(const std::string& temp, const std::str
         dirs.push_back(local + "\\Microsoft\\TokenBroker\\Cache");
         const std::string localLow = localLowFromLocal(local);
         if (!localLow.empty()) dirs.push_back(localLow + "\\Microsoft\\CryptnetUrlCache");
+        // 1.95: OneDrive setup and sync logs.
+        dirs.push_back(local + "\\Microsoft\\OneDrive\\logs");
+        dirs.push_back(local + "\\Microsoft\\OneDrive\\setup\\logs");
     }
     if (programData.size() > 5) {
         // 1.93: USO update logs. 1.94: anti-cheat folders moved to antiCheatTraceDirs.
@@ -4830,6 +5063,8 @@ std::vector<std::string> traceDirTargets(const std::string& temp, const std::str
         dirs.push_back(programData + "\\NVIDIA Corporation\\NVIDIA App\\SessionLogs");
         // 1.88: machine-wide icon and thumbnail cache DBs.
         dirs.push_back(programData + "\\Microsoft\\Windows\\Caches");
+        // 1.95: Battle.net Agent logs under ProgramData.
+        for (const std::string& dir : battleNetAgentLogDirs(programData)) dirs.push_back(dir);
     }
     // 1.83: kernel crash dumps and CBS logs.
     dirs.push_back("C:\\Windows\\LiveKernelReports");
@@ -4889,6 +5124,9 @@ std::vector<std::string> traceDirTargets(const std::string& temp, const std::str
     dirs.push_back("C:\\Windows\\System32\\config\\systemprofile\\AppData\\LocalLow\\Microsoft\\CryptnetUrlCache");
     dirs.push_back("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\LocalLow\\Microsoft\\CryptnetUrlCache");
     dirs.push_back("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\LocalLow\\Microsoft\\CryptnetUrlCache");
+    // 1.95: SysWOW64 Cryptnet cache and OneDrive CloudFiles log.
+    dirs.push_back("C:\\Windows\\SysWOW64\\config\\systemprofile\\AppData\\LocalLow\\Microsoft\\CryptnetUrlCache");
+    dirs.push_back("C:\\Windows\\System32\\LogFiles\\CloudFiles");
     for (const std::string& dir : antiCheatTraceDirs(local, appdata, programData)) dirs.push_back(dir);
     return dirs;
 }
@@ -5625,7 +5863,10 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
         {
             std::vector<std::pair<std::string, std::string>> files = traceFileTargets(appdata);
             for (const auto& extra : traceSystemFiles(local)) files.push_back(extra);
-            for (const char* label : { "PowerShell history", "setupapi logs", "PCA logs", "IconCache", "RecentFileCache", "Memory dump", "Rockstar log" }) {
+            // 1.95: Windows Diagnosis telemetry store (EventStore.db* and events*.rbs).
+            for (const std::string& file : diagnosisStoreFiles(programData))
+                files.push_back({ "Diagnosis store", file });
+            for (const char* label : { "PowerShell history", "setupapi logs", "PCA logs", "IconCache", "RecentFileCache", "Memory dump", "Rockstar log", "Diagnosis store" }) {
                 int count = 0;
                 for (const auto& file : files) {
                     if (file.first != label) continue;

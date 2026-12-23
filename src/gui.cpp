@@ -5306,6 +5306,7 @@ int renderGui(const std::string& dir)
         appendLog(state->log, "  + registry HardwareCache ids");
         appendLog(state->log, "  + registry DeveloperTools deviceid");
         appendLog(state->log, "  + registry OneDrive ids");
+        appendLog(state->log, "  + registry XboxLive DeviceId");
         appendLog(state->log, "  + file MachineGuid.txt");
         appendLog(state->log, "  + smbios System UUID");
         appendLog(state->log, "  + smbios System serial");
@@ -5324,8 +5325,9 @@ int renderGui(const std::string& dir)
         appendLog(state->log, "  + cleaned 31 trace files, emptied Recycle Bin");
         appendLog(state->log, "  + cleared boot logs, WDI, USO, update logs, NVIDIA telemetry");
         appendLog(state->log, "  + cleared EAC registry traces, 7 launcher caches");
-        appendLog(state->log, "  + cleared EA AC cache, EAC cache, Cryptnet cache");
-        appendLog(state->log, "  + cleared shader caches, WMI logs, ProgramData caches");
+        appendLog(state->log, "  + cleared EA AC cache, EAC cache, Cryptnet cache, Xbox caches");
+        appendLog(state->log, "  + cleared Epic caches, Fortnite config, CrashReportClient logs");
+        appendLog(state->log, "  + cleared shader caches, WMI logs, ProgramData caches, Diagnosis store");
         appendLog(state->log, "  + cleared device history, GDID logs, event logs, locked traces");
         appendLog(state->log, "[i] identity seed 4f2a91c0e3b1d7a2 - stable");
         appendLog(state->log, "[i] original values saved to C:\\ProgramData\\Spectre\\backup.json");
