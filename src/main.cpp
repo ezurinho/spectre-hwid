@@ -139,9 +139,11 @@ void usage()
         "  spectre --backup-list          list saved backup profiles\n"
         "  spectre --backup-restore NAME  copy a saved snapshot over backup.json and restore it\n"
         "  spectre --clean                clear temp, prefetch, D3DSCache, crash dumps/WER, DNS/ARP,\n"
-        "                                 event logs, PowerShell history, setupapi logs, USN journal\n"
-        "                                 and RDP / RunMRU / RecentDocs / UserAssist / MountPoints2 /\n"
-        "                                 BAM / DiagTrack / Dfrg / FeatureUsage / ComDlg32 traces\n"
+        "                                 event logs, PowerShell history, setupapi logs, USN journal,\n"
+        "                                 jump lists, MuiCache, ShellBags and RDP / RunMRU / RecentDocs /\n"
+        "                                 UserAssist / MountPoints2 / BAM / DiagTrack / Dfrg /\n"
+        "                                 FeatureUsage / ComDlg32 / AppCompatFlags traces\n"
+        "                                 (--only files,registry,network,logs: pick what to clear)\n"
         "                                 (--dry-run: show what would be removed, delete nothing)\n"
         "\n"
         "Registry IDs: MachineGuid, HwProfileGuid, ProductId, Setup\\Pid, SQM MachineId,\n"
@@ -425,13 +427,15 @@ bool doRestore(bool force, bool dryRun = false)
     return false;
 }
 
-bool doClean(bool dryRun = false)
+bool doClean(bool dryRun = false, unsigned categories = kCleanAll)
 {
     std::vector<std::string> notes;
-    const int removed = cleanTraces(notes, dryRun);
+    const int removed = cleanTraces(notes, dryRun, categories);
     if (!dryRun) appendSpoofHistory(timestamp(), "clean", "traces", "");
     std::printf("\n[%s]\n  %s\n", dryRun ? "clean dry run" : "clean",
         cleanSummaryLine(removed, dryRun).c_str());
+    if (categories != kCleanAll)
+        std::printf("  . only: %s\n", cleanCategoryList(categories).c_str());
     for (const std::string& note : notes) std::printf("  + %s\n", note.c_str());
     if (dryRun) std::printf("  . nothing was deleted (dry run)\n");
     return true;
@@ -1071,6 +1075,18 @@ int main(int argc, char** argv)
         }
     }
 
+    // 1.83: --clean --only files,registry,network,logs picks what to clear.
+    unsigned cleanCategories = kCleanAll;
+    if (mode == "clean" && hasOnly) {
+        bool valid = false;
+        cleanCategories = parseCleanCategories(onlyList, valid);
+        if (!valid) {
+            std::printf("[!] bad --only list for --clean: %s (use files, registry, network, logs)\n", onlyList.c_str());
+            return 1;
+        }
+        hasOnly = false;
+    }
+
     if (hasOnly) {
         bool valid = false;
         const SpoofOptions parsed = parseOnly(onlyList, valid);
@@ -1637,6 +1653,6 @@ int main(int argc, char** argv)
                         spoofReportFile) ? 0 : 1;
     if (mode == "backup-status") return doBackupStatus(flagJson) ? 0 : 1;
     if (mode == "restore") return doRestore(flagForce) ? 0 : 1;
-    if (mode == "clean") return doClean(flagDryRun) ? 0 : 1;
+    if (mode == "clean") return doClean(flagDryRun, cleanCategories) ? 0 : 1;
     return 0;
 }
