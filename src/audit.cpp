@@ -16,7 +16,7 @@ bool startsWith(const std::string& text, const char* prefix)
 }
 
 const char* const kUserModePrefixes[] = {
-    "registry", "smbios", "monitor", "Volume", "NIC", "Hostname", "ComputerHardwareIds", "trace"
+    "registry", "smbios", "monitor", "Volume", "NIC", "Hostname", "ComputerHardwareIds", "trace", "file"
 };
 
 } // namespace

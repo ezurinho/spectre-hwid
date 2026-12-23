@@ -1475,7 +1475,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.80");
+    CHECK(std::string(versionString()) == "1.81");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -3400,6 +3400,118 @@ int main()
         CHECK(renamed.data["renamed_keys"][0]["to"] == "SYSTEM\\HardwareConfig\\{new}");
         CHECK(renamed.data["renamed_keys"][1]["from"] == "SYSTEM\\HardwareConfig\\{new}");
         CHECK(renamed.data["renamed_keys"][1]["root"] == "HKLM");
+    }
+
+    // 1.81: HardwareCache, MachineGuid.txt, WAT MachineId, trace cleanup.
+    {
+        const std::string v1 = "be569074-113c-1180-5d58-2670789e0f22";
+        const std::string nextV1 = randomUuidLike(v1);
+        CHECK(isGuidText(nextV1, false, false, 0));
+        CHECK(nextV1 != v1);
+        CHECK(nextV1[14] == '1');
+        CHECK(nextV1[19] == '5');
+        const std::string v4 = "0cf47da9-7c58-47e1-9e2d-042e833e9797";
+        const std::string nextV4 = randomUuidLike(v4);
+        CHECK(isGuidText(nextV4, false, false, 0));
+        CHECK(nextV4[14] == '4');
+        CHECK(nextV4[19] == '9');
+        CHECK(randomUuidLike("not a guid").empty());
+        CHECK(randomUuidLike("{0cf47da9-7c58-47e1-9e2d-042e833e9797}").empty());
+        const std::string upperUuid = randomUuidLike("0CF47DA9-7C58-47E1-9E2D-042E833E9797");
+        CHECK(isGuidText(upperUuid, false, true, 0));
+        CHECK(upperUuid[14] == '4');
+
+        const std::string hexId = "a1b2c3d4e5f60718";
+        const std::string nextHex = randomTextLike(hexId);
+        CHECK(nextHex.size() == hexId.size());
+        CHECK(nextHex != hexId);
+        for (char c : nextHex) CHECK((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'));
+        const std::string digits = randomTextLike("1234567890");
+        CHECK(digits.size() == 10);
+        for (char c : digits) CHECK(c >= '0' && c <= '9');
+        const std::string guidText = randomTextLike("{9E77A6E7-0367-4EA2-B950-8BD7FE4C4CCD}");
+        CHECK(guidText.size() == 38);
+        CHECK(guidText.front() == '{' && guidText.back() == '}');
+        CHECK(guidText[9] == '-' && guidText[14] == '-' && guidText[19] == '-' && guidText[24] == '-');
+        CHECK(isGuidText(guidText, true, true, 0));
+        const std::string mixed = randomTextLike("AB-12-cd");
+        CHECK(mixed.size() == 8);
+        CHECK(mixed[2] == '-' && mixed[5] == '-');
+        CHECK(randomTextLike("").empty());
+
+        CHECK(isMachineIdShape("a1b2c3d4"));
+        CHECK(isMachineIdShape("{9E77A6E7-0367-4EA2-B950-8BD7FE4C4CCD}"));
+        CHECK(isMachineIdShape("abc_def-123"));
+        CHECK(!isMachineIdShape(""));
+        CHECK(!isMachineIdShape("has space"));
+        CHECK(!isMachineIdShape("bad!char"));
+
+        const std::vector<uint8_t> fileBytes = machineGuidFileBytes("ab854d73-dfc5-409b-9b98-a54af9de45a7");
+        CHECK(fileBytes.size() == 76);
+        CHECK(fileBytes[0] == '{' && fileBytes[1] == 0);
+        CHECK(fileBytes[74] == '}' && fileBytes[75] == 0);
+        CHECK(parseMachineGuidFile(fileBytes) == "{AB854D73-DFC5-409B-9B98-A54AF9DE45A7}");
+        CHECK(machineGuidFileBytes("not a guid").empty());
+        CHECK(parseMachineGuidFile({}).empty());
+        CHECK(parseMachineGuidFile({ '{', 0, 'x', 0 }).empty());
+        std::vector<uint8_t> withCrlf = fileBytes;
+        withCrlf.push_back('\r'); withCrlf.push_back(0);
+        withCrlf.push_back('\n'); withCrlf.push_back(0);
+        CHECK(parseMachineGuidFile(withCrlf) == "{AB854D73-DFC5-409B-9B98-A54AF9DE45A7}");
+        std::vector<uint8_t> odd = fileBytes;
+        odd.pop_back();
+        CHECK(parseMachineGuidFile(odd).empty());
+
+        Backup files;
+        files.data = nlohmann::json::object();
+        CHECK(!files.hasFile(L"C:\\Windows\\System32\\restore\\MachineGuid.txt"));
+        files.recordFile(L"C:\\Windows\\System32\\restore\\MachineGuid.txt", fileBytes);
+        CHECK(files.hasFile(L"C:\\Windows\\System32\\restore\\MachineGuid.txt"));
+        CHECK(files.data["files"].size() == 1);
+        files.recordFile(L"C:\\Windows\\System32\\restore\\MachineGuid.txt", fileBytes);
+        CHECK(files.data["files"].size() == 1);
+        CHECK(files.data["files"][0]["path"] == "C:\\Windows\\System32\\restore\\MachineGuid.txt");
+        CHECK(files.data["files"][0]["data"] == hexEncode(fileBytes));
+
+        ConsistencyInput base;
+        base.nowYear = 2026;
+        base.entries.push_back(AuditEntry{ "registry MachineGuid", "ab854d73-dfc5-409b-9b98-a54af9de45a7", true });
+        base.entries.push_back(AuditEntry{ "registry HardwareCache disk serial", "0025_3856_3190_ca9f.", true });
+        base.entries.push_back(AuditEntry{ "registry HardwareCache MachineGuid", "0cf47da9-7c58-47e1-9e2d-042e833e9797", true });
+        base.entries.push_back(AuditEntry{ "registry HardwareCache Uuid", "be569074-113c-1180-5d58-2670789e0f22", true });
+        base.entries.push_back(AuditEntry{ "registry WAT MachineId", "a1b2c3d4e5f60718", true });
+        base.entries.push_back(AuditEntry{ "file MachineGuid.txt", "{AB854D73-DFC5-409B-9B98-A54AF9DE45A7}", true });
+        CHECK(consistencyCheck(base).clean());
+        ConsistencyInput badSerial = base;
+        badSerial.entries[1].value = "not a serial";
+        bool hasHwSerial = false;
+        for (const ConsistencyFinding& f : consistencyCheck(badSerial).findings) if (f.code == "hwcache-disk-serial-shape") hasHwSerial = true;
+        CHECK(hasHwSerial);
+        ConsistencyInput badGuid = base;
+        badGuid.entries[2].value = "{0cf47da9-7c58-47e1-9e2d-042e833e9797}";
+        bool hasHwGuid = false;
+        for (const ConsistencyFinding& f : consistencyCheck(badGuid).findings) if (f.code == "hwcache-guid-shape") hasHwGuid = true;
+        CHECK(hasHwGuid);
+        ConsistencyInput badWat = base;
+        badWat.entries[4].value = "bad id!";
+        bool hasWat = false;
+        for (const ConsistencyFinding& f : consistencyCheck(badWat).findings) if (f.code == "wat-machine-id-shape") hasWat = true;
+        CHECK(hasWat);
+        ConsistencyInput badFile = base;
+        badFile.entries[5].value = "not a guid";
+        bool hasFileShape = false;
+        for (const ConsistencyFinding& f : consistencyCheck(badFile).findings) if (f.code == "machine-guid-file-shape") hasFileShape = true;
+        CHECK(hasFileShape);
+        ConsistencyInput mismatch = base;
+        mismatch.entries[5].value = "{9E77A6E7-0367-4EA2-B950-8BD7FE4C4CCD}";
+        bool hasFileMismatch = false;
+        for (const ConsistencyFinding& f : consistencyCheck(mismatch).findings) if (f.code == "machine-guid-file-mismatch") hasFileMismatch = true;
+        CHECK(hasFileMismatch);
+        CHECK(auditIsUserMode("registry HardwareCache disk serial"));
+        CHECK(auditIsUserMode("registry WAT MachineId"));
+        CHECK(auditIsUserMode("file MachineGuid.txt"));
+        CHECK(verifyDeviceClass("registry HardwareCache disk serial") == "registry");
+        CHECK(verifyDeviceClass("file MachineGuid.txt") == "file");
     }
 
     restoreDataDir();

@@ -513,6 +513,94 @@ bool patchDeviceIdentifierPage(std::vector<uint8_t>& page, const std::string& ne
     return true;
 }
 
+std::string randomUuidLike(const std::string& original)
+{
+    const bool lower = isGuidText(original, false, false, 0);
+    const bool upper = !lower && isGuidText(original, false, true, 0);
+    if (!lower && !upper) return {};
+    std::string guid = randomGuidPlain();
+    if (upper) {
+        for (char& c : guid) {
+            if (c >= 'a' && c <= 'f') c = static_cast<char>(c - 'a' + 'A');
+        }
+    }
+    // Keep the version and variant nibble of the original so a v1 UUID stays v1.
+    for (size_t pos : { static_cast<size_t>(14), static_cast<size_t>(19) }) {
+        const char c = original[pos];
+        const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        if (hex) guid[pos] = c;
+    }
+    if (guid == original) {
+        const char first = guid[0];
+        guid[0] = first == '0' ? '1' : '0';
+    }
+    return guid;
+}
+
+std::string randomTextLike(const std::string& original)
+{
+    if (original.empty()) return {};
+    static const char* kLowerHex = "0123456789abcdef";
+    static const char* kUpperHex = "0123456789ABCDEF";
+    std::string out = original;
+    for (char& c : out) {
+        if (c >= '0' && c <= '9') c = static_cast<char>('0' + randomU32() % 10);
+        else if (c >= 'a' && c <= 'f') c = kLowerHex[randomU32() % 16];
+        else if (c >= 'A' && c <= 'F') c = kUpperHex[randomU32() % 16];
+        else if (c >= 'a' && c <= 'z') c = static_cast<char>('a' + randomU32() % 26);
+        else if (c >= 'A' && c <= 'Z') c = static_cast<char>('A' + randomU32() % 26);
+    }
+    if (out == original) {
+        for (char& c : out) {
+            if (c >= '0' && c <= '9') { c = c == '9' ? '0' : static_cast<char>(c + 1); break; }
+            if (c >= 'a' && c <= 'z') { c = c == 'z' ? 'a' : static_cast<char>(c + 1); break; }
+            if (c >= 'A' && c <= 'Z') { c = c == 'Z' ? 'A' : static_cast<char>(c + 1); break; }
+        }
+    }
+    return out;
+}
+
+bool isMachineIdShape(const std::string& text)
+{
+    if (text.empty()) return false;
+    for (char c : text) {
+        const bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+            || c == '-' || c == '_' || c == '{' || c == '}';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+std::string parseMachineGuidFile(const std::vector<uint8_t>& bytes)
+{
+    if (bytes.size() < 4 || bytes.size() % 2 != 0) return {};
+    std::string out;
+    for (size_t i = 0; i + 1 < bytes.size(); i += 2) {
+        const uint16_t ch = static_cast<uint16_t>(bytes[i] | (bytes[i + 1] << 8));
+        if (ch == '\r' || ch == '\n' || ch == 0) continue;
+        if (ch < 0x20 || ch > 0x7E) return {};
+        out.push_back(static_cast<char>(ch));
+    }
+    if (!isGuidText(out, true, false, 0) && !isGuidText(out, true, true, 0)) return {};
+    return out;
+}
+
+std::vector<uint8_t> machineGuidFileBytes(const std::string& plainGuid)
+{
+    if (!isGuidText(plainGuid, false, false, 0) && !isGuidText(plainGuid, false, true, 0)) return {};
+    std::string text = "{" + plainGuid + "}";
+    for (char& c : text) {
+        if (c >= 'a' && c <= 'f') c = static_cast<char>(c - 'a' + 'A');
+    }
+    std::vector<uint8_t> bytes;
+    bytes.reserve(text.size() * 2);
+    for (char c : text) {
+        bytes.push_back(static_cast<uint8_t>(c));
+        bytes.push_back(0);
+    }
+    return bytes;
+}
+
 // 1.70: real CHIDs are UUID v5 shaped. Build one from random bytes so a
 // fresh value never looks like a v4 GUID next to the derived entries.
 std::string randomChid()
@@ -1941,6 +2029,7 @@ std::string verifyDeviceClass(const std::string& label)
     if (label.rfind("ComputerHardwareIds", 0) == 0) return "registry";
     if (label.rfind("Hostname", 0) == 0) return "hostname";
     if (label.rfind("monitor", 0) == 0) return "monitor"; // 1.77: EDID serial
+    if (label.rfind("file", 0) == 0) return "file"; // 1.81: MachineGuid.txt
     return "other";
 }
 

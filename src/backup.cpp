@@ -142,6 +142,8 @@ bool Backup::loadOrCreate()
         data["boot_sectors"] = nlohmann::json::array();
     if (!data.contains("renamed_keys") || !data["renamed_keys"].is_array())
         data["renamed_keys"] = nlohmann::json::array();
+    if (!data.contains("files") || !data["files"].is_array())
+        data["files"] = nlohmann::json::array();
     if (!data.contains("created")) data["created"] = timestamp();
     return true;
 }
@@ -260,6 +262,27 @@ void Backup::recordRenamedKey(HKEY root, const std::wstring& from, const std::ws
         { "root", utf8(rootName(root)) },
         { "from", utf8(from) },
         { "to", utf8(to) }
+    });
+}
+
+bool Backup::hasFile(const std::wstring& path) const
+{
+    if (!data.contains("files") || !data["files"].is_array()) return false;
+    const std::string pathText = utf8(path);
+    for (const auto& entry : data["files"]) {
+        if (entry.value("path", "") == pathText) return true;
+    }
+    return false;
+}
+
+void Backup::recordFile(const std::wstring& path, const std::vector<uint8_t>& bytes)
+{
+    if (hasFile(path)) return;
+    if (!data.contains("files") || !data["files"].is_array())
+        data["files"] = nlohmann::json::array();
+    data["files"].push_back({
+        { "path", utf8(path) },
+        { "data", hexEncode(bytes) }
     });
 }
 

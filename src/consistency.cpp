@@ -166,6 +166,47 @@ ConsistencyReport consistencyCheck(const ConsistencyInput& input)
             issue("disk-serial-shape", entry.label + " does not look like XXXX_XXXX_XXXX.");
     }
 
+    // 1.81: HardwareCache (HKCU) keeps the disk serial and two GUIDs.
+    const std::string hwCacheSerial = entryValue(input.entries, "registry HardwareCache disk serial");
+    if (!hwCacheSerial.empty()) {
+        ++report.checks;
+        if (!isDiskSerialShape(hwCacheSerial))
+            issue("hwcache-disk-serial-shape", "HardwareCache HardDriveSerialNumber does not look like XXXX_XXXX_XXXX.");
+    }
+    for (const char* label : { "registry HardwareCache MachineGuid", "registry HardwareCache Uuid" }) {
+        const std::string value = entryValue(input.entries, label);
+        if (value.empty()) continue;
+        ++report.checks;
+        if (!isGuidText(value, false, false, 0) && !isGuidText(value, false, true, 0))
+            issue("hwcache-guid-shape", std::string(label) + " is not a plain GUID");
+    }
+
+    // 1.81: WAT MachineId is letters, digits and - _ { } only.
+    const std::string watMachineId = entryValue(input.entries, "registry WAT MachineId");
+    if (!watMachineId.empty()) {
+        ++report.checks;
+        if (!isMachineIdShape(watMachineId))
+            issue("wat-machine-id-shape", "WAT MachineId has characters that do not look like an id");
+    }
+
+    // 1.81: MachineGuid.txt must be a braced GUID and match the registry MachineGuid.
+    const std::string guidFile = entryValue(input.entries, "file MachineGuid.txt");
+    if (!guidFile.empty()) {
+        ++report.checks;
+        if (!isGuidText(guidFile, true, false, 0) && !isGuidText(guidFile, true, true, 0))
+            issue("machine-guid-file-shape", "MachineGuid.txt is not a braced GUID");
+        const std::string registryMachineGuid = entryValue(input.entries, "registry MachineGuid");
+        if (!registryMachineGuid.empty()) {
+            ++report.checks;
+            std::string a = guidFile.substr(1, guidFile.size() - 2);
+            std::string b = registryMachineGuid;
+            for (char& c : a) if (c >= 'A' && c <= 'F') c = static_cast<char>(c - 'A' + 'a');
+            for (char& c : b) if (c >= 'A' && c <= 'F') c = static_cast<char>(c - 'A' + 'a');
+            if (a != b)
+                issue("machine-guid-file-mismatch", "MachineGuid.txt does not match the registry MachineGuid");
+        }
+    }
+
     const std::string productId = entryValue(input.entries, "registry ProductId");
     if (!productId.empty()) {
         ++report.checks;

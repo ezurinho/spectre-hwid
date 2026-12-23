@@ -65,6 +65,10 @@ public:
     bool hasRenamedKey(const std::wstring& from) const;
     void recordRenamedKey(HKEY root, const std::wstring& from, const std::wstring& to);
 
+    // 1.81: a file that was changed (MachineGuid.txt). Keeps the first bytes.
+    bool hasFile(const std::wstring& path) const;
+    void recordFile(const std::wstring& path, const std::vector<uint8_t>& bytes);
+
     void recordHostname(const std::wstring& name);
     bool hasHostname() const;
 
