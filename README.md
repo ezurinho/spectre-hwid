@@ -1,8 +1,37 @@
 # spectre
 
-[![Download spectre 1.90](https://img.shields.io/badge/Download-v1.90-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.91](https://img.shields.io/badge/Download-v1.91-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.91 changes
+
+- **GDID rotation.** `--spoof` now rotates the Windows Global Device Identifier (GDID): the `LID`
+  value under `HKCU\SOFTWARE\Microsoft\IdentityCRL\ExtendedProperties` (16 hex chars, `0018`
+  prefix) and the `DeviceId` copies under
+  `HKCU\SOFTWARE\Microsoft\IdentityCRL\Immersive\production\Token\*`. `--list` shows the GDID,
+  `--audit` adds `registry GDID` and `registry GDID tokens`, and `--consistency` adds the
+  `gdid-shape` check. `--restore` puts the old values back.
+- **Storage device history.** `--clean --device-history` now also clears old disk device
+  instances under `Enum\SCSI` and old volume instances under `Enum\STORAGE\Volume` (old USB
+  disks keep their serial in the instance id). Present disks and volumes stay. `--audit` adds
+  `trace Storage history` (10 old devices on this PC).
+- **Launcher web caches and logs.** `--clean caches` and `--traces` now also clear launcher web
+  caches and logs: Steam `htmlcache` / `logs`, Battle.net `BrowserCaches` / `Cache` / `Logs`,
+  EA Desktop `CEF` / `Logs` / `IGOCache`, Origin caches, GOG Galaxy `webcache` / `logs`,
+  Rockstar Social Club `Launcher\Renderer`, Xbox app `LocalCache` / `EBWebView` / `Logs` and
+  Ubisoft `logs`. The Ubisoft cache path now uses the real folder name with spaces
+  (`Ubisoft Game Launcher`). A plain `--spoof` still clears only the small launcher caches.
+  `--audit` adds `trace launcher web caches` (6,897 files on this PC).
+- **More trace cleanup.** `--clean` and `--traces` now also clear `%LOCALAPPDATA%\Roblox\logs`
+  (23 files, 61 MB on this PC), the per-user UPnP folder
+  (`%LOCALAPPDATA%\Microsoft\Windows\UPnP`) and the Rockstar `ipc.log`. `--audit` adds
+  `trace Roblox logs` and counts the UPnP folder in `trace UPnP devices`.
+- **GUI.** The Advanced checkbox now says "Clean old device history (USB, HID, BT, disks)".
+- **Help.** `--help` lists the GDID, storage history, launcher web caches, Roblox logs and
+  Rockstar log.
+- **Research.** `docs/TRACE-RESEARCH.md` has the round 21 sources and what is left out.
+- **Tests.** 3534 checks, 0 failures. Renders at docs/renders/spectre-1.91-*.png.
 
 ## What 1.90 changes
 

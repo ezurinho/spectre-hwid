@@ -1544,7 +1544,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.90");
+    CHECK(std::string(versionString()) == "1.91");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -3287,6 +3287,12 @@ int main()
         CHECK(consistencyCheck(withEntry("registry GPU UserModeDriverGUID", "{9A516B97-E7C1-451B-9165-C5035994A3F5}")).clean());
         CHECK(consistencyCheck(withEntry("registry GPU UserModeDriverGUID", "{1ecaee83-fc65-4797-bc96-0d9defc5fea2}")).clean());
         CHECK(hasCode(consistencyCheck(withEntry("registry GPU UserModeDriverGUID", "9A516B97-E7C1-451B-9165-C5035994A3F5")), "gpu-driver-guid-shape"));
+        CHECK(consistencyCheck(withEntry("registry GDID", "001840199DAE8D99")).clean());
+        CHECK(consistencyCheck(withEntry("registry GDID", "0018abcd1234ef56")).clean());
+        CHECK(hasCode(consistencyCheck(withEntry("registry GDID", "g:6755467234350028")), "gdid-shape"));
+        CHECK(hasCode(consistencyCheck(withEntry("registry GDID", "000340013634010C")), "gdid-shape"));
+        CHECK(hasCode(consistencyCheck(withEntry("registry GDID", "0018")), "gdid-shape"));
+        CHECK(hasCode(consistencyCheck(withEntry("registry GDID", "0018ZZZZZZZZZZZZ")), "gdid-shape"));
         CHECK(consistencyCheck(withEntry("registry TPM AIK hash", "32 bytes (6d66258acecf...)")).clean());
         CHECK(consistencyCheck(withEntry("registry TPM AIK hash", "20 bytes (6d66258acecf...)")).clean());
         CHECK(hasCode(consistencyCheck(withEntry("registry TPM AIK hash", "10 bytes (6d66258acecf...)")), "tpm-aik-hash-shape"));
@@ -3676,13 +3682,15 @@ int main()
         CHECK(cleanReal == "{\"dryRun\":false,\"categories\":\"registry\",\"removed\":0,\"notes\":[]}");
 
         const auto sysFiles = traceSystemFiles("C:\\Users\\me\\AppData\\Local");
-        CHECK(sysFiles.size() == 3);
+        CHECK(sysFiles.size() == 4);
         CHECK(sysFiles[0].first == "IconCache");
         CHECK(sysFiles[0].second == "C:\\Users\\me\\AppData\\Local\\IconCache.db");
         CHECK(sysFiles[1].first == "RecentFileCache");
         CHECK(sysFiles[1].second == "C:\\Windows\\AppCompat\\Programs\\RecentFileCache.bcf");
         CHECK(sysFiles[2].first == "Memory dump");
         CHECK(sysFiles[2].second == "C:\\Windows\\MEMORY.DMP");
+        CHECK(sysFiles[3].first == "Rockstar log");
+        CHECK(sysFiles[3].second == "C:\\Users\\me\\AppData\\Local\\Rockstar Games\\Social Club\\ipc.log");
         CHECK(traceSystemFiles("").size() == 2);
         CHECK(traceSystemFiles("C:\\short").size() == 2);
 
@@ -4234,13 +4242,14 @@ int main()
     // ids, SoftwareDistribution cache, monitor data store and key quarantine.
     {
         const auto usbRoots = deviceHistoryRoots();
-        CHECK(usbRoots.size() == 6);
+        CHECK(usbRoots.size() == 7);
         CHECK(usbRoots[0] == L"SYSTEM\\CurrentControlSet\\Enum\\USB");
         CHECK(usbRoots[1] == L"SYSTEM\\CurrentControlSet\\Enum\\USBSTOR");
         CHECK(usbRoots[2] == L"SYSTEM\\CurrentControlSet\\Enum\\HID");
         CHECK(usbRoots[3] == L"SYSTEM\\CurrentControlSet\\Enum\\BTHENUM");
         CHECK(usbRoots[4] == L"SYSTEM\\CurrentControlSet\\Enum\\BTHLE");
         CHECK(usbRoots[5] == L"SYSTEM\\CurrentControlSet\\Enum\\BTHLEDevice");
+        CHECK(usbRoots[6] == L"SYSTEM\\CurrentControlSet\\Enum\\SCSI");
         CHECK(!deviceInstancePresent(L"USB\\VID_0000&PID_0000\\SPECTRE_NO_DEVICE"));
         CHECK(!deviceInstancePresent(L""));
         CHECK(deviceHistoryCountText(0).empty());
@@ -4488,6 +4497,73 @@ int main()
 
         const std::vector<int> ids = guiControlIds();
         CHECK(std::find(ids.begin(), ids.end(), 148) != ids.end()); // kIdEventLogs
+    }
+
+    // 1.91: GDID rotation, storage device history, launcher web caches,
+    // Roblox logs, UPnP folder and the Rockstar log.
+    {
+        CHECK(isGdidHex("001840199DAE8D99"));
+        CHECK(isGdidHex("0018abcd1234ef56"));
+        CHECK(!isGdidHex("000340013634010C"));
+        CHECK(!isGdidHex("001840199DAE8D9"));
+        CHECK(!isGdidHex("001840199DAE8D999"));
+        CHECK(!isGdidHex("0018ZZZZZZZZZZZZ"));
+        CHECK(!isGdidHex("g:6755467234350028"));
+        CHECK(!isGdidHex(""));
+
+        const std::string nextGdid = randomGdidLike("001840199DAE8D99");
+        CHECK(nextGdid.size() == 16);
+        CHECK(isGdidHex(nextGdid));
+        CHECK(nextGdid.rfind("0018", 0) == 0);
+        const std::string otherGdid = randomGdidLike("not-a-gdid");
+        CHECK(otherGdid.size() == 16);
+        bool otherHex = true;
+        for (char c : otherGdid) {
+            const bool hex = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F');
+            if (!hex) otherHex = false;
+        }
+        CHECK(otherHex);
+
+        CHECK(scanGdidTokens() >= 0);
+        CHECK(scanStorageHistory() >= 0);
+        CHECK(scanDeviceHistory() >= 0);
+
+        const auto launcher = launcherWebCacheDirs("C:\\Users\\me\\AppData\\Local", "C:\\Users\\me\\AppData\\Roaming");
+        auto hasPath = [](const std::vector<std::string>& list, const std::string& path) {
+            return std::find(list.begin(), list.end(), path) != list.end();
+        };
+        CHECK(hasPath(launcher, "C:\\Users\\me\\AppData\\Local\\Steam\\htmlcache"));
+        CHECK(hasPath(launcher, "C:\\Users\\me\\AppData\\Local\\Steam\\logs"));
+        CHECK(hasPath(launcher, "C:\\Users\\me\\AppData\\Local\\Battle.net\\BrowserCaches"));
+        CHECK(hasPath(launcher, "C:\\Users\\me\\AppData\\Local\\Battle.net\\Cache"));
+        CHECK(hasPath(launcher, "C:\\Users\\me\\AppData\\Local\\Battle.net\\Logs"));
+        CHECK(hasPath(launcher, "C:\\Users\\me\\AppData\\Roaming\\Battle.net\\Cache"));
+        CHECK(hasPath(launcher, "C:\\Users\\me\\AppData\\Local\\Electronic Arts\\EA Desktop\\CEF"));
+        CHECK(hasPath(launcher, "C:\\Users\\me\\AppData\\Local\\Electronic Arts\\EA Desktop\\Logs"));
+        CHECK(hasPath(launcher, "C:\\Users\\me\\AppData\\Local\\Origin\\Web Cache"));
+        CHECK(hasPath(launcher, "C:\\Users\\me\\AppData\\Local\\GOG.com\\Galaxy\\webcache"));
+        CHECK(hasPath(launcher, "C:\\Users\\me\\AppData\\Local\\Rockstar Games\\Social Club\\Launcher\\Renderer"));
+        CHECK(hasPath(launcher, "C:\\Users\\me\\AppData\\Local\\Packages\\Microsoft.GamingApp_8wekyb3d8bbwe\\LocalCache"));
+        CHECK(hasPath(launcher, "C:\\Users\\me\\AppData\\Local\\Packages\\Microsoft.GamingApp_8wekyb3d8bbwe\\LocalState\\EBWebView"));
+        CHECK(hasPath(launcher, "C:\\Users\\me\\AppData\\Local\\Ubisoft Game Launcher\\logs"));
+        CHECK(launcherWebCacheDirs("", "").empty());
+        CHECK(launcherWebCacheDirs("C:\\short", "C:\\short").empty());
+
+        const auto dirs = traceDirTargets("C:\\Temp", "C:\\Users\\me\\AppData\\Local",
+            "C:\\Users\\me\\AppData\\Roaming", "C:\\ProgramData");
+        CHECK(hasPath(dirs, "C:\\Users\\me\\AppData\\Local\\Roblox\\logs"));
+        CHECK(hasPath(dirs, "C:\\Users\\me\\AppData\\Local\\Microsoft\\Windows\\UPnP"));
+
+        CHECK(auditIsUserMode("registry GDID"));
+        CHECK(auditIsUserMode("registry GDID tokens"));
+        CHECK(auditIsUserMode("trace Storage history"));
+        CHECK(auditIsUserMode("trace launcher web caches"));
+        CHECK(auditIsUserMode("trace Roblox logs"));
+        CHECK(verifyDeviceClass("registry GDID") == "registry");
+        CHECK(verifyDeviceClass("registry GDID tokens") == "registry");
+        CHECK(verifyDeviceClass("trace Storage history") == "other");
+        CHECK(verifyDeviceClass("trace launcher web caches") == "other");
+        CHECK(verifyDeviceClass("trace Roblox logs") == "other");
     }
 
     restoreDataDir();

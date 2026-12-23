@@ -43,6 +43,8 @@ const wchar_t* kTpmOduid = L"SYSTEM\\CurrentControlSet\\Services\\TPM\\ODUID"; /
 const wchar_t* kDisplayEnum = L"SYSTEM\\CurrentControlSet\\Enum\\DISPLAY"; // 1.77
 const wchar_t* kSystemInformation = L"SYSTEM\\CurrentControlSet\\Control\\SystemInformation";
 const wchar_t* kTcpip6 = L"SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters";
+const wchar_t* kIdentityExtended = L"SOFTWARE\\Microsoft\\IdentityCRL\\ExtendedProperties"; // 1.91
+const wchar_t* kIdentityToken = L"SOFTWARE\\Microsoft\\IdentityCRL\\Immersive\\production\\Token"; // 1.91
 const wchar_t* kTcpip = L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters";
 
 std::vector<uint8_t> stringBytes(const std::wstring& text)
@@ -266,6 +268,40 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
         std::vector<uint8_t> key;
         if (regRead(HKEY_LOCAL_MACHINE, kCurrentVersion, L"DigitalProductId", type, key))
             report.skipped.push_back("DigitalProductId: left untouched (activation)");
+    }
+    // 1.91: Windows Global Device Identifier (GDID). LID is a 16 hex device
+    // PUID (0018 prefix); the Token subkeys keep a DeviceId copy.
+    {
+        std::wstring lid;
+        if (regReadString(HKEY_CURRENT_USER, kIdentityExtended, L"LID", lid)) {
+            const std::string oldLid = utf8(lid);
+            if (!isGdidHex(oldLid)) {
+                report.skipped.push_back("GDID LID: shape kept");
+            } else {
+                const std::string newLid = randomGdidLike(oldLid);
+                if (writeRegValue(backup, HKEY_CURRENT_USER, kIdentityExtended, L"LID", REG_SZ,
+                        stringBytes(widen(newLid)), opt.dryRun))
+                    report.applied.push_back("registry GDID LID -> " + newLid);
+                else
+                    report.failed.push_back("registry GDID LID: " + winError());
+                int tokens = 0;
+                for (const std::wstring& sub : regSubkeys(HKEY_CURRENT_USER, kIdentityToken)) {
+                    const std::wstring path = std::wstring(kIdentityToken) + L"\\" + sub;
+                    std::wstring deviceId;
+                    if (!regReadString(HKEY_CURRENT_USER, path, L"DeviceId", deviceId)) continue;
+                    if (!isGdidHex(utf8(deviceId))) continue;
+                    if (writeRegValue(backup, HKEY_CURRENT_USER, path, L"DeviceId", REG_SZ,
+                            stringBytes(widen(newLid)), opt.dryRun))
+                        ++tokens;
+                    else
+                        report.failed.push_back("registry GDID DeviceId: " + winError());
+                }
+                if (tokens > 0)
+                    report.applied.push_back("registry GDID DeviceId -> " + std::to_string(tokens) + " token(s)");
+            }
+        } else {
+            report.skipped.push_back("GDID LID: not present");
+        }
     }
 
     // 1.78: BuildGUID. Windows writes a GUID here (all f's on many retail
@@ -2125,6 +2161,7 @@ void printIdentifiers()
     printValue("SQM MachineId", HKEY_LOCAL_MACHINE, kSqmClient, L"MachineId");
     printValue("WU SusClientId", HKEY_LOCAL_MACHINE, kWindowsUpdate, L"SusClientId");
     printValue("WU TraceId", HKEY_LOCAL_MACHINE, kWindowsUpdate, L"TraceId"); // 1.89
+    printValue("GDID LID", HKEY_CURRENT_USER, kIdentityExtended, L"LID"); // 1.91
     printValue("BIOSReleaseDate", HKEY_LOCAL_MACHINE, kSystemInformation, L"BIOSReleaseDate"); // 1.75
     printValue("NVIDIA ClientUUID", HKEY_LOCAL_MACHINE, kNvidiaGlobal, L"ClientUUID"); // 1.77
     printValue("NVIDIA PersistId", HKEY_LOCAL_MACHINE, kNvidiaGlobal, L"PersistenceIdentifier");
@@ -2505,6 +2542,11 @@ std::vector<AuditEntry> collectAudit()
     regString("registry SQM MachineId", HKEY_LOCAL_MACHINE, kSqmClient, L"MachineId");
     regString("registry SusClientId", HKEY_LOCAL_MACHINE, kWindowsUpdate, L"SusClientId");
     regString("registry WU TraceId", HKEY_LOCAL_MACHINE, kWindowsUpdate, L"TraceId"); // 1.89
+    regString("registry GDID", HKEY_CURRENT_USER, kIdentityExtended, L"LID"); // 1.91
+    {
+        const int gdidTokens = scanGdidTokens();
+        addAuditEntry(out, "registry GDID tokens", gdidTokens > 0 ? entryCountText(gdidTokens) : "");
+    }
     regString("registry NVIDIA ClientUUID", HKEY_LOCAL_MACHINE, kNvidiaGlobal, L"ClientUUID"); // 1.77
     regString("registry NVIDIA PersistenceId", HKEY_LOCAL_MACHINE, kNvidiaGlobal, L"PersistenceIdentifier");
     // 1.78: BuildGUID, NVIDIA ChipsetMatchID, GPU driver GUID, WU client ids,
@@ -3025,6 +3067,8 @@ std::vector<AuditEntry> collectAudit()
             { "trace Fortnite logs", local + L"\\FortniteGame\\Saved\\Logs" },
             { "trace Fortnite crashes", local + L"\\FortniteGame\\Saved\\Crashes" },
             { "trace Fortnite webcache", local + L"\\FortniteGame\\Saved\\WebCache" },
+            // 1.91: Roblox client logs.
+            { "trace Roblox logs", local + L"\\Roblox\\logs" },
             { "trace Epic device id cache", local + L"\\EpicGamesLauncher\\Saved\\DeviceIdCache" },
             { "trace PowerShell history", appdata + L"\\Microsoft\\Windows\\PowerShell\\PSReadLine\\ConsoleHost_history.txt" },
             { "trace setupapi log", L"C:\\Windows\\INF\\setupapi.dev.log" },
@@ -3114,6 +3158,14 @@ std::vector<AuditEntry> collectAudit()
                 if (n > 0) browser += n;
             }
             addAuditEntry(out, "trace browser caches", fileCountText(browser));
+            // 1.91: launcher web caches and logs (Steam, Battle.net, EA, Origin,
+            // GOG, Rockstar, Xbox app, Ubisoft).
+            int launcherWeb = 0;
+            for (const std::string& dir : launcherWebCacheDirs(utf8(local), utf8(appdata))) {
+                const int n = countFilesIn(widen(dir));
+                if (n > 0) launcherWeb += n;
+            }
+            addAuditEntry(out, "trace launcher web caches", fileCountText(launcherWeb));
             int firefoxCrashes = 0;
             for (const std::string& dir : firefoxCrashDirs(utf8(appdata))) {
                 const int n = countFilesIn(widen(dir));
@@ -3321,6 +3373,7 @@ std::vector<AuditEntry> collectAudit()
                 // AppCompat inventory, LogonUI last user and UPnP devices.
                 addAuditEntry(out, "trace HID history", deviceHistoryCountText(scanHidHistory()));
                 addAuditEntry(out, "trace Bluetooth history", deviceHistoryCountText(scanBluetoothHistory()));
+                addAuditEntry(out, "trace Storage history", deviceHistoryCountText(scanStorageHistory()));
                 uint64_t eventLogBytes = 0;
                 const int eventLogFiles = countEventLogFiles(eventLogBytes);
                 addAuditEntry(out, "trace event logs", traceSizeText(eventLogFiles, eventLogBytes));
@@ -3345,7 +3398,9 @@ std::vector<AuditEntry> collectAudit()
                 addAuditEntry(out, "trace AppCompat inventory", traceSizeText(inventoryFiles, inventoryBytes));
                 const int logonUi = scanLogonUiTrace();
                 addAuditEntry(out, "trace LogonUI last user", logonUi > 0 ? entryCountText(logonUi) : "");
-                const int upnp = countRegTree(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\UPnP Device Host\\Devices");
+                int upnp = countRegTree(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\UPnP Device Host\\Devices");
+                const int upnpFiles = countFilesIn(local + L"\\Microsoft\\Windows\\UPnP");
+                if (upnpFiles > 0) upnp += upnpFiles;
                 addAuditEntry(out, "trace UPnP devices", upnp > 0 ? entryCountText(upnp) : "");
                 int amcacheFiles = 0;
                 uint64_t amcacheBytes = 0;
@@ -3528,6 +3583,8 @@ int cleanLauncherCaches(std::vector<std::string>& notes, bool dryRun, CleanQuara
     std::vector<std::string> files;
     if (!local.empty() && local.size() > 10) {
         dirs.push_back(local + "\\UbisoftGameLauncher\\cache");
+        // 1.91: Ubisoft Connect uses a folder name with spaces.
+        dirs.push_back(local + "\\Ubisoft Game Launcher\\cache");
         dirs.push_back(local + "\\Riot Games\\Riot Client\\Cache");
         dirs.push_back(local + "\\EpicGamesLauncher\\Saved\\WebCache");
         dirs.push_back(local + "\\FortniteGame\\Saved\\PersistentDownloadDir\\WebCache");
@@ -3552,12 +3609,16 @@ int cleanLauncherCaches(std::vector<std::string>& notes, bool dryRun, CleanQuara
 }
 
 // 1.90: browser caches (Edge, Chrome, Brave, Opera, Vivaldi, Chromium, Firefox).
-// Only with traces or --clean caches, not with a plain spoof.
+// 1.91: also launcher web caches and logs (Steam, Battle.net, EA, Origin, GOG,
+// Rockstar, Xbox app, Ubisoft). Only with traces or --clean caches, not with a
+// plain spoof.
 int cleanBrowserCaches(std::vector<std::string>& notes, bool dryRun, CleanQuarantine* quarantine)
 {
     const std::string local = envPathUtf8(L"LOCALAPPDATA");
     const std::string appdata = envPathUtf8(L"APPDATA");
-    return cleanCachePaths(browserCacheDirs(local, appdata), {}, notes, dryRun, quarantine);
+    std::vector<std::string> dirs = browserCacheDirs(local, appdata);
+    for (const std::string& dir : launcherWebCacheDirs(local, appdata)) dirs.push_back(dir);
+    return cleanCachePaths(dirs, {}, notes, dryRun, quarantine);
 }
 
 unsigned parseCleanCategories(const std::string& list, bool& valid)
@@ -3795,6 +3856,8 @@ std::vector<std::wstring> deviceHistoryRoots()
         L"SYSTEM\\CurrentControlSet\\Enum\\BTHENUM",
         L"SYSTEM\\CurrentControlSet\\Enum\\BTHLE",
         L"SYSTEM\\CurrentControlSet\\Enum\\BTHLEDevice",
+        // 1.91: old disk device instances.
+        L"SYSTEM\\CurrentControlSet\\Enum\\SCSI",
     };
 }
 
@@ -3840,6 +3903,22 @@ std::string deviceHistoryNote(int stale, bool dryRun, bool quarantine)
     else if (quarantine) out += " moved to quarantine";
     else out += " removed";
     return out;
+}
+
+bool isGdidHex(const std::string& text)
+{
+    if (text.size() != 16) return false;
+    for (char c : text) {
+        const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        if (!hex) return false;
+    }
+    return text.compare(0, 4, "0018") == 0;
+}
+
+std::string randomGdidLike(const std::string& old)
+{
+    if (isGdidHex(old)) return "0018" + randomHexUpper(6);
+    return randomHexUpper(8);
 }
 
 std::vector<std::wstring> eventLogTraceChannels()
@@ -4148,6 +4227,35 @@ std::vector<std::string> browserCacheDirs(const std::string& localAppData, const
     return dirs;
 }
 
+std::vector<std::string> launcherWebCacheDirs(const std::string& localAppData, const std::string& appData)
+{
+    std::vector<std::string> dirs;
+    if (localAppData.size() > 10) {
+        for (const char* rel : {
+                 "\\Steam\\htmlcache", "\\Steam\\logs",
+                 "\\Battle.net\\BrowserCaches", "\\Battle.net\\Cache", "\\Battle.net\\Logs",
+                 "\\Blizzard Entertainment\\Battle.net\\Cache",
+                 "\\Electronic Arts\\EA Desktop\\CEF", "\\Electronic Arts\\EA Desktop\\Logs",
+                 "\\Electronic Arts\\EA Desktop\\IGOCache",
+                 "\\Origin\\Cache", "\\Origin\\Web Cache", "\\Origin\\ImageCache",
+                 "\\Origin\\AvatarsCache", "\\Origin\\Logs",
+                 "\\GOG.com\\Galaxy\\webcache", "\\GOG.com\\Galaxy\\logs",
+                 "\\Rockstar Games\\Social Club\\Launcher\\Renderer",
+                 "\\Rockstar Games\\Social Club\\Launcher\\logs",
+                 "\\Packages\\Microsoft.GamingApp_8wekyb3d8bbwe\\LocalCache",
+                 "\\Packages\\Microsoft.GamingApp_8wekyb3d8bbwe\\LocalState\\EBWebView",
+                 "\\Packages\\Microsoft.GamingApp_8wekyb3d8bbwe\\LocalState\\Logs",
+                 "\\Packages\\Microsoft.GamingApp_8wekyb3d8bbwe\\LocalState\\DiagOutputDir",
+                 "\\Ubisoft Game Launcher\\logs" }) {
+            dirs.push_back(localAppData + rel);
+        }
+    }
+    if (appData.size() > 10) {
+        for (const char* rel : { "\\Battle.net\\Cache", "\\Battle.net\\Logs" }) dirs.push_back(appData + rel);
+    }
+    return dirs;
+}
+
 std::vector<std::string> firefoxCrashDirs(const std::string& appData)
 {
     std::vector<std::string> dirs;
@@ -4249,6 +4357,9 @@ std::vector<std::pair<std::string, std::string>> traceSystemFiles(const std::str
     files.push_back({ "RecentFileCache", "C:\\Windows\\AppCompat\\Programs\\RecentFileCache.bcf" });
     // 1.85: kernel crash dump (can hold machine ids and driver paths).
     files.push_back({ "Memory dump", "C:\\Windows\\MEMORY.DMP" });
+    // 1.91: Rockstar Social Club launcher log.
+    if (localAppData.size() > 10)
+        files.push_back({ "Rockstar log", localAppData + "\\Rockstar Games\\Social Club\\ipc.log" });
     return files;
 }
 
@@ -4291,6 +4402,9 @@ std::vector<std::string> traceDirTargets(const std::string& temp, const std::str
         dirs.push_back(local + "\\AMD\\GLCache");
         dirs.push_back(local + "\\Intel\\ShaderCache");
         dirs.push_back(local + "\\Microsoft\\Windows\\Temporary Internet Files");
+        // 1.91: Roblox logs and the per-user UPnP device cache.
+        dirs.push_back(local + "\\Roblox\\logs");
+        dirs.push_back(local + "\\Microsoft\\Windows\\UPnP");
     }
     if (programData.size() > 5) {
         dirs.push_back(programData + "\\Epic\\EpicGamesLauncher\\Data\\Logs");
@@ -4659,9 +4773,22 @@ int scanBluetoothPaired()
     return stale;
 }
 
+// 1.91: old volume instances under Enum\STORAGE\Volume. Old USB disks keep
+// their serial in the instance id.
+int scanStorageVolumes()
+{
+    int stale = 0;
+    const std::wstring root = L"SYSTEM\\CurrentControlSet\\Enum\\STORAGE\\Volume";
+    for (const std::wstring& inst : regSubkeys(HKEY_LOCAL_MACHINE, root)) {
+        if (deviceInstancePresent(L"STORAGE\\Volume\\" + inst)) continue;
+        ++stale;
+    }
+    return stale;
+}
+
 } // namespace
 
-// 1.90: old device counts per family. Read-only.
+// 1.90: old device counts per family. 1.91: storage history. Read-only.
 int scanUsbHistory()
 {
     return scanEnumRoots({ L"SYSTEM\\CurrentControlSet\\Enum\\USB", L"SYSTEM\\CurrentControlSet\\Enum\\USBSTOR" })
@@ -4680,9 +4807,26 @@ int scanBluetoothHistory()
         + scanBluetoothPaired();
 }
 
+int scanStorageHistory()
+{
+    return scanEnumRoots({ L"SYSTEM\\CurrentControlSet\\Enum\\SCSI" }) + scanStorageVolumes();
+}
+
 int scanDeviceHistory()
 {
-    return scanUsbHistory() + scanHidHistory() + scanBluetoothHistory();
+    return scanUsbHistory() + scanHidHistory() + scanBluetoothHistory() + scanStorageHistory();
+}
+
+// 1.91: count of GDID DeviceId copies under IdentityCRL Token subkeys. Read-only.
+int scanGdidTokens()
+{
+    int count = 0;
+    for (const std::wstring& sub : regSubkeys(HKEY_CURRENT_USER, kIdentityToken)) {
+        DWORD type = 0;
+        std::vector<uint8_t> data;
+        if (regRead(HKEY_CURRENT_USER, std::wstring(kIdentityToken) + L"\\" + sub, L"DeviceId", type, data)) ++count;
+    }
+    return count;
 }
 
 // 1.90: count of LogonUI last-user values and SessionData subkeys. Read-only.
@@ -4775,6 +4919,21 @@ int cleanDeviceHistory(std::vector<std::string>& notes, bool dryRun, CleanQuaran
             if (deleteKeyTree(wpdKey, sub) > 0) ++removed; else ++failed;
         }
         RegCloseKey(wpdKey);
+    }
+    // 1.91: old volume instances under Enum\STORAGE\Volume (old USB disks keep
+    // their serial in the instance id). Present volumes stay.
+    const std::wstring storageRoot = L"SYSTEM\\CurrentControlSet\\Enum\\STORAGE\\Volume";
+    HKEY storageKey = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, storageRoot.c_str(), 0,
+            dryRun ? KEY_READ : KEY_ALL_ACCESS, &storageKey) == ERROR_SUCCESS) {
+        for (const std::wstring& inst : regSubkeys(HKEY_LOCAL_MACHINE, storageRoot)) {
+            if (deviceInstancePresent(L"STORAGE\\Volume\\" + inst)) continue;
+            ++stale;
+            if (dryRun) continue;
+            if (!saveKey("HKLM\\" + utf8(storageRoot) + "\\" + utf8(inst))) continue;
+            if (deleteKeyTree(storageKey, inst) > 0) ++removed; else ++failed;
+        }
+        RegCloseKey(storageKey);
     }
     // 1.90: old paired Bluetooth devices and link keys. A paired device that is
     // not connected right now is removed too (pair it again to use it).
@@ -4967,7 +5126,7 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
         {
             std::vector<std::pair<std::string, std::string>> files = traceFileTargets(appdata);
             for (const auto& extra : traceSystemFiles(local)) files.push_back(extra);
-            for (const char* label : { "PowerShell history", "setupapi logs", "IconCache", "RecentFileCache", "Memory dump" }) {
+            for (const char* label : { "PowerShell history", "setupapi logs", "IconCache", "RecentFileCache", "Memory dump", "Rockstar log" }) {
                 int count = 0;
                 for (const auto& file : files) {
                     if (file.first != label) continue;

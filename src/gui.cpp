@@ -2867,7 +2867,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             BS_OWNERDRAW | WS_TABSTOP, kIdQuarantine);
         state->allUsers = make(L"BUTTON", L"Clean other user profiles (files + registry)",
             BS_OWNERDRAW | WS_TABSTOP, kIdAllUsers);
-        state->deviceHistory = make(L"BUTTON", L"Clean old device history (USB, HID, Bluetooth)",
+        state->deviceHistory = make(L"BUTTON", L"Clean old device history (USB, HID, BT, disks)",
             BS_OWNERDRAW | WS_TABSTOP, kIdUsbHistory);
         state->rebootDelete = make(L"BUTTON", L"Delete locked traces on next reboot",
             BS_OWNERDRAW | WS_TABSTOP, kIdRebootDelete);
