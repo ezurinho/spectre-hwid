@@ -54,6 +54,11 @@ void clearIdentitySeed();
 // to a file; import validates the 16-hex seed and replaces the local one.
 bool exportIdentityBundle(const std::string& path, std::string& error);
 bool importIdentityBundle(const std::string& path, std::string& error);
+// 1.85: parse a 16-char hex identity seed (0x prefix allowed, zero rejected).
+// Pure, tested.
+bool parseIdentitySeedHex(const std::string& text, uint64_t& seed);
+// 1.85: store a 16-char hex identity seed as the stable identity. Tested.
+bool setIdentitySeedHex(const std::string& text, std::string& error);
 
 // 1.70: the drive letter Windows runs from (uppercase, 'C' fallback).
 wchar_t systemVolumeLetter();
@@ -71,13 +76,15 @@ void printIdentifiers();
 std::vector<AuditEntry> collectAudit();
 
 // 1.83: --clean categories. Pick what to clear with --clean --only files,registry.
+// 1.85: caches adds the launcher and browser caches.
 constexpr unsigned kCleanFiles = 1u;
 constexpr unsigned kCleanRegistry = 2u;
 constexpr unsigned kCleanNetwork = 4u;
 constexpr unsigned kCleanLogs = 8u;
-constexpr unsigned kCleanAll = kCleanFiles | kCleanRegistry | kCleanNetwork | kCleanLogs;
+constexpr unsigned kCleanCaches = 16u;
+constexpr unsigned kCleanAll = kCleanFiles | kCleanRegistry | kCleanNetwork | kCleanLogs | kCleanCaches;
 
-// 1.83: parse a --clean --only list (files, registry, network, logs, all). Pure, tested.
+// 1.83: parse a --clean --only list (files, registry, network, logs, caches, all). Pure, tested.
 unsigned parseCleanCategories(const std::string& list, bool& valid);
 // 1.83: readable list for the --clean --only line. Pure, tested.
 std::string cleanCategoryList(unsigned categories);
@@ -90,7 +97,8 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun = false, unsigned c
 // 1.82: files that --clean removes: PowerShell history and setupapi logs.
 // Each entry is { label, path }. Pure, tested.
 std::vector<std::pair<std::string, std::string>> traceFileTargets(const std::string& appdata);
-// 1.83: extra trace files: the old icon cache and RecentFileCache.bcf. Pure, tested.
+// 1.83: extra trace files: the old icon cache and RecentFileCache.bcf.
+// 1.85: kernel memory dump. Pure, tested.
 std::vector<std::pair<std::string, std::string>> traceSystemFiles(const std::string& localAppData);
 // 1.83: folders that --clean clears, built from the env paths. Pure, tested.
 std::vector<std::string> traceDirTargets(const std::string& temp, const std::string& local,
@@ -108,7 +116,8 @@ struct TraceRegTarget {
     const wchar_t* value;
 };
 // 1.84: Taskband, Search history, GameDVR, AppCompatFlags Layers, DiagTrack
-// event log state and the old Explorer MRU keys. Pure, tested.
+// event log state and the old Explorer MRU keys. 1.85: EAC registry values.
+// Pure, tested.
 std::vector<TraceRegTarget> traceRegistryTargets();
 
 // 1.9: clears game launcher caches (Ubisoft, Riot, Epic, Discord, Xbox) that

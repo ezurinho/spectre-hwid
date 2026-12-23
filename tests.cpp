@@ -1455,6 +1455,30 @@ int main()
         std::remove(bad.c_str());
         clearIdentitySeed();
     }
+    // 1.85: --seed hex parser and setter.
+    {
+        uint64_t seed = 0;
+        CHECK(parseIdentitySeedHex("0123456789abcdef", seed));
+        CHECK(seed == 0x0123456789abcdefull);
+        CHECK(parseIdentitySeedHex("0123456789ABCDEF", seed));
+        CHECK(seed == 0x0123456789abcdefull);
+        CHECK(parseIdentitySeedHex("0x0123456789abcdef", seed));
+        CHECK(seed == 0x0123456789abcdefull);
+        CHECK(parseIdentitySeedHex("  fedcba9876543210  ", seed));
+        CHECK(seed == 0xfedcba9876543210ull);
+        CHECK(!parseIdentitySeedHex("", seed));
+        CHECK(!parseIdentitySeedHex("1234", seed));
+        CHECK(!parseIdentitySeedHex("0123456789abcdeg", seed));
+        CHECK(!parseIdentitySeedHex("0000000000000000", seed));
+        CHECK(!parseIdentitySeedHex("0x1234", seed));
+        std::string seedError;
+        CHECK(setIdentitySeedHex("0123456789abcdef", seedError));
+        CHECK(loadOrCreateIdentitySeed(false, nullptr) == 0x0123456789abcdefull);
+        CHECK(!setIdentitySeedHex("nope", seedError));
+        CHECK(!seedError.empty());
+        CHECK(loadOrCreateIdentitySeed(false, nullptr) == 0x0123456789abcdefull);
+        clearIdentitySeed();
+    }
     // 1.14: verifyUpdate rejects bad payloads and reports the right error.
     {
         UpdateInfo info;
@@ -1475,7 +1499,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.84");
+    CHECK(std::string(versionString()) == "1.85");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -3566,6 +3590,8 @@ int main()
         CHECK(valid);
         CHECK(parseCleanCategories("logs", valid) == kCleanLogs);
         CHECK(valid);
+        CHECK(parseCleanCategories("caches", valid) == kCleanCaches);
+        CHECK(valid);
         CHECK(parseCleanCategories("files,registry", valid) == (kCleanFiles | kCleanRegistry));
         CHECK(valid);
         CHECK(parseCleanCategories(" files , logs ", valid) == (kCleanFiles | kCleanLogs));
@@ -3585,20 +3611,25 @@ int main()
         CHECK(parseCleanCategories(",files", valid) == 0);
         CHECK(!valid);
 
-        CHECK(cleanCategoryList(kCleanAll) == "files, registry, network, logs");
+        CHECK(cleanCategoryList(kCleanAll) == "files, registry, network, logs, caches");
         CHECK(cleanCategoryList(kCleanFiles) == "files");
         CHECK(cleanCategoryList(kCleanRegistry | kCleanLogs) == "registry, logs");
         CHECK(cleanCategoryList(kCleanNetwork) == "network");
+        CHECK(cleanCategoryList(kCleanCaches) == "caches");
+        CHECK(cleanCategoryList(kCleanRegistry | kCleanCaches) == "registry, caches");
         CHECK(cleanCategoryList(0) == "none");
+        CHECK((kCleanAll & kCleanCaches) == kCleanCaches);
 
         const auto sysFiles = traceSystemFiles("C:\\Users\\me\\AppData\\Local");
-        CHECK(sysFiles.size() == 2);
+        CHECK(sysFiles.size() == 3);
         CHECK(sysFiles[0].first == "IconCache");
         CHECK(sysFiles[0].second == "C:\\Users\\me\\AppData\\Local\\IconCache.db");
         CHECK(sysFiles[1].first == "RecentFileCache");
         CHECK(sysFiles[1].second == "C:\\Windows\\AppCompat\\Programs\\RecentFileCache.bcf");
-        CHECK(traceSystemFiles("").size() == 1);
-        CHECK(traceSystemFiles("C:\\short").size() == 1);
+        CHECK(sysFiles[2].first == "Memory dump");
+        CHECK(sysFiles[2].second == "C:\\Windows\\MEMORY.DMP");
+        CHECK(traceSystemFiles("").size() == 2);
+        CHECK(traceSystemFiles("C:\\short").size() == 2);
 
         const auto dirs = traceDirTargets("C:\\Temp", "C:\\Users\\me\\AppData\\Local",
             "C:\\Users\\me\\AppData\\Roaming", "C:\\ProgramData");
@@ -3622,7 +3653,7 @@ int main()
         CHECK(hasDir("C:\\Users\\me\\AppData\\Local\\Microsoft\\Windows\\Notifications"));
         const auto emptyDirs = traceDirTargets("", "", "", "");
         for (const std::string& d : emptyDirs) CHECK(d.rfind("\\\\", 0) != 0);
-        CHECK(emptyDirs.size() == 21);
+        CHECK(emptyDirs.size() == 26);
 
         CHECK(auditIsUserMode("trace MuiCache"));
         CHECK(auditIsUserMode("trace ShellBags"));
@@ -3681,11 +3712,11 @@ int main()
         CHECK(hasDir("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Temp"));
         CHECK(hasDir("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Temp"));
         const auto emptyDirs = traceDirTargets("", "", "", "");
-        CHECK(emptyDirs.size() == 21);
+        CHECK(emptyDirs.size() == 26);
         for (const std::string& d : emptyDirs) CHECK(d.rfind("\\\\", 0) != 0);
 
         const auto regTargets = traceRegistryTargets();
-        CHECK(regTargets.size() == 13);
+        CHECK(regTargets.size() == 20);
         auto hasTarget = [&regTargets](const std::string& label, HKEY root, const std::wstring& path, TraceRegKind kind) {
             for (const TraceRegTarget& t : regTargets) {
                 if (label == t.label && t.root == root && path == t.path && t.kind == kind) return true;
@@ -3725,6 +3756,53 @@ int main()
         CHECK(auditIsUserMode("trace DiagTrack event log state"));
         CHECK(verifyDeviceClass("trace Taskband") == "other");
         CHECK(verifyDeviceClass("trace Recycle Bin") == "other");
+    }
+
+    // 1.85: EAC registry traces, caches category, service profile traces and
+    // the kernel memory dump.
+    {
+        const auto dirs = traceDirTargets("C:\\Temp", "C:\\Users\\me\\AppData\\Local",
+            "C:\\Users\\me\\AppData\\Roaming", "C:\\ProgramData");
+        auto hasDir = [&dirs](const std::string& path) {
+            for (const std::string& d : dirs) if (d == path) return true;
+            return false;
+        };
+        CHECK(hasDir("C:\\Users\\me\\AppData\\Local\\Microsoft\\Windows\\Caches"));
+        CHECK(hasDir("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\ConnectedDevicesPlatform"));
+        CHECK(hasDir("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Microsoft\\Windows\\History"));
+        CHECK(hasDir("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\History"));
+        CHECK(hasDir("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\Caches"));
+        CHECK(hasDir("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\INetCache"));
+
+        const auto regTargets = traceRegistryTargets();
+        CHECK(regTargets.size() == 20);
+        auto hasTarget = [&regTargets](const std::string& label, HKEY root, const std::wstring& path, TraceRegKind kind) {
+            for (const TraceRegTarget& t : regTargets) {
+                if (label == t.label && t.root == root && path == t.path && t.kind == kind) return true;
+            }
+            return false;
+        };
+        CHECK(hasTarget("EAC EOS registry", HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\EasyAntiCheat_EOS", kTraceValues));
+        CHECK(hasTarget("EAC EOS attestation", HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\EasyAntiCheat_EOS\\Attestation", kTraceValues));
+        CHECK(hasTarget("EAC EOS service attestation", HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\EasyAntiCheat_EOS\\Attestation", kTraceValues));
+        CHECK(hasTarget("EAC registry", HKEY_LOCAL_MACHINE, L"SOFTWARE\\EasyAntiCheat", kTraceValues));
+        CHECK(hasTarget("EAC registry (WOW64)", HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\EasyAntiCheat", kTraceValues));
+        CHECK(hasTarget("EAC user registry", HKEY_CURRENT_USER, L"Software\\EasyAntiCheat", kTraceValues));
+        CHECK(hasTarget("EAC service attestation", HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\EasyAntiCheat\\Attestation", kTraceValues));
+        bool tpmKept = true;
+        for (const TraceRegTarget& t : regTargets) {
+            if (std::wstring(t.path).find(L"PlatformQuoteKeys") != std::wstring::npos) tpmKept = false;
+        }
+        CHECK(tpmKept);
+
+        CHECK(auditIsUserMode("trace EAC QuoteKeyStatus"));
+        CHECK(auditIsUserMode("trace EAC QuoteKeyStatusCode"));
+        CHECK(auditIsUserMode("trace EAC service attestation"));
+        CHECK(auditIsUserMode("trace EAC classic registry"));
+        CHECK(auditIsUserMode("trace Windows Caches"));
+        CHECK(auditIsUserMode("trace Memory dump"));
+        CHECK(verifyDeviceClass("trace EAC service attestation") == "other");
+        CHECK(verifyDeviceClass("trace Memory dump") == "other");
     }
 
     restoreDataDir();

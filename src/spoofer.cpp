@@ -1600,7 +1600,7 @@ SpoofReport runSpoof(const SpoofOptions& options, Backup& backup)
     // 1.3: a dry run must be side-effect free: trace cleaning is skipped and
     // only reported (research P0).
     if (options.traces && options.dryRun) {
-        report.applied.push_back("traces: would clean temp, prefetch, DNS/ARP, shell history, setupapi logs, Explorer history, jump lists, MuiCache, ShellBags, boot logs, update logs, NVIDIA telemetry, Recycle Bin, Taskband, Search history, GameDVR, AppCompatFlags Layers and USN journal (dry run)");
+        report.applied.push_back("traces: would clean temp, prefetch, DNS/ARP, shell history, setupapi logs, Explorer history, jump lists, MuiCache, ShellBags, boot logs, update logs, NVIDIA telemetry, Recycle Bin, Taskband, Search history, GameDVR, AppCompatFlags Layers, EAC registry, launcher caches and USN journal (dry run)");
     } else if (options.traces) {
         std::vector<std::string> notes;
         const int removed = cleanTraces(notes);
@@ -1609,9 +1609,10 @@ SpoofReport runSpoof(const SpoofOptions& options, Backup& backup)
     }
     // 1.9: launcher caches (Ubisoft / Riot / Epic / Discord / Xbox) that cache
     // machine ids; only with traces or explicitly, and never in dry run.
-    if (options.cleanCaches && options.dryRun) {
+    // 1.85: --traces already clears them through the caches category.
+    if (options.cleanCaches && !options.traces && options.dryRun) {
         report.applied.push_back("caches: would clean launcher caches (Ubisoft, Riot, Epic, Discord, Xbox) (dry run)");
-    } else if (options.cleanCaches) {
+    } else if (options.cleanCaches && !options.traces) {
         std::vector<std::string> notes;
         const int removed = cleanLauncherCaches(notes);
         report.applied.push_back("caches: removed " + std::to_string(removed) + " files");
@@ -1718,6 +1719,43 @@ bool exportIdentityBundle(const std::string& path, std::string& error)
     return true;
 }
 
+bool parseIdentitySeedHex(const std::string& text, uint64_t& seed)
+{
+    size_t a = 0, b = text.size();
+    while (a < b && (text[a] == ' ' || text[a] == '\t' || text[a] == '\r' || text[a] == '\n')) ++a;
+    while (b > a && (text[b - 1] == ' ' || text[b - 1] == '\t' || text[b - 1] == '\r' || text[b - 1] == '\n')) --b;
+    std::string value = text.substr(a, b - a);
+    if (value.size() > 2 && value[0] == '0' && (value[1] == 'x' || value[1] == 'X'))
+        value = value.substr(2);
+    if (value.size() != 16) return false;
+    uint64_t parsed = 0;
+    for (char c : value) {
+        int digit = -1;
+        if (c >= '0' && c <= '9') digit = c - '0';
+        else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') digit = c - 'A' + 10;
+        else return false;
+        parsed = (parsed << 4) | static_cast<uint64_t>(digit);
+    }
+    if (parsed == 0) return false;
+    seed = parsed;
+    return true;
+}
+
+bool setIdentitySeedHex(const std::string& text, std::string& error)
+{
+    uint64_t seed = 0;
+    if (!parseIdentitySeedHex(text, seed)) {
+        error = "seed must be 16 hex chars and not zero";
+        return false;
+    }
+    if (!writeIdentitySeedFile(seed)) {
+        error = "cannot store the identity seed";
+        return false;
+    }
+    return true;
+}
+
 bool importIdentityBundle(const std::string& path, std::string& error)
 {
     std::ifstream in(widen(path));
@@ -1737,21 +1775,9 @@ bool importIdentityBundle(const std::string& path, std::string& error)
         error = "missing spectre-identity v1 header";
         return false;
     }
-    if (seedText.size() != 16) {
-        error = "seed must be 16 hex chars";
-        return false;
-    }
     uint64_t seed = 0;
-    for (char c : seedText) {
-        int digit = -1;
-        if (c >= '0' && c <= '9') digit = c - '0';
-        else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
-        else if (c >= 'A' && c <= 'F') digit = c - 'A' + 10;
-        else { error = "seed is not hex"; return false; }
-        seed = (seed << 4) | static_cast<uint64_t>(digit);
-    }
-    if (seed == 0) {
-        error = "seed cannot be zero";
+    if (!parseIdentitySeedHex(seedText, seed)) {
+        error = "seed must be 16 hex chars and not zero";
         return false;
     }
     if (!writeIdentitySeedFile(seed)) {
@@ -2739,29 +2765,33 @@ std::vector<AuditEntry> collectAudit()
     // docs/58_cleaner_ban_traces.md). Read-only: presence and size only.
     {
         const std::wstring eacRoot = L"SOFTWARE\\WOW6432Node\\EasyAntiCheat_EOS";
-        std::vector<std::wstring> subkeys = regSubkeys(HKEY_LOCAL_MACHINE, eacRoot);
-        if (!subkeys.empty()) {
-            std::string summary;
-            for (const std::wstring& sub : subkeys) {
-                if (!summary.empty()) summary += ", ";
-                summary += sub.empty() ? "(values)" : utf8(sub);
-            }
-            addAuditEntry(out, "trace EAC registry", summary);
-        } else {
-            addAuditEntry(out, "trace EAC registry", "");
-        }
-        struct ValueProbe { const char* label; const wchar_t* path; const wchar_t* name; };
+        // 1.85: count values and subkeys, not only subkeys. The EOS key holds
+        // its state in values (ProductsInstalled, ErrRpt_*).
+        const int eacEntries = countRegTree(HKEY_LOCAL_MACHINE, eacRoot);
+        addAuditEntry(out, "trace EAC registry", eacEntries > 0 ? entryCountText(eacEntries) : "");
+        struct ValueProbe { const char* label; const wchar_t* path; const wchar_t* name; const wchar_t* altPath; };
         const ValueProbe probes[] = {
-            { "trace EAC ErrRpt_LastInitTime", L"SOFTWARE\\WOW6432Node\\EasyAntiCheat_EOS", L"ErrRpt_LastInitTime" },
-            { "trace EAC ProductsInstalled", L"SOFTWARE\\WOW6432Node\\EasyAntiCheat_EOS", L"ProductsInstalled" },
-            { "trace EAC QuoteKeyStatus", L"SOFTWARE\\WOW6432Node\\EasyAntiCheat_EOS\\Attestation", L"QuoteKeyStatus" },
-            { "trace EAC TPM quote key", L"SYSTEM\\CurrentControlSet\\Services\\Tpm\\PlatformQuoteKeys", L"EacQuoteKey" },
+            { "trace EAC ErrRpt_LastInitTime", L"SOFTWARE\\WOW6432Node\\EasyAntiCheat_EOS", L"ErrRpt_LastInitTime", nullptr },
+            { "trace EAC ProductsInstalled", L"SOFTWARE\\WOW6432Node\\EasyAntiCheat_EOS", L"ProductsInstalled", nullptr },
+            // 1.85: the live attestation state is under the service key; the
+            // software key is the old location and stays as a fallback.
+            { "trace EAC QuoteKeyStatus", L"SYSTEM\\CurrentControlSet\\Services\\EasyAntiCheat_EOS\\Attestation", L"QuoteKeyStatus", L"SOFTWARE\\WOW6432Node\\EasyAntiCheat_EOS\\Attestation" },
+            { "trace EAC QuoteKeyStatusCode", L"SYSTEM\\CurrentControlSet\\Services\\EasyAntiCheat_EOS\\Attestation", L"QuoteKeyStatusCode", L"SOFTWARE\\WOW6432Node\\EasyAntiCheat_EOS\\Attestation" },
+            { "trace EAC TPM quote key", L"SYSTEM\\CurrentControlSet\\Services\\Tpm\\PlatformQuoteKeys", L"EacQuoteKey", nullptr },
         };
         for (const ValueProbe& probe : probes) {
             DWORD type = 0;
             std::vector<uint8_t> data;
             std::string value;
-            if (regRead(HKEY_LOCAL_MACHINE, probe.path, probe.name, type, data) && !data.empty()) {
+            const wchar_t* usedPath = probe.path;
+            bool found = regRead(HKEY_LOCAL_MACHINE, probe.path, probe.name, type, data) && !data.empty();
+            if (!found && probe.altPath) {
+                type = 0;
+                data.clear();
+                usedPath = probe.altPath;
+                found = regRead(HKEY_LOCAL_MACHINE, probe.altPath, probe.name, type, data) && !data.empty();
+            }
+            if (found) {
                 if (type == REG_DWORD && data.size() == 4) {
                     uint32_t n = 0;
                     std::memcpy(&n, data.data(), sizeof(n));
@@ -2774,12 +2804,20 @@ std::vector<AuditEntry> collectAudit()
                     value = buf;
                 } else if (type == REG_SZ || type == REG_MULTI_SZ) {
                     std::wstring text;
-                    if (regReadString(HKEY_LOCAL_MACHINE, probe.path, probe.name, text)) value = utf8(text);
+                    if (regReadString(HKEY_LOCAL_MACHINE, usedPath, probe.name, text)) value = utf8(text);
                 }
                 if (value.empty()) value = std::to_string(data.size()) + " bytes";
             }
             addAuditEntry(out, probe.label, value);
         }
+        // 1.85: service-local attestation state and the classic EAC keys.
+        const int eacAttestation = countRegTree(HKEY_LOCAL_MACHINE,
+            L"SYSTEM\\CurrentControlSet\\Services\\EasyAntiCheat_EOS\\Attestation");
+        addAuditEntry(out, "trace EAC service attestation", eacAttestation > 0 ? entryCountText(eacAttestation) : "");
+        const int eacClassic = countRegTree(HKEY_LOCAL_MACHINE, L"SOFTWARE\\EasyAntiCheat")
+            + countRegTree(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\EasyAntiCheat")
+            + countRegTree(HKEY_CURRENT_USER, L"Software\\EasyAntiCheat");
+        addAuditEntry(out, "trace EAC classic registry", eacClassic > 0 ? entryCountText(eacClassic) : "");
         auto envDir = [](const wchar_t* name) {
             wchar_t buffer[MAX_PATH]{};
             const DWORD n = GetEnvironmentVariableW(name, buffer, MAX_PATH);
@@ -2806,6 +2844,9 @@ std::vector<AuditEntry> collectAudit()
             { "trace RecentFileCache", L"C:\\Windows\\AppCompat\\Programs\\RecentFileCache.bcf" },
             { "trace ActivityHistory", local + L"\\ConnectedDevicesPlatform" },
             { "trace IconCache", local + L"\\IconCache.db" },
+            // 1.85: icon cache DBs and the kernel memory dump.
+            { "trace Windows Caches", local + L"\\Microsoft\\Windows\\Caches" },
+            { "trace Memory dump", L"C:\\Windows\\MEMORY.DMP" },
             { "trace CBS logs", L"C:\\Windows\\Logs\\CBS" },
             { "trace Notifications", local + L"\\Microsoft\\Windows\\Notifications" },
             { "trace History", local + L"\\Microsoft\\Windows\\History" },
@@ -2864,6 +2905,12 @@ std::vector<AuditEntry> collectAudit()
                 L"C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\D3DSCache",
                 L"C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Temp",
                 L"C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Temp",
+                // 1.85: service profile activity history, icon caches and IE cache.
+                L"C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\Caches",
+                L"C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\INetCache",
+                L"C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\ConnectedDevicesPlatform",
+                L"C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Microsoft\\Windows\\History",
+                L"C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\History",
             };
             int service = 0;
             for (const wchar_t* dir : serviceDirs) {
@@ -3088,6 +3135,7 @@ unsigned parseCleanCategories(const std::string& list, bool& valid)
         else if (_stricmp(token.c_str(), "registry") == 0) mask |= kCleanRegistry;
         else if (_stricmp(token.c_str(), "network") == 0) mask |= kCleanNetwork;
         else if (_stricmp(token.c_str(), "logs") == 0) mask |= kCleanLogs;
+        else if (_stricmp(token.c_str(), "caches") == 0) mask |= kCleanCaches;
         else return 0;
         if (comma == list.size()) break;
         start = comma + 1;
@@ -3108,6 +3156,7 @@ std::string cleanCategoryList(unsigned categories)
     if (categories & kCleanRegistry) add("registry");
     if (categories & kCleanNetwork) add("network");
     if (categories & kCleanLogs) add("logs");
+    if (categories & kCleanCaches) add("caches");
     return out.empty() ? "none" : out;
 }
 
@@ -3128,6 +3177,8 @@ std::vector<std::pair<std::string, std::string>> traceSystemFiles(const std::str
     if (localAppData.size() > 10)
         files.push_back({ "IconCache", localAppData + "\\IconCache.db" });
     files.push_back({ "RecentFileCache", "C:\\Windows\\AppCompat\\Programs\\RecentFileCache.bcf" });
+    // 1.85: kernel crash dump (can hold machine ids and driver paths).
+    files.push_back({ "Memory dump", "C:\\Windows\\MEMORY.DMP" });
     return files;
 }
 
@@ -3160,6 +3211,8 @@ std::vector<std::string> traceDirTargets(const std::string& temp, const std::str
         dirs.push_back(local + "\\ConnectedDevicesPlatform");
         dirs.push_back(local + "\\Microsoft\\Windows\\History");
         dirs.push_back(local + "\\Microsoft\\Windows\\Notifications");
+        // 1.85: icon cache DBs (cversions.*.db and {GUID}.*.db).
+        dirs.push_back(local + "\\Microsoft\\Windows\\Caches");
     }
     if (programData.size() > 5) {
         dirs.push_back(programData + "\\Epic\\EpicGamesLauncher\\Data\\Logs");
@@ -3200,6 +3253,12 @@ std::vector<std::string> traceDirTargets(const std::string& temp, const std::str
     dirs.push_back("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\D3DSCache");
     dirs.push_back("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Temp");
     dirs.push_back("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Temp");
+    // 1.85: service profile activity history, icon caches and IE cache.
+    dirs.push_back("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\ConnectedDevicesPlatform");
+    dirs.push_back("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Microsoft\\Windows\\History");
+    dirs.push_back("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\History");
+    dirs.push_back("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\Caches");
+    dirs.push_back("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\INetCache");
     return dirs;
 }
 
@@ -3221,6 +3280,15 @@ std::vector<TraceRegTarget> traceRegistryTargets()
         { "ComDlg32 LastVisitedPidlMRULegacy", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32\\LastVisitedPidlMRULegacy", kTraceMru, nullptr },
         { "ComDlg32 OpenSaveMRU", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32\\OpenSaveMRU", kTraceTree, nullptr },
         { "StartPage2", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartPage2", kTraceValues, nullptr },
+        // 1.85: EAC registry traces. Values only: service config (Type, Start,
+        // ImagePath) and the TPM quote key under Tpm\\PlatformQuoteKeys stay.
+        { "EAC EOS registry", HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\EasyAntiCheat_EOS", kTraceValues, nullptr },
+        { "EAC EOS attestation", HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\EasyAntiCheat_EOS\\Attestation", kTraceValues, nullptr },
+        { "EAC EOS service attestation", HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\EasyAntiCheat_EOS\\Attestation", kTraceValues, nullptr },
+        { "EAC registry", HKEY_LOCAL_MACHINE, L"SOFTWARE\\EasyAntiCheat", kTraceValues, nullptr },
+        { "EAC registry (WOW64)", HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\EasyAntiCheat", kTraceValues, nullptr },
+        { "EAC user registry", HKEY_CURRENT_USER, L"Software\\EasyAntiCheat", kTraceValues, nullptr },
+        { "EAC service attestation", HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\EasyAntiCheat\\Attestation", kTraceValues, nullptr },
     };
 }
 
@@ -3294,7 +3362,7 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
         {
             std::vector<std::pair<std::string, std::string>> files = traceFileTargets(appdata);
             for (const auto& extra : traceSystemFiles(local)) files.push_back(extra);
-            for (const char* label : { "PowerShell history", "setupapi logs", "IconCache", "RecentFileCache" }) {
+            for (const char* label : { "PowerShell history", "setupapi logs", "IconCache", "RecentFileCache", "Memory dump" }) {
                 int count = 0;
                 for (const auto& file : files) {
                     if (file.first != label) continue;
@@ -3608,6 +3676,12 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
                 CloseEventLog(handle);
             }
         }
+    }
+
+    // 1.85: launcher caches (Ubisoft, Riot, Epic, Discord, Xbox) and the
+    // browser / IE caches that hold machine ids.
+    if (categories & kCleanCaches) {
+        removed += cleanLauncherCaches(notes, dryRun);
     }
     return removed;
 }

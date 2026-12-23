@@ -1,10 +1,64 @@
-# Trace research notes (round 14, version 1.84)
+# Trace research notes (round 15, version 1.85)
 
-Date: 2026-12-22
+Date: 2026-12-23
 
-This file lists the public sources read for the 1.84 trace cleanup round, what
-spectre now clears, and what is left out on purpose. All checks on this PC were
-read-only (key and folder counts only).
+This file lists the public sources read for the 1.84 and 1.85 trace cleanup
+rounds, what spectre now clears, and what is left out on purpose. All checks on
+this PC were read-only (key and folder counts only).
+
+## 1.85 round (round 15)
+
+Sources read for 1.85:
+
+- `unknowncheats.me` thread 772181, "Inside EAC EOS driver hardware identity
+  collection": EAC/EOS registry identity names (`AttestationKey`,
+  `QuoteKeyStatus`, `QuoteKeyStatusCode`, `ProductsInstalled`, `ErrRpt_*`,
+  `ComputerHardwareId`, `SusClientId`, `MachineGuid`, `SMBiosData`).
+- `jhon2f/fortnite-ac-reversal`, `docs/62_protocol_recreation.md`:
+  `QuoteKeyStatus` and `QuoteKeyStatusCode` are service-local state flags;
+  `AttestationKey` under `Tpm\PlatformQuoteKeys` is the TPM key.
+- `morelli690/fortnite-ac-reversal-bypass`, `docs/10-cleaner-ban-traces.md`:
+  EAC service state keys under `Services\EasyAntiCheat_EOS` (`Attestation`,
+  `ProductsInstalled`, `ErrRpt_*`); `ErrRpt_*` values survive a game-level
+  uninstall; clearing `Tpm\PlatformQuoteKeys\EacQuoteKey` needs a TPM clear.
+- `patchi.fyi/blog/peregrine-hwid-fingerprinting`: the 9 userland registry keys
+  a fingerprinter reads (all already covered by spectre).
+- `aacguard.com/features.php` and
+  `devproofs.com/blog/guides/what-windows-remembers/`: scanner evidence sources
+  (Prefetch, BAM, MUICache, Amcache, ShimCache, Recycle Bin, USN journal, Jump
+  Lists, Discord, browser traces).
+- `Flux-x/hwid-spoofer`: `--seed <hex>` deterministic identity flag.
+- `elsserrdg/The-Void`: temporary vs permanent modes, per-title status, rollback.
+- `NuffLya/NuffSpoofer`: MachineGuid, HwProfileGuid, ProductId, InstallDate,
+  MACs, disk serials, SMBIOS, trace cleanup, backup/restore.
+- `01RG0/hwid-spoofer`: kernel driver + PowerShell core; lists MountedDevices,
+  Amcache.hve, UPnP/SSDP cache, event logs, USN journal, Prefetch/Temp, TPM EK,
+  UEFI NVRAM, CPUID, NTFS $MFT (kernel-only items stay out of scope).
+
+Read-only counts on this PC (2026-12-23):
+
+| Target | Files or entries on this PC |
+|---|---:|
+| `HKLM\SOFTWARE\WOW6432Node\EasyAntiCheat_EOS` | 10 values (`ProductsInstalled`, `ErrRpt_*`) |
+| `HKLM\SYSTEM\CurrentControlSet\Services\EasyAntiCheat_EOS\Attestation` | 3 values (`QuoteKeyStatus`, `QuoteKeyStatusCode`, `AttestationKey`) |
+| `HKLM\SYSTEM\CurrentControlSet\Services\Tpm\PlatformQuoteKeys\EacQuoteKey` | 414 bytes (left alone: TPM-bound) |
+| `%LOCALAPPDATA%\Microsoft\Windows\Caches` | 5 files |
+| `C:\Windows\ServiceProfiles\LocalService\AppData\Local\ConnectedDevicesPlatform` | 7 files |
+| `systemprofile` `Microsoft\Windows\Caches` / `INetCache` | 2 / 2 files |
+| LocalService / NetworkService `Microsoft\Windows\History` | 0 / 0 files (folders exist) |
+| `C:\Windows\MEMORY.DMP` | not present |
+
+What 1.85 leaves out on purpose:
+
+- `Tpm\PlatformQuoteKeys\EacQuoteKey` and `AttestationKey`: TPM-bound. Clearing
+  them needs a TPM clear, which destroys BitLocker keys.
+- EAC service settings (`Type`, `Start`, `ErrorControl`, `ImagePath`,
+  `DisplayName`, `ObjectName`, `Description`, `WOW64`) and the `Security`
+  blob: service config, not usage history.
+- `Services\EasyAntiCheat_EOS\Enum`: not present on this PC; deleting service
+  Enum keys can break the service.
+- The `EasyAntiCheat_EOS` key itself: only values are cleared, the key stays.
+- Browser history, cookies and Discord LevelDB: user data, not cleaned.
 
 ## 1. Sources
 
