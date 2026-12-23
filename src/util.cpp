@@ -442,6 +442,77 @@ std::string cleanSummaryLine(int files, bool dryRun)
     return std::string(dryRun ? "+ would remove " : "+ removed ") + std::to_string(files) + " files";
 }
 
+bool isDiskSerialShape(const std::string& text)
+{
+    if (text.size() < 3 || text.back() != '.') return false;
+    const std::string body = text.substr(0, text.size() - 1);
+    size_t group = 0;
+    for (char c : body) {
+        if (c == '_') {
+            if (group == 0) return false;
+            group = 0;
+            continue;
+        }
+        const bool digit = c >= '0' && c <= '9';
+        const bool lowerHex = c >= 'a' && c <= 'f';
+        const bool upperHex = c >= 'A' && c <= 'F';
+        if (!digit && !lowerHex && !upperHex) return false;
+        ++group;
+    }
+    return group > 0;
+}
+
+std::string randomDiskSerialLike(const std::string& original)
+{
+    if (!isDiskSerialShape(original)) return {};
+    bool upper = false, lower = false;
+    for (char c : original) {
+        if (c >= 'A' && c <= 'F') upper = true;
+        if (c >= 'a' && c <= 'f') lower = true;
+    }
+    const char* alphabet = upper ? "0123456789ABCDEF" : lower ? "0123456789abcdef" : "0123456789";
+    const size_t base = upper || lower ? 16 : 10;
+    std::string out = original;
+    for (char& c : out) {
+        if (c == '_' || c == '.') continue;
+        c = alphabet[randomU32() % base];
+    }
+    if (out == original) {
+        const size_t at = out.find_first_not_of("_.");
+        if (at != std::string::npos) out[at] = alphabet[(out[at] == alphabet[0]) ? 1 : 0];
+    }
+    return out;
+}
+
+bool patchDeviceIdentifierPage(std::vector<uint8_t>& page, const std::string& newSerial)
+{
+    if (page.size() < 13) return false;
+    if (page[8] != 'e' || page[9] != 'u' || page[10] != 'i' || page[11] != '.') return false;
+    std::string digits;
+    for (char c : newSerial) {
+        if (c == '_' || c == '.') continue;
+        digits.push_back(c);
+    }
+    if (digits.empty() || page.size() - 12 != digits.size()) return false;
+    bool upper = false, lower = false;
+    for (size_t i = 12; i < page.size(); ++i) {
+        const uint8_t c = page[i];
+        const bool digit = c >= '0' && c <= '9';
+        const bool lowerHex = c >= 'a' && c <= 'f';
+        const bool upperHex = c >= 'A' && c <= 'F';
+        if (!digit && !lowerHex && !upperHex) return false;
+        if (upperHex) upper = true;
+        if (lowerHex) lower = true;
+    }
+    for (size_t i = 0; i < digits.size(); ++i) {
+        char c = digits[i];
+        if (upper && c >= 'a' && c <= 'f') c = static_cast<char>(c - 'a' + 'A');
+        if (lower && !upper && c >= 'A' && c <= 'F') c = static_cast<char>(c - 'A' + 'a');
+        page[12 + i] = static_cast<uint8_t>(c);
+    }
+    return true;
+}
+
 // 1.70: real CHIDs are UUID v5 shaped. Build one from random bytes so a
 // fresh value never looks like a v4 GUID next to the derived entries.
 std::string randomChid()

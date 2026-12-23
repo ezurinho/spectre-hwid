@@ -1475,7 +1475,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.79");
+    CHECK(std::string(versionString()) == "1.80");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -3273,6 +3273,133 @@ int main()
         CHECK(hasDiskCode);
         CHECK(auditIsUserMode("registry DiskPeripheral id"));
         CHECK(verifyDeviceClass("registry DiskPeripheral id") == "registry");
+    }
+
+    // 1.80: disk serial cache, SCSI id page, BIOS date caches.
+    {
+        CHECK(isDiskSerialShape("0025_3856_3190_CA9F."));
+        CHECK(isDiskSerialShape("0000_0000_0000_0000_00E0_4C63_3A37_0200."));
+        CHECK(isDiskSerialShape("abcd_1234."));
+        CHECK(!isDiskSerialShape("0025_3856_3190_CA9F"));
+        CHECK(!isDiskSerialShape("0025-3856-3190-CA9F."));
+        CHECK(!isDiskSerialShape("0025__3190."));
+        CHECK(!isDiskSerialShape("_0025."));
+        CHECK(!isDiskSerialShape("0025_3856_3190_CA9G."));
+        CHECK(!isDiskSerialShape("."));
+        CHECK(!isDiskSerialShape(""));
+
+        const std::string samsung = "0025_3856_3190_CA9F.";
+        const std::string newSerial = randomDiskSerialLike(samsung);
+        CHECK(isDiskSerialShape(newSerial));
+        CHECK(newSerial.size() == samsung.size());
+        CHECK(newSerial.back() == '.');
+        CHECK(newSerial[4] == '_' && newSerial[9] == '_' && newSerial[14] == '_');
+        CHECK(newSerial != samsung);
+        for (char c : newSerial) {
+            if (c == '_' || c == '.') continue;
+            CHECK((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'));
+        }
+        const std::string team = "0000_0000_0000_0000_00E0_4C63_3A37_0200.";
+        const std::string newTeam = randomDiskSerialLike(team);
+        CHECK(isDiskSerialShape(newTeam));
+        CHECK(newTeam.size() == team.size());
+        CHECK(newTeam != team);
+        const std::string lowerSerial = randomDiskSerialLike("abcd_1234.");
+        CHECK(isDiskSerialShape(lowerSerial));
+        for (char c : lowerSerial) {
+            if (c == '_' || c == '.') continue;
+            CHECK((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'));
+        }
+        const std::string digitSerial = randomDiskSerialLike("1234_5678.");
+        CHECK(isDiskSerialShape(digitSerial));
+        for (char c : digitSerial) {
+            if (c == '_' || c == '.') continue;
+            CHECK(c >= '0' && c <= '9');
+        }
+        CHECK(randomDiskSerialLike("not a serial").empty());
+        CHECK(randomDiskSerialLike("").empty());
+
+        std::vector<uint8_t> page = { 0x00, 0x83, 0x00, 0x18, 0x03, 0x08, 0x00, 0x14,
+            'e', 'u', 'i', '.', '0', '0', '2', '5', '3', '8', '5', '6', '3', '1', '9', '0', 'C', 'A', '9', 'F' };
+        std::vector<uint8_t> patched = page;
+        CHECK(patchDeviceIdentifierPage(patched, "A1B2_C3D4_E5F6_7890."));
+        CHECK(patched.size() == page.size());
+        CHECK(std::memcmp(patched.data(), page.data(), 8) == 0);
+        CHECK(std::memcmp(patched.data() + 8, "eui.", 4) == 0);
+        CHECK(std::string(patched.begin() + 12, patched.end()) == "A1B2C3D4E5F67890");
+        std::vector<uint8_t> lowerPatched = page;
+        CHECK(patchDeviceIdentifierPage(lowerPatched, "a1b2_c3d4_e5f6_7890."));
+        CHECK(std::string(lowerPatched.begin() + 12, lowerPatched.end()) == "A1B2C3D4E5F67890");
+        std::vector<uint8_t> shortSerial = page;
+        CHECK(!patchDeviceIdentifierPage(shortSerial, "A1B2_C3D4."));
+        CHECK(shortSerial == page);
+        std::vector<uint8_t> noEui = page;
+        noEui[8] = 'x';
+        CHECK(!patchDeviceIdentifierPage(noEui, "A1B2_C3D4_E5F6_7890."));
+        std::vector<uint8_t> badTail = page;
+        badTail[12] = 'Z';
+        CHECK(!patchDeviceIdentifierPage(badTail, "A1B2_C3D4_E5F6_7890."));
+        std::vector<uint8_t> tinyPage = { 0x00, 0x83 };
+        CHECK(!patchDeviceIdentifierPage(tinyPage, "A1B2_C3D4_E5F6_7890."));
+
+        ConsistencyInput biosBase;
+        biosBase.nowYear = 2026;
+        biosBase.entries.push_back(AuditEntry{ "registry BIOSReleaseDate", "05/20/2024", true });
+        biosBase.entries.push_back(AuditEntry{ "registry BIOS cache date", "05/20/2024", true });
+        biosBase.entries.push_back(AuditEntry{ "registry HardwareConfig BIOS date", "05/20/2024", true });
+        biosBase.entries.push_back(AuditEntry{ "registry disk serial 1", "0025_3856_3190_CA9F.", true });
+        biosBase.entries.push_back(AuditEntry{ "registry HardwareConfig GUID", "{80b07740-9476-1189-4553-5d811a925b00}", true });
+        const ConsistencyReport biosOk = consistencyCheck(biosBase);
+        CHECK(biosOk.clean());
+        ConsistencyInput cacheBad = biosBase;
+        cacheBad.entries[1].value = "11/09/2023";
+        const ConsistencyReport cacheBadReport = consistencyCheck(cacheBad);
+        CHECK(!cacheBadReport.clean());
+        bool hasCacheCode = false;
+        for (const ConsistencyFinding& f : cacheBadReport.findings) if (f.code == "bios-cache-date-mismatch") hasCacheCode = true;
+        CHECK(hasCacheCode);
+        ConsistencyInput hwBad = biosBase;
+        hwBad.entries[2].value = "11/09/2023";
+        const ConsistencyReport hwBadReport = consistencyCheck(hwBad);
+        CHECK(!hwBadReport.clean());
+        bool hasHwCode = false;
+        for (const ConsistencyFinding& f : hwBadReport.findings) if (f.code == "hwconfig-bios-date-mismatch") hasHwCode = true;
+        CHECK(hasHwCode);
+        ConsistencyInput serialBad = biosBase;
+        serialBad.entries[3].value = "not a serial";
+        const ConsistencyReport serialBadReport = consistencyCheck(serialBad);
+        CHECK(!serialBadReport.clean());
+        bool hasSerialCode = false;
+        for (const ConsistencyFinding& f : serialBadReport.findings) if (f.code == "disk-serial-shape") hasSerialCode = true;
+        CHECK(hasSerialCode);
+        CHECK(auditIsUserMode("registry disk serial 1"));
+        CHECK(auditIsUserMode("registry BIOS cache date"));
+        CHECK(auditIsUserMode("registry HardwareConfig BIOS date"));
+        CHECK(verifyDeviceClass("registry disk serial 1") == "registry");
+        ConsistencyInput guidBad = biosBase;
+        guidBad.entries[4].value = "not-a-guid";
+        const ConsistencyReport guidBadReport = consistencyCheck(guidBad);
+        CHECK(!guidBadReport.clean());
+        bool hasGuidCode = false;
+        for (const ConsistencyFinding& f : guidBadReport.findings) if (f.code == "hwconfig-guid-shape") hasGuidCode = true;
+        CHECK(hasGuidCode);
+        CHECK(auditIsUserMode("registry HardwareConfig GUID"));
+        CHECK(verifyDeviceClass("registry HardwareConfig GUID") == "registry");
+
+        Backup renamed;
+        renamed.data = nlohmann::json::object();
+        CHECK(!renamed.hasRenamedKey(L"SYSTEM\\HardwareConfig\\{old}"));
+        renamed.recordRenamedKey(HKEY_LOCAL_MACHINE, L"SYSTEM\\HardwareConfig\\{old}", L"SYSTEM\\HardwareConfig\\{new}");
+        CHECK(renamed.hasRenamedKey(L"SYSTEM\\HardwareConfig\\{old}"));
+        CHECK(renamed.data["renamed_keys"].size() == 1);
+        renamed.recordRenamedKey(HKEY_LOCAL_MACHINE, L"SYSTEM\\HardwareConfig\\{old}", L"SYSTEM\\HardwareConfig\\{other}");
+        CHECK(renamed.data["renamed_keys"].size() == 1);
+        renamed.recordRenamedKey(HKEY_LOCAL_MACHINE, L"SYSTEM\\HardwareConfig\\{new}", L"SYSTEM\\HardwareConfig\\{new2}");
+        CHECK(renamed.data["renamed_keys"].size() == 2);
+        CHECK(renamed.data["renamed_keys"][0]["from"] == "SYSTEM\\HardwareConfig\\{old}");
+        CHECK(renamed.data["renamed_keys"][0]["to"] == "SYSTEM\\HardwareConfig\\{new}");
+        CHECK(renamed.data["renamed_keys"][1]["from"] == "SYSTEM\\HardwareConfig\\{new}");
+        CHECK(renamed.data["renamed_keys"][1]["root"] == "HKLM");
     }
 
     restoreDataDir();

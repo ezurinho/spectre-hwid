@@ -56,6 +56,74 @@ bool writeRegValue(Backup& backup, HKEY root, const std::wstring& path, const st
     return regWrite(root, path, name, type, data);
 }
 
+int deleteKeyTree(HKEY parent, const std::wstring& path, bool dryRun);
+
+bool keyExists(HKEY root, const std::wstring& path)
+{
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(root, path.c_str(), 0, KEY_READ, &key) != ERROR_SUCCESS) return false;
+    RegCloseKey(key);
+    return true;
+}
+
+// 1.80: copies every value and child key of src into dst.
+bool copyKeyTree(HKEY src, HKEY dst)
+{
+    bool ok = true;
+    for (DWORD index = 0; ok; ++index) {
+        wchar_t name[512]{};
+        DWORD nameLen = 512;
+        DWORD type = 0;
+        DWORD size = 0;
+        const LONG rc = RegEnumValueW(src, index, name, &nameLen, nullptr, &type, nullptr, &size);
+        if (rc == ERROR_NO_MORE_ITEMS) break;
+        if (rc != ERROR_SUCCESS) { ok = false; break; }
+        std::vector<uint8_t> data(size);
+        if (size > 0 && RegQueryValueExW(src, name, nullptr, &type, data.data(), &size) != ERROR_SUCCESS) {
+            ok = false;
+            break;
+        }
+        if (RegSetValueExW(dst, name, 0, type, data.empty() ? nullptr : data.data(), size) != ERROR_SUCCESS) {
+            ok = false;
+            break;
+        }
+    }
+    for (DWORD index = 0; ok; ++index) {
+        wchar_t name[512]{};
+        DWORD nameLen = 512;
+        const LONG rc = RegEnumKeyExW(src, index, name, &nameLen, nullptr, nullptr, nullptr, nullptr);
+        if (rc == ERROR_NO_MORE_ITEMS) break;
+        if (rc != ERROR_SUCCESS) { ok = false; break; }
+        HKEY srcChild = nullptr;
+        HKEY dstChild = nullptr;
+        if (RegOpenKeyExW(src, name, 0, KEY_READ, &srcChild) != ERROR_SUCCESS) { ok = false; break; }
+        if (RegCreateKeyExW(dst, name, 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &dstChild, nullptr) != ERROR_SUCCESS) {
+            RegCloseKey(srcChild);
+            ok = false;
+            break;
+        }
+        ok = copyKeyTree(srcChild, dstChild);
+        RegCloseKey(srcChild);
+        RegCloseKey(dstChild);
+    }
+    return ok;
+}
+
+bool copyKeyTreePath(HKEY root, const std::wstring& fromPath, const std::wstring& toPath)
+{
+    HKEY src = nullptr;
+    if (RegOpenKeyExW(root, fromPath.c_str(), 0, KEY_READ, &src) != ERROR_SUCCESS) return false;
+    HKEY dst = nullptr;
+    if (RegCreateKeyExW(root, toPath.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &dst, nullptr) != ERROR_SUCCESS) {
+        RegCloseKey(src);
+        return false;
+    }
+    const bool ok = copyKeyTree(src, dst);
+    RegCloseKey(dst);
+    RegCloseKey(src);
+    return ok;
+}
+
 std::string macWithColons(const std::string& hex)
 {
     std::string out;
@@ -289,6 +357,79 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
         else
             report.skipped.push_back("DiskPeripheral id: not present");
     }
+    // 1.80: disk serial cache under HARDWARE\DEVICEMAP\Scsi (EAC reads it).
+    // SerialNumber is "XXXX_XXXX_...." and DeviceIdentifierPage is the VPD
+    // page 0x80 ("eui." + the same hex digits). Volatile cache, best effort.
+    {
+        const wchar_t* kScsi = L"HARDWARE\\DEVICEMAP\\Scsi";
+        int disks = 0;
+        int pages = 0;
+        for (const std::wstring& port : regSubkeys(HKEY_LOCAL_MACHINE, kScsi)) {
+            const std::wstring portPath = std::wstring(kScsi) + L"\\" + port;
+            for (const std::wstring& bus : regSubkeys(HKEY_LOCAL_MACHINE, portPath)) {
+                const std::wstring busPath = portPath + L"\\" + bus;
+                for (const std::wstring& target : regSubkeys(HKEY_LOCAL_MACHINE, busPath)) {
+                    const std::wstring targetPath = busPath + L"\\" + target;
+                    for (const std::wstring& lun : regSubkeys(HKEY_LOCAL_MACHINE, targetPath)) {
+                        const std::wstring lunPath = targetPath + L"\\" + lun;
+                        std::wstring serial;
+                        if (!regReadString(HKEY_LOCAL_MACHINE, lunPath, L"SerialNumber", serial)) continue;
+                        const std::string nextSerial = randomDiskSerialLike(utf8(serial));
+                        if (nextSerial.empty()) continue;
+                        if (writeRegValue(backup, HKEY_LOCAL_MACHINE, lunPath, L"SerialNumber", REG_SZ,
+                                stringBytes(widen(nextSerial)), opt.dryRun))
+                            ++disks;
+                        else
+                            report.failed.push_back("registry disk SerialNumber: " + winError());
+                        DWORD type = 0;
+                        std::vector<uint8_t> page;
+                        if (regRead(HKEY_LOCAL_MACHINE, lunPath, L"DeviceIdentifierPage", type, page)
+                            && type == REG_BINARY && patchDeviceIdentifierPage(page, nextSerial)) {
+                            if (writeRegValue(backup, HKEY_LOCAL_MACHINE, lunPath, L"DeviceIdentifierPage", REG_BINARY, page, opt.dryRun))
+                                ++pages;
+                            else
+                                report.failed.push_back("registry disk DeviceIdentifierPage: " + winError());
+                        }
+                    }
+                }
+            }
+        }
+        if (disks > 0)
+            report.applied.push_back("registry disk serial cache -> " + std::to_string(disks) + " disk(s)"
+                + (pages > 0 ? ", " + std::to_string(pages) + " id page(s)" : ""));
+        else
+            report.skipped.push_back("disk serial cache: not present");
+    }
+    // 1.80: HardwareConfig GUID (btbd/hwid). Windows keeps the hardware
+    // profile under SYSTEM\HardwareConfig\{GUID} and points LastConfig at it.
+    // Copy the profile to a new GUID, remove the old key, then move LastConfig.
+    {
+        std::wstring lastConfig;
+        if (regReadString(HKEY_LOCAL_MACHINE, L"SYSTEM\\HardwareConfig", L"LastConfig", lastConfig)) {
+            const std::string oldGuid = utf8(lastConfig);
+            const std::string newGuid = randomGuid();
+            const std::wstring oldPath = L"SYSTEM\\HardwareConfig\\" + lastConfig;
+            const std::wstring newPath = L"SYSTEM\\HardwareConfig\\" + widen(newGuid);
+            if (isGuidText(oldGuid, true, false, 0) && oldGuid != newGuid
+                && keyExists(HKEY_LOCAL_MACHINE, oldPath)) {
+                backup.recordRenamedKey(HKEY_LOCAL_MACHINE, oldPath, newPath);
+                bool ok = true;
+                if (!opt.dryRun) {
+                    ok = copyKeyTreePath(HKEY_LOCAL_MACHINE, oldPath, newPath);
+                    if (ok) ok = deleteKeyTree(HKEY_LOCAL_MACHINE, oldPath, false) > 0;
+                }
+                if (ok && writeRegValue(backup, HKEY_LOCAL_MACHINE, L"SYSTEM\\HardwareConfig", L"LastConfig",
+                        REG_SZ, stringBytes(widen(newGuid)), opt.dryRun))
+                    report.applied.push_back("registry HardwareConfig GUID -> " + newGuid);
+                else
+                    report.failed.push_back("registry HardwareConfig GUID: " + winError());
+            } else {
+                report.skipped.push_back("HardwareConfig GUID: not a GUID key");
+            }
+        } else {
+            report.skipped.push_back("HardwareConfig GUID: not present");
+        }
+    }
 
     // 1.9: Dhcpv6DUID (binary, keep byte length and REG type) is the IPv6
     // privacy identifier; only exists on machines with IPv6 configured.
@@ -338,6 +479,22 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
                 report.applied.push_back("registry BIOSReleaseDate -> " + biosDate);
             else
                 report.failed.push_back("registry BIOSReleaseDate: " + winError());
+            // 1.80: the same date in the two caches EAC reads: the volatile
+            // HARDWARE\DESCRIPTION\System\BIOS mirror and HardwareConfig\Current.
+            struct DateCache { const wchar_t* path; const char* label; };
+            const DateCache caches[] = {
+                { L"HARDWARE\\DESCRIPTION\\System\\BIOS", "registry BIOS cache date" },
+                { L"SYSTEM\\HardwareConfig\\Current", "registry HardwareConfig BIOS date" },
+            };
+            for (const DateCache& c : caches) {
+                std::wstring existing;
+                if (!regReadString(HKEY_LOCAL_MACHINE, c.path, L"BIOSReleaseDate", existing)) continue;
+                if (writeRegValue(backup, HKEY_LOCAL_MACHINE, c.path, L"BIOSReleaseDate", REG_SZ,
+                        stringBytes(widen(biosDate)), opt.dryRun))
+                    report.applied.push_back(std::string(c.label) + " -> " + biosDate);
+                else
+                    report.failed.push_back(std::string(c.label) + ": " + winError());
+            }
         }
     }
 
@@ -940,6 +1097,29 @@ void spoofHostname(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
 
 // ---- restore ----------------------------------------------------------------
 
+// 1.80: moves a renamed subkey back. Runs in reverse order so a key renamed
+// more than once walks back to its first name.
+void restoreRenamedKeys(Backup& backup, SpoofReport& report)
+{
+    if (!backup.data.contains("renamed_keys") || !backup.data["renamed_keys"].is_array()) return;
+    const auto& list = backup.data["renamed_keys"];
+    for (auto it = list.rbegin(); it != list.rend(); ++it) {
+        const HKEY root = rootFromName(widen(it->value("root", "HKLM")));
+        const std::wstring from = widen(it->value("from", ""));
+        const std::wstring to = widen(it->value("to", ""));
+        if (from.empty() || to.empty()) continue;
+        if (!keyExists(root, to)) {
+            if (keyExists(root, from)) continue; // already back
+            report.failed.push_back("restore key " + utf8(from) + ": renamed key missing");
+            continue;
+        }
+        bool ok = copyKeyTreePath(root, to, from);
+        if (ok) ok = deleteKeyTree(root, to, false) > 0;
+        if (ok) report.applied.push_back("restored key " + utf8(from));
+        else report.failed.push_back("restore key " + utf8(from) + ": " + winError());
+    }
+}
+
 void restoreRegistry(Backup& backup, SpoofReport& report)
 {
     for (const auto& entry : backup.data["registry"]) {
@@ -1428,6 +1608,7 @@ SpoofReport runRestore(Backup& backup)
         return report;
     }
     backup.loadOrCreate();
+    restoreRenamedKeys(backup, report);
     restoreRegistry(backup, report);
     restoreBootSectors(backup, report);
     restoreHostname(backup, report);
@@ -1518,6 +1699,19 @@ SpoofReport previewRestore(Backup& backup)
             report.applied.push_back("would restore " + label + ": "
                 + (exists ? restoreValuePreview(currentType, current) : std::string("(not set)"))
                 + " -> " + restoreValuePreview(type, original));
+        }
+    }
+    if (backup.data.contains("renamed_keys") && backup.data["renamed_keys"].is_array()) {
+        const auto& list = backup.data["renamed_keys"];
+        for (auto it = list.rbegin(); it != list.rend(); ++it) {
+            const HKEY root = rootFromName(widen(it->value("root", "HKLM")));
+            const std::wstring from = widen(it->value("from", ""));
+            const std::wstring to = widen(it->value("to", ""));
+            if (from.empty() || to.empty()) continue;
+            if (keyExists(root, to))
+                report.applied.push_back("would restore key " + utf8(from));
+            else
+                report.skipped.push_back("already original key " + utf8(from));
         }
     }
     for (const auto& entry : backup.data["boot_sectors"]) {
@@ -1615,6 +1809,36 @@ void printIdentifiers()
         else
             std::printf("  %-20s: (not set)\n", "DiskPeripheral id");
     }
+    // 1.80: disk serial cache (HARDWARE\DEVICEMAP\Scsi) and the two BIOS date caches.
+    {
+        const wchar_t* kScsi = L"HARDWARE\\DEVICEMAP\\Scsi";
+        for (const std::wstring& port : regSubkeys(HKEY_LOCAL_MACHINE, kScsi)) {
+            const std::wstring portPath = std::wstring(kScsi) + L"\\" + port;
+            std::string serial;
+            for (const std::wstring& bus : regSubkeys(HKEY_LOCAL_MACHINE, portPath)) {
+                const std::wstring busPath = portPath + L"\\" + bus;
+                for (const std::wstring& target : regSubkeys(HKEY_LOCAL_MACHINE, busPath)) {
+                    const std::wstring targetPath = busPath + L"\\" + target;
+                    for (const std::wstring& lun : regSubkeys(HKEY_LOCAL_MACHINE, targetPath)) {
+                        std::wstring value;
+                        if (regReadString(HKEY_LOCAL_MACHINE, targetPath + L"\\" + lun, L"SerialNumber", value)) {
+                            serial = utf8(value);
+                            break;
+                        }
+                    }
+                    if (!serial.empty()) break;
+                }
+                if (!serial.empty()) break;
+            }
+            if (serial.empty()) continue;
+            std::string id = utf8(port);
+            if (id.rfind("Scsi Port ", 0) == 0) id = id.substr(10);
+            std::printf("  %-20s: %s\n", ("disk serial " + id).c_str(), serial.c_str());
+        }
+    }
+    printValue("BIOS cache date", HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\BIOS", L"BIOSReleaseDate");
+    printValue("HWConfig BIOS date", HKEY_LOCAL_MACHINE, L"SYSTEM\\HardwareConfig\\Current", L"BIOSReleaseDate");
+    printValue("HWConfig GUID", HKEY_LOCAL_MACHINE, L"SYSTEM\\HardwareConfig", L"LastConfig");
     {
         DWORD type = 0;
         std::vector<uint8_t> raw;
@@ -1877,6 +2101,36 @@ std::vector<AuditEntry> collectAudit()
             }
         }
         addAuditEntry(out, "registry DiskPeripheral id", diskId);
+    }
+    // 1.80: the two BIOS date caches EAC reads, and the disk serial cache.
+    regString("registry BIOS cache date", HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\BIOS", L"BIOSReleaseDate");
+    regString("registry HardwareConfig BIOS date", HKEY_LOCAL_MACHINE, L"SYSTEM\\HardwareConfig\\Current", L"BIOSReleaseDate");
+    regString("registry HardwareConfig GUID", HKEY_LOCAL_MACHINE, L"SYSTEM\\HardwareConfig", L"LastConfig");
+    {
+        const wchar_t* kScsi = L"HARDWARE\\DEVICEMAP\\Scsi";
+        for (const std::wstring& port : regSubkeys(HKEY_LOCAL_MACHINE, kScsi)) {
+            const std::wstring portPath = std::wstring(kScsi) + L"\\" + port;
+            std::string serial;
+            for (const std::wstring& bus : regSubkeys(HKEY_LOCAL_MACHINE, portPath)) {
+                const std::wstring busPath = portPath + L"\\" + bus;
+                for (const std::wstring& target : regSubkeys(HKEY_LOCAL_MACHINE, busPath)) {
+                    const std::wstring targetPath = busPath + L"\\" + target;
+                    for (const std::wstring& lun : regSubkeys(HKEY_LOCAL_MACHINE, targetPath)) {
+                        std::wstring value;
+                        if (regReadString(HKEY_LOCAL_MACHINE, targetPath + L"\\" + lun, L"SerialNumber", value)) {
+                            serial = utf8(value);
+                            break;
+                        }
+                    }
+                    if (!serial.empty()) break;
+                }
+                if (!serial.empty()) break;
+            }
+            if (serial.empty()) continue;
+            std::string id = utf8(port);
+            if (id.rfind("Scsi Port ", 0) == 0) id = id.substr(10);
+            addAuditEntry(out, "registry disk serial " + id, serial);
+        }
     }
     {
         DWORD type = 0;

@@ -134,6 +134,38 @@ ConsistencyReport consistencyCheck(const ConsistencyInput& input)
             issue("disk-peripheral-shape", "DiskPeripheral id does not look like 8 hex digits and a suffix");
     }
 
+    const std::string biosDate = entryValue(input.entries, "registry BIOSReleaseDate");
+
+    // 1.80: the two BIOS date caches EAC reads must match the registry
+    // BIOSReleaseDate mirror.
+    const std::string biosCacheDate = entryValue(input.entries, "registry BIOS cache date");
+    if (!biosDate.empty() && !biosCacheDate.empty()) {
+        ++report.checks;
+        if (!biosDatesMatch(biosDate, biosCacheDate))
+            issue("bios-cache-date-mismatch", "HARDWARE\\DESCRIPTION\\System\\BIOS BIOSReleaseDate does not match the registry BIOSReleaseDate");
+    }
+    const std::string hwConfigBiosDate = entryValue(input.entries, "registry HardwareConfig BIOS date");
+    if (!biosDate.empty() && !hwConfigBiosDate.empty()) {
+        ++report.checks;
+        if (!biosDatesMatch(biosDate, hwConfigBiosDate))
+            issue("hwconfig-bios-date-mismatch", "HardwareConfig\\Current BIOSReleaseDate does not match the registry BIOSReleaseDate");
+    }
+    const std::string hwConfigGuid = entryValue(input.entries, "registry HardwareConfig GUID");
+    if (!hwConfigGuid.empty()) {
+        ++report.checks;
+        if (!isGuidText(hwConfigGuid, true, false, 0))
+            issue("hwconfig-guid-shape", "HardwareConfig LastConfig is not a braced GUID");
+    }
+
+    // 1.80: disk serial cache entries must keep the "XXXX_XXXX." shape.
+    for (const AuditEntry& entry : input.entries) {
+        if (entry.label.rfind("registry disk serial ", 0) != 0) continue;
+        if (!entry.present || entry.value.empty()) continue;
+        ++report.checks;
+        if (!isDiskSerialShape(entry.value))
+            issue("disk-serial-shape", entry.label + " does not look like XXXX_XXXX_XXXX.");
+    }
+
     const std::string productId = entryValue(input.entries, "registry ProductId");
     if (!productId.empty()) {
         ++report.checks;
@@ -158,7 +190,6 @@ ConsistencyReport consistencyCheck(const ConsistencyInput& input)
             issue("chid-shape", "ComputerHardwareIds has an entry that is not a braced uppercase v5 GUID");
     }
 
-    const std::string biosDate = entryValue(input.entries, "registry BIOSReleaseDate");
     if (!biosDate.empty()) {
         ++report.checks;
         if (!isBiosDateShape(biosDate, input.nowYear))
