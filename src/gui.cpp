@@ -75,8 +75,9 @@ constexpr int kIdConsistency = 142; // 1.71: run the identity consistency check
 constexpr int kIdTemporary = 143; // 1.74: restore the original IDs at the next logon
 constexpr int kIdQuarantine = 144; // 1.87: clean moves files to quarantine instead of deleting
 constexpr int kIdAllUsers = 145; // 1.87: clean file traces of other user profiles
-constexpr int kIdUsbHistory = 146; // 1.89: clean old USB device history
+constexpr int kIdUsbHistory = 146; // 1.89: clean old device history (USB, HID, Bluetooth)
 constexpr int kIdRebootDelete = 147; // 1.89: delete locked traces on next reboot
+constexpr int kIdEventLogs = 148; // 1.90: clear trace event logs
 constexpr int kIdSlotCombo = 126;
 constexpr int kIdSlotSave = 127;
 constexpr int kIdSlotRestore = 128;
@@ -231,8 +232,9 @@ struct GuiState {
     HWND temporary = nullptr; // 1.74
     HWND quarantine = nullptr; // 1.87
     HWND allUsers = nullptr; // 1.87
-    HWND usbHistory = nullptr; // 1.89
+    HWND deviceHistory = nullptr; // 1.89: USB, HID and Bluetooth device history
     HWND rebootDelete = nullptr; // 1.89
+    HWND eventLogs = nullptr; // 1.90
     HWND summary = nullptr;
     HWND log = nullptr;
     HWND btnSpoof = nullptr;
@@ -2524,8 +2526,9 @@ void updateSummaryAndControls(HWND hwnd, GuiState& state)
     show(state.temporary, adv);
     show(state.quarantine, adv);
     show(state.allUsers, adv);
-    show(state.usbHistory, adv);
+    show(state.deviceHistory, adv);
     show(state.rebootDelete, adv);
+    show(state.eventLogs, adv);
     show(state.btnRefresh, adv);
     show(state.btnUpdate, adv);
     // 1.17: the update button is only visible while a newer release is known to exist.
@@ -2704,11 +2707,12 @@ void runAction(HWND hwnd, GuiState& state, const std::string& kind)
         std::vector<std::string> notes;
         const bool quarantine = isCheckboxOn(state.quarantine);
         const bool allUsers = isCheckboxOn(state.allUsers);
-        const bool usbHistory = isCheckboxOn(state.usbHistory);
+        const bool deviceHistory = isCheckboxOn(state.deviceHistory);
         const bool rebootDelete = isCheckboxOn(state.rebootDelete);
+        const bool eventLogs = isCheckboxOn(state.eventLogs);
         std::string quarantineId;
         const int removed = cleanTraces(notes, false, kCleanAll, allUsers, quarantine, false, &quarantineId,
-            usbHistory, rebootDelete);
+            deviceHistory, rebootDelete, eventLogs);
         appendLog(state.log, std::string("[clean] ") + (quarantine ? "moved " : "removed ")
             + std::to_string(removed) + " files" + (allUsers ? " (all users)" : ""));
         appendSpoofHistory(timestamp(), "clean", "traces", "");
@@ -2863,10 +2867,12 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             BS_OWNERDRAW | WS_TABSTOP, kIdQuarantine);
         state->allUsers = make(L"BUTTON", L"Clean other user profiles (files + registry)",
             BS_OWNERDRAW | WS_TABSTOP, kIdAllUsers);
-        state->usbHistory = make(L"BUTTON", L"Clean old USB device history",
+        state->deviceHistory = make(L"BUTTON", L"Clean old device history (USB, HID, Bluetooth)",
             BS_OWNERDRAW | WS_TABSTOP, kIdUsbHistory);
         state->rebootDelete = make(L"BUTTON", L"Delete locked traces on next reboot",
             BS_OWNERDRAW | WS_TABSTOP, kIdRebootDelete);
+        state->eventLogs = make(L"BUTTON", L"Clear trace event logs (device, update, network)",
+            BS_OWNERDRAW | WS_TABSTOP, kIdEventLogs);
         state->summary = make(L"STATIC", L"", SS_OWNERDRAW, kIdSummary);
         state->btnSpoof = make(L"BUTTON", L"Spoof now", BS_OWNERDRAW | WS_TABSTOP, kIdSpoof);
         state->btnPreview = make(L"BUTTON", L"Preview (dry run)", BS_OWNERDRAW | WS_TABSTOP, kIdPreview);
@@ -3402,7 +3408,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         const DRAWITEMSTRUCT* item = reinterpret_cast<const DRAWITEMSTRUCT*>(lp);
         if (!state || !item) break;
         if (item->CtlType == ODT_BUTTON) {
-            if (item->CtlID == kIdDryRun || item->CtlID == kIdRotateToggle || item->CtlID == kIdAllowSystem || item->CtlID == kIdTemporary || item->CtlID == kIdQuarantine || item->CtlID == kIdAllUsers || item->CtlID == kIdUsbHistory || item->CtlID == kIdRebootDelete) drawCheckbox(item, *state);
+            if (item->CtlID == kIdDryRun || item->CtlID == kIdRotateToggle || item->CtlID == kIdAllowSystem || item->CtlID == kIdTemporary || item->CtlID == kIdQuarantine || item->CtlID == kIdAllUsers || item->CtlID == kIdUsbHistory || item->CtlID == kIdRebootDelete || item->CtlID == kIdEventLogs) drawCheckbox(item, *state);
             else drawButton(item, *state);
             return TRUE;
         }
@@ -3692,12 +3698,17 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         if (id == kIdUsbHistory) {
-            setCheckboxOn(state->usbHistory, !isCheckboxOn(state->usbHistory));
+            setCheckboxOn(state->deviceHistory, !isCheckboxOn(state->deviceHistory));
             updateSummaryAndControls(hwnd, *state);
             return 0;
         }
         if (id == kIdRebootDelete) {
             setCheckboxOn(state->rebootDelete, !isCheckboxOn(state->rebootDelete));
+            updateSummaryAndControls(hwnd, *state);
+            return 0;
+        }
+        if (id == kIdEventLogs) {
+            setCheckboxOn(state->eventLogs, !isCheckboxOn(state->eventLogs));
             updateSummaryAndControls(hwnd, *state);
             return 0;
         }
@@ -4292,9 +4303,11 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
             cy += S(scale, 26) + gap;
             placeBody(state.allUsers, innerX, cy, innerW, S(scale, 26));
             cy += S(scale, 26) + gap;
-            placeBody(state.usbHistory, innerX, cy, innerW, S(scale, 26));
+            placeBody(state.deviceHistory, innerX, cy, innerW, S(scale, 26));
             cy += S(scale, 26) + gap;
             placeBody(state.rebootDelete, innerX, cy, innerW, S(scale, 26));
+            cy += S(scale, 26) + gap;
+            placeBody(state.eventLogs, innerX, cy, innerW, S(scale, 26));
             cy += S(scale, 26) + gap;
         }
         const int primaryH = S(scale, 42);
@@ -4635,8 +4648,9 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         hide(state.temporary);
         hide(state.quarantine);
         hide(state.allUsers);
-        hide(state.usbHistory);
+        hide(state.deviceHistory);
         hide(state.rebootDelete);
+        hide(state.eventLogs);
         hide(state.btnRefresh);
         hide(state.btnUpdate);
         hide(state.btnElevate);
@@ -4825,7 +4839,7 @@ std::vector<int> guiControlIds()
         kIdRotateToggle, kIdRotateHours, kIdRotateNow, kIdRotateStatus, kIdRotateTask,
         kIdVerifyNow, kIdVerifyStatus, kIdExportCsv, kIdDoctor, kIdConsistency, kIdStream, kIdAccent,
         kIdSlotCombo, kIdSlotSave, kIdSlotRestore, kIdSlotDelete, kIdSlotStatus, kIdAllowSystem, kIdTemporary,
-        kIdQuarantine, kIdAllUsers, kIdUsbHistory, kIdRebootDelete
+        kIdQuarantine, kIdAllUsers, kIdUsbHistory, kIdRebootDelete, kIdEventLogs
     };
 }
 
@@ -5309,7 +5323,7 @@ int renderGui(const std::string& dir)
         appendLog(state->log, "  + cleared boot logs, update logs, NVIDIA telemetry");
         appendLog(state->log, "  + cleared EAC registry traces, 7 launcher caches");
         appendLog(state->log, "  + cleared shader caches, WMI logs, ProgramData caches");
-        appendLog(state->log, "  + cleared old USB device history, scheduled locked traces");
+        appendLog(state->log, "  + cleared old device history, event logs, scheduled locked traces");
         appendLog(state->log, "[i] identity seed 4f2a91c0e3b1d7a2 - stable");
         appendLog(state->log, "[i] original values saved to C:\\ProgramData\\Spectre\\backup.json");
         updateSummaryAndControls(hwnd, *state);

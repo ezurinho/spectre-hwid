@@ -1,6 +1,6 @@
-# FEATURE-COMPARISON: spectre 1.89 vs popular HWID spoofers (2026-12)
+# FEATURE-COMPARISON: spectre 1.90 vs popular HWID spoofers (2026-12)
 
-Research snapshot (GitHub API + READMEs, Dec 2026; updated for 1.89 on 2026-12-23).
+Research snapshot (GitHub API + READMEs, Dec 2026; updated for 1.90 on 2026-12-23).
 Stars and licenses as read from the GitHub API on 2026-12-19. Goal: list every
 feature the popular open-source tools cover and show which ones spectre covers in
 user mode (no driver, no kernel).
@@ -41,10 +41,13 @@ user mode (no driver, no kernel).
 | MAC override (vendor OUI kept) | yes | **yes** | real Ethernet/Wi-Fi only, virtual/VPN skipped |
 | Hostname + Tcpip Hostname / NV Hostname | yes | **yes** | full mirror set |
 | Launcher caches (Ubisoft, Riot, Epic, Discord, Xbox) | yes (Plox) | **yes** | `cleanLauncherCaches`, `--clean --only caches` (1.85) |
-| Trace cleaner (temp, prefetch, DNS/ARP, MRU, BAM, NetworkList, event logs) | yes | **yes** | plus thumbcache/iconcache, service profile traces, MEMORY.DMP, EAC registry (1.85), BAM/DAM, Office MRU, portable devices, Explorer startup logs (1.86), all user profiles and display cache (1.87), GPU shader caches, WMI logs, ProgramData caches, autoplay handlers, TrayNotify (1.88), Windows Update ids, SoftwareDistribution cache (1.89) |
+| Trace cleaner (temp, prefetch, DNS/ARP, MRU, BAM, NetworkList, event logs) | yes | **yes** | plus thumbcache/iconcache, service profile traces, MEMORY.DMP, EAC registry (1.85), BAM/DAM, Office MRU, portable devices, Explorer startup logs (1.86), all user profiles and display cache (1.87), GPU shader caches, WMI logs, ProgramData caches, autoplay handlers, TrayNotify (1.88), Windows Update ids, SoftwareDistribution cache (1.89), trace event logs, browser caches, LogonUI last user, setupapi offline log, Firefox crashes, UPnP devices (1.90) |
 | Reversible clean (quarantine + restore) | some (AwareCheats, Apex spoofer) | **yes** | `--clean --quarantine` moves files to `%ProgramData%\Spectre\quarantine\<id>`; `--quarantine-list`, `--quarantine-restore ID`, `--quarantine-delete ID` (1.87); saved registry key trees as `.hiv` files restored with `RegRestoreKey` (1.89) |
-| Old USB device history cleanup | some (USBOblivion) | **yes** | `--clean --usb-history` removes old `Enum\USB`, `Enum\USBSTOR` and `WPDBUSENUM` keys, keeps connected devices; `--quarantine` saves the key trees (1.89) |
-| Locked trace reboot delete | some | **yes** | `--clean --reboot-delete` deletes `Amcache.hve` and SRUM files now or schedules them for the next reboot (1.89) |
+| Old device history cleanup (USB, HID, Bluetooth) | some (USBOblivion) | **yes** | `--clean --device-history` (old name `--usb-history`) removes old `Enum\USB`, `Enum\USBSTOR`, `Enum\HID`, `Enum\BTHENUM`, `Enum\BTHLE`, `Enum\BTHLEDevice`, `WPDBUSENUM` keys and old paired Bluetooth devices, keeps connected devices; `--quarantine` saves the key trees (1.89, 1.90) |
+| Trace event log cleanup | some (01RG0) | **yes** | `--clean --event-logs` clears 171 trace channels (device, network, update, store, shell, account, audio, camera, print, script, WMI, code integrity, backup); never Security, Defender, BitLocker or Crypto (1.90) |
+| Browser cache cleanup | some | **yes** | `--clean caches` and `--traces` clear Edge, Chrome, Brave, Opera, Vivaldi, Chromium and Firefox caches; cookies, passwords and history stay (1.90) |
+| Last logged-on user / UPnP / setupapi offline | some | **yes** | LogonUI last user values, `UPnP Device Host\Devices` subkeys, `setupapi.offline.log`, Firefox crash dumps (1.90) |
+| Locked trace reboot delete | some | **yes** | `--clean --reboot-delete` deletes `Amcache.hve`, SRUM files and AppCompat inventory files now or schedules them for the next reboot (1.89, 1.90) |
 | Windows Update client id rotation | some (HwidSpoofer) | **yes** | `--spoof` rotates `SusClientId`, `SusClientIdValidation`, `TraceId`; `--clean` clears them (1.89) |
 | All user profiles file traces | some | **yes** | `--clean --all-users` clears Temp, Recent, caches and history files of the other profiles (1.87) |
 | All user profiles registry hives | some (AwareCheats) | **yes** | `--clean --all-users` loads the other `NTUSER.DAT` hives under `HKEY_USERS`, clears the per-user trace keys and unloads them; dry run never loads a hive (1.88) |
@@ -72,7 +75,7 @@ user mode (no driver, no kernel).
 | Monitor EDID | kernel only | **no** | dxgkrnl cache |
 | Firmware SMBIOS table (live, not cache) | kernel / UEFI | **no** | `GetSystemFirmwareTable` still returns real values |
 | Kernel driver / hook / mapper | yes | **no (by design)** | unsigned driver = high detection signal |
-| Usb / USBSTOR serials | some | audit + opt-in clean | audit lists them; `--clean --usb-history` removes old device keys (1.89) |
+| Usb / USBSTOR serials | some | audit + opt-in clean | audit lists them; `--clean --device-history` removes old USB, HID and Bluetooth device keys (1.89, 1.90) |
 
 ## Honest summary
 
@@ -81,7 +84,8 @@ user mode (no driver, no kernel).
   OUI-preserving MAC, Dhcpv6DUID, BIOS date, launcher caches, volume serials on NTFS,
   FAT12/16, FAT32 and exFAT (512 or 4096 byte sectors), quarantine clean (files and key
   trees), all-user file traces and registry hives, GPU shader caches, WMI logs, old USB
-  device history, locked trace reboot delete, Windows Update client id rotation and an
+  device history, HID and Bluetooth device history, trace event logs, browser caches,
+  locked trace reboot delete, Windows Update client id rotation and an
   anti-cheat/security preflight, and it adds an audit mode, dry run, atomic
   backup/restore, profiles, dark GUI and verified auto-update that none of the surveyed
   user-mode tools ship together.
