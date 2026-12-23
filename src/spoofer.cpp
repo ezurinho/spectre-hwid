@@ -47,6 +47,19 @@ const wchar_t* kIdentityExtended = L"SOFTWARE\\Microsoft\\IdentityCRL\\ExtendedP
 const wchar_t* kIdentityToken = L"SOFTWARE\\Microsoft\\IdentityCRL\\Immersive\\production\\Token"; // 1.91
 const wchar_t* kIdentityProperty = L"SOFTWARE\\Microsoft\\IdentityCRL\\Immersive\\production\\Property"; // 1.92
 const wchar_t* kTcpip = L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters";
+const wchar_t* kDeveloperTools = L"SOFTWARE\\Microsoft\\DeveloperTools"; // 1.94
+const wchar_t* kOneDrive = L"SOFTWARE\\Microsoft\\OneDrive"; // 1.94
+const wchar_t* kOneDriveQos = L"SOFTWARE\\Microsoft\\OneDrive\\QoS"; // 1.94
+struct OneDriveIdTarget { const wchar_t* path; const wchar_t* name; };
+const OneDriveIdTarget kOneDriveIds[] = { // 1.94
+    { kOneDrive, L"DeviceIdForODC" },
+    { kOneDrive, L"OriginatorIdForODC" },
+    { kOneDrive, L"BoxIdForOffice" },
+    { kOneDrive, L"OfficeOriginatorID" },
+    { kOneDrive, L"SCOOBECorrelationId" },
+    { kOneDriveQos, L"UUID" },
+    { kOneDriveQos, L"UMID" },
+};
 
 } // namespace
 
@@ -670,6 +683,61 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
             report.applied.push_back("registry HardwareCache ids -> " + std::to_string(changed) + " value(s)");
         else
             report.skipped.push_back("HardwareCache ids: not present");
+    }
+    // 1.94: DeveloperTools\deviceid (HKCU). Microsoft device id used by .NET,
+    // vcpkg and other tools; a plain lowercase UUID. Rotate it with the rest.
+    {
+        std::wstring value;
+        if (regReadString(HKEY_CURRENT_USER, kDeveloperTools, L"deviceid", value)) {
+            const std::string next = randomUuidLike(utf8(value));
+            if (next.empty()) {
+                report.skipped.push_back("DeveloperTools deviceid: shape kept");
+            } else if (writeRegValue(backup, HKEY_CURRENT_USER, kDeveloperTools, L"deviceid", REG_SZ,
+                    stringBytes(widen(next)), opt.dryRun)) {
+                report.applied.push_back("registry DeveloperTools deviceid -> " + next);
+            } else {
+                report.failed.push_back("registry DeveloperTools deviceid: " + winError());
+            }
+        } else {
+            report.skipped.push_back("DeveloperTools deviceid: not present");
+        }
+    }
+    // 1.94: OneDrive cached device ids (HKCU). MachineGuidCollection keeps an
+    // old MachineGuid copy; the ODC / Office / QoS values are per-device ids.
+    {
+        std::wstring value;
+        int present = 0;
+        int otherChanged = 0;
+        if (regReadString(HKEY_CURRENT_USER, kOneDrive, L"MachineGuidCollection", value)) {
+            ++present;
+            const std::string next = guidTextLike(newMachineGuid, utf8(value));
+            if (next.empty()) {
+                report.skipped.push_back("OneDrive MachineGuidCollection: shape kept");
+            } else if (writeRegValue(backup, HKEY_CURRENT_USER, kOneDrive, L"MachineGuidCollection", REG_SZ,
+                    stringBytes(widen(next)), opt.dryRun)) {
+                report.applied.push_back("registry OneDrive MachineGuid -> " + next);
+            } else {
+                report.failed.push_back("registry OneDrive MachineGuid: " + winError());
+            }
+        }
+        for (const OneDriveIdTarget& id : kOneDriveIds) {
+            if (!regReadString(HKEY_CURRENT_USER, id.path, id.name, value)) continue;
+            ++present;
+            const std::string next = randomUuidStyled(utf8(value));
+            if (next.empty()) {
+                report.skipped.push_back(std::string("OneDrive ") + utf8(id.name) + ": shape kept");
+                continue;
+            }
+            if (writeRegValue(backup, HKEY_CURRENT_USER, id.path, id.name, REG_SZ,
+                    stringBytes(widen(next)), opt.dryRun))
+                ++otherChanged;
+            else
+                report.failed.push_back(std::string("registry OneDrive ") + utf8(id.name) + ": " + winError());
+        }
+        if (otherChanged > 0)
+            report.applied.push_back("registry OneDrive ids -> " + std::to_string(otherChanged) + " value(s)");
+        else if (present == 0)
+            report.skipped.push_back("OneDrive ids: not present");
     }
     // 1.81: Windows Activation Technologies MachineId (EAC GetMachineId reads
     // it). Only exists on Windows 10 and older builds; new text with the same
@@ -1778,7 +1846,7 @@ SpoofReport runSpoof(const SpoofOptions& options, Backup& backup)
     // 1.3: a dry run must be side-effect free: trace cleaning is skipped and
     // only reported (research P0).
     if (options.traces && options.dryRun) {
-        report.applied.push_back("traces: would clean temp, prefetch, DNS/ARP, shell history, setupapi logs, Explorer history, jump lists, MuiCache, ShellBags, boot logs, update logs, WDI, USO, Delivery Optimization, WinSAT, NVIDIA telemetry, shader caches, WMI logs, Recycle Bin, Taskband, Search history, GameDVR, AppCompatFlags Layers, EAC registry, EAC/BattlEye/Vanguard logs, Windows Update id, SoftwareDistribution cache, launcher caches, browser caches and USN journal (dry run)");
+        report.applied.push_back("traces: would clean temp, prefetch, DNS/ARP, shell history, setupapi logs, Explorer history, jump lists, MuiCache, ShellBags, boot logs, update logs, WDI, USO, Delivery Optimization, WinSAT, NVIDIA telemetry, shader caches, WMI logs, Recycle Bin, Taskband, Search history, GameDVR, AppCompatFlags Layers, EAC registry, EAC/BattlEye/Vanguard logs, EA AC cache, EAC roaming cache, Cryptnet cache, Fortnite webcache, PCA logs, Windows Update id, SoftwareDistribution cache, launcher caches, browser caches and USN journal (dry run)");
     } else if (options.traces) {
         std::vector<std::string> notes;
         const int removed = cleanTraces(notes);
@@ -2352,6 +2420,9 @@ void printIdentifiers()
     printValue("HWCache disk serial", HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\DeveloperTools\\HardwareCache", L"HardDriveSerialNumber");
     printValue("HWCache MachineGuid", HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\DeveloperTools\\HardwareCache", L"MachineGuid");
     printValue("HWCache Uuid", HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\DeveloperTools\\HardwareCache", L"Uuid");
+    // 1.94: Developer Tools device id and the OneDrive copy of MachineGuid.
+    printValue("DevTools deviceid", HKEY_CURRENT_USER, kDeveloperTools, L"deviceid");
+    printValue("OneDrive MachineGuid", HKEY_CURRENT_USER, kOneDrive, L"MachineGuidCollection");
     printValue("WAT MachineId", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows Activation Technologies\\AdminObject\\Store", L"MachineId");
     {
         std::vector<uint8_t> bytes;
@@ -2761,6 +2832,17 @@ std::vector<AuditEntry> collectAudit()
     regString("registry HardwareCache disk serial", HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\DeveloperTools\\HardwareCache", L"HardDriveSerialNumber");
     regString("registry HardwareCache MachineGuid", HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\DeveloperTools\\HardwareCache", L"MachineGuid");
     regString("registry HardwareCache Uuid", HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\DeveloperTools\\HardwareCache", L"Uuid");
+    // 1.94: Developer Tools device id and OneDrive cached device ids.
+    regString("registry DeveloperTools deviceid", HKEY_CURRENT_USER, kDeveloperTools, L"deviceid");
+    regString("registry OneDrive MachineGuid", HKEY_CURRENT_USER, kOneDrive, L"MachineGuidCollection");
+    {
+        int oneDriveIds = 0;
+        for (const OneDriveIdTarget& id : kOneDriveIds) {
+            std::wstring text;
+            if (regReadString(HKEY_CURRENT_USER, id.path, id.name, text)) ++oneDriveIds;
+        }
+        addAuditEntry(out, "registry OneDrive ids", oneDriveIds > 0 ? std::to_string(oneDriveIds) + " value(s)" : "");
+    }
     regString("registry WAT MachineId", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows Activation Technologies\\AdminObject\\Store", L"MachineId");
     {
         std::vector<uint8_t> bytes;
@@ -3197,12 +3279,13 @@ std::vector<AuditEntry> collectAudit()
         const std::wstring local = envDir(L"LOCALAPPDATA");
         const std::wstring appdata = envDir(L"APPDATA");
         std::vector<DirProbe> dirs = {
-            { "trace EAC ProgramData", L"C:\\ProgramData\\EasyAntiCheat_EOS" },
             { "trace EAC logs", L"C:\\ProgramData\\Epic\\EasyAntiCheat\\Logs" },
-            { "trace EAC local cache", local + L"\\EasyAntiCheat_EOS" },
             { "trace Fortnite logs", local + L"\\FortniteGame\\Saved\\Logs" },
             { "trace Fortnite crashes", local + L"\\FortniteGame\\Saved\\Crashes" },
-            { "trace Fortnite webcache", local + L"\\FortniteGame\\Saved\\WebCache" },
+            // 1.94: EA Javelin cache, EAC roaming cache and PCA launch logs.
+            { "trace EA AC cache", appdata + L"\\EA\\AC" },
+            { "trace EAC roaming cache", appdata + L"\\EasyAntiCheat" },
+            { "trace PCA logs", L"C:\\Windows\\appcompat\\pca" },
             // 1.91: Roblox client logs.
             { "trace Roblox logs", local + L"\\Roblox\\logs" },
             { "trace Epic device id cache", local + L"\\EpicGamesLauncher\\Saved\\DeviceIdCache" },
@@ -3272,29 +3355,43 @@ std::vector<AuditEntry> collectAudit()
         }
         // 1.92: game crash reports and logs (Activision, VALORANT).
         {
+            auto addCount = [](int& total, int n) { if (n > 0) total += n; };
+            // 1.94: all Activision crash_reports folders (Call of Duty, MWIII, bootstrapper).
             int activision = 0;
-            for (const wchar_t* sub : { L"\\Activision\\Call of Duty\\crash_reports", L"\\Activision\\bootstrapper\\crash_reports" }) {
-                const int n = countFilesIn(local + sub);
-                if (n > 0) activision += n;
-            }
+            for (const std::string& dir : activisionCrashDirs(utf8(local)))
+                addCount(activision, countFilesIn(widen(dir)));
             addAuditEntry(out, "trace Activision crashes", fileCountText(activision));
             int valorant = 0;
             for (const wchar_t* sub : { L"\\VALORANT\\Saved\\Logs", L"\\VALORANT\\Saved\\Crashes" }) {
-                const int n = countFilesIn(local + sub);
-                if (n > 0) valorant += n;
+                addCount(valorant, countFilesIn(local + sub));
             }
             addAuditEntry(out, "trace VALORANT logs", fileCountText(valorant));
             // 1.93: BattlEye logs (local and ProgramData).
             int battlEye = 0;
-            {
-                const int n = countFilesIn(local + L"\\BattlEye");
-                if (n > 0) battlEye += n;
-            }
-            {
-                const int n = countFilesIn(L"C:\\ProgramData\\BattlEye");
-                if (n > 0) battlEye += n;
-            }
+            addCount(battlEye, countFilesIn(local + L"\\BattlEye"));
+            addCount(battlEye, countFilesIn(L"C:\\ProgramData\\BattlEye"));
             addAuditEntry(out, "trace BattlEye logs", fileCountText(battlEye));
+            // 1.94: EAC ProgramData / local folders (classic + EOS), Fortnite
+            // webcache_* folders and the CryptnetUrlCache of all profiles.
+            int eacProgramData = 0;
+            addCount(eacProgramData, countFilesIn(L"C:\\ProgramData\\EasyAntiCheat"));
+            addCount(eacProgramData, countFilesIn(L"C:\\ProgramData\\EasyAntiCheat_EOS"));
+            addAuditEntry(out, "trace EAC ProgramData", fileCountText(eacProgramData));
+            int eacLocal = 0;
+            addCount(eacLocal, countFilesIn(local + L"\\EasyAntiCheat_EOS"));
+            addCount(eacLocal, countFilesIn(local + L"\\EasyAntiCheat"));
+            addAuditEntry(out, "trace EAC local cache", fileCountText(eacLocal));
+            int fortniteWeb = 0;
+            for (const std::string& dir : fortniteWebCacheDirs(utf8(local) + "\\FortniteGame\\Saved"))
+                addCount(fortniteWeb, countFilesIn(widen(dir)));
+            addAuditEntry(out, "trace Fortnite webcache", fileCountText(fortniteWeb));
+            int cryptnet = 0;
+            const std::wstring localLow = widen(localLowFromLocal(utf8(local)));
+            if (!localLow.empty()) addCount(cryptnet, countFilesIn(localLow + L"\\Microsoft\\CryptnetUrlCache"));
+            addCount(cryptnet, countFilesIn(L"C:\\Windows\\System32\\config\\systemprofile\\AppData\\LocalLow\\Microsoft\\CryptnetUrlCache"));
+            addCount(cryptnet, countFilesIn(L"C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\LocalLow\\Microsoft\\CryptnetUrlCache"));
+            addCount(cryptnet, countFilesIn(L"C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\LocalLow\\Microsoft\\CryptnetUrlCache"));
+            addAuditEntry(out, "trace Cryptnet cache", fileCountText(cryptnet));
         }
         // 1.84: NVIDIA telemetry, service profile traces and the Recycle Bin.
         {
@@ -3816,6 +3913,7 @@ unsigned parseCleanCategories(const std::string& list, bool& valid)
         else if (_stricmp(token.c_str(), "network") == 0) mask |= kCleanNetwork;
         else if (_stricmp(token.c_str(), "logs") == 0) mask |= kCleanLogs;
         else if (_stricmp(token.c_str(), "caches") == 0) mask |= kCleanCaches;
+        else if (_stricmp(token.c_str(), "anticheat") == 0) mask |= kCleanAntiCheat; // 1.94
         else return 0;
         if (comma == list.size()) break;
         start = comma + 1;
@@ -3837,6 +3935,7 @@ std::string cleanCategoryList(unsigned categories)
     if (categories & kCleanNetwork) add("network");
     if (categories & kCleanLogs) add("logs");
     if (categories & kCleanCaches) add("caches");
+    if (categories & kCleanAntiCheat) add("anticheat"); // 1.94
     return out.empty() ? "none" : out;
 }
 
@@ -3957,6 +4056,13 @@ std::vector<std::string> otherUserTraceDirs(const std::string& profileDir)
     dirs.push_back(local + "\\Microsoft\\Windows\\Notifications");
     dirs.push_back(local + "\\ConnectedDevicesPlatform");
     dirs.push_back(roaming + "\\Microsoft\\Windows\\Recent");
+    // 1.94: EA AC cache, EAC roaming cache, Cryptnet cache and new game logs.
+    dirs.push_back(roaming + "\\EA\\AC");
+    dirs.push_back(roaming + "\\EasyAntiCheat");
+    const std::string localLow = localLowFromLocal(local);
+    if (!localLow.empty()) dirs.push_back(localLow + "\\Microsoft\\CryptnetUrlCache");
+    for (const std::string& dir : fortniteWebCacheDirs(local + "\\FortniteGame\\Saved")) dirs.push_back(dir);
+    for (const std::string& dir : activisionCrashDirs(local)) dirs.push_back(dir);
     return dirs;
 }
 
@@ -4464,6 +4570,111 @@ std::vector<std::string> firefoxCrashDirs(const std::string& appData)
     return dirs;
 }
 
+// 1.94: LocalLow folder next to LocalAppData (C:\Users\me\AppData\LocalLow).
+std::string localLowFromLocal(const std::string& localAppData)
+{
+    std::string s = localAppData;
+    while (s.size() > 1 && (s.back() == '\\' || s.back() == '/')) s.pop_back();
+    if (s.size() < 8) return {};
+    const size_t slash = s.find_last_of("\\/");
+    if (slash == std::string::npos) return {};
+    const std::string leaf = s.substr(slash + 1);
+    if (_stricmp(leaf.c_str(), "Local") != 0) return {};
+    return s.substr(0, slash) + "\\LocalLow";
+}
+
+// 1.94: Fortnite Saved\webcache* folders (webcache_7727, WebCache, ...).
+std::vector<std::string> fortniteWebCacheDirs(const std::string& savedDir)
+{
+    std::vector<std::string> dirs;
+    if (savedDir.size() < 4) return dirs;
+    std::error_code ec;
+    const std::filesystem::path root = std::filesystem::path(widen(savedDir));
+    if (!std::filesystem::is_directory(root, ec)) return dirs;
+    for (const auto& entry : std::filesystem::directory_iterator(root,
+            std::filesystem::directory_options::skip_permission_denied, ec)) {
+        std::error_code dirEc;
+        if (!entry.is_directory(dirEc)) continue;
+        const std::string name = utf8(entry.path().filename().wstring());
+        if (name.size() < 8 || _strnicmp(name.c_str(), "webcache", 8) != 0) continue;
+        dirs.push_back(utf8(entry.path().wstring()));
+    }
+    return dirs;
+}
+
+// 1.94: Activision crash_reports folders under LocalAppData\Activision.
+std::vector<std::string> activisionCrashDirs(const std::string& localAppData)
+{
+    std::vector<std::string> dirs;
+    if (localAppData.size() < 10) return dirs;
+    const std::string base = localAppData + "\\Activision";
+    std::error_code ec;
+    const std::filesystem::path root = std::filesystem::path(widen(base));
+    if (!std::filesystem::is_directory(root, ec)) return dirs;
+    for (const auto& entry : std::filesystem::directory_iterator(root,
+            std::filesystem::directory_options::skip_permission_denied, ec)) {
+        std::error_code dirEc;
+        if (!entry.is_directory(dirEc)) continue;
+        const std::filesystem::path reports = entry.path() / L"crash_reports";
+        std::error_code reportEc;
+        if (!std::filesystem::is_directory(reports, reportEc)) continue;
+        dirs.push_back(utf8(reports.wstring()));
+    }
+    return dirs;
+}
+
+// 1.94: anti-cheat trace folders shared by --clean, --traces, --audit and
+// --clean --only anticheat.
+std::vector<std::string> antiCheatTraceDirs(const std::string& localAppData, const std::string& appData,
+    const std::string& programData)
+{
+    std::vector<std::string> dirs;
+    if (localAppData.size() > 10) {
+        dirs.push_back(localAppData + "\\FortniteGame\\Saved\\Logs");
+        dirs.push_back(localAppData + "\\FortniteGame\\Saved\\Crashes");
+        dirs.push_back(localAppData + "\\FortniteGame\\Saved\\WebCache");
+        for (const std::string& dir : fortniteWebCacheDirs(localAppData + "\\FortniteGame\\Saved"))
+            dirs.push_back(dir);
+        dirs.push_back(localAppData + "\\EpicGamesLauncher\\Saved\\Logs");
+        dirs.push_back(localAppData + "\\EpicGamesLauncher\\Saved\\Crashes");
+        dirs.push_back(localAppData + "\\EasyAntiCheat_EOS\\Cache");
+        dirs.push_back(localAppData + "\\Activision\\Call of Duty\\crash_reports");
+        dirs.push_back(localAppData + "\\Activision\\bootstrapper\\crash_reports");
+        for (const std::string& dir : activisionCrashDirs(localAppData)) dirs.push_back(dir);
+        dirs.push_back(localAppData + "\\VALORANT\\Saved\\Logs");
+        dirs.push_back(localAppData + "\\VALORANT\\Saved\\Crashes");
+        dirs.push_back(localAppData + "\\BattlEye");
+        dirs.push_back(localAppData + "\\EasyAntiCheat");
+    }
+    if (appData.size() > 10) {
+        dirs.push_back(appData + "\\EasyAntiCheat");
+        dirs.push_back(appData + "\\EA\\AC");
+    }
+    if (programData.size() > 5) {
+        dirs.push_back(programData + "\\Epic\\EpicGamesLauncher\\Data\\Logs");
+        dirs.push_back(programData + "\\Epic\\EasyAntiCheat\\Logs");
+        dirs.push_back(programData + "\\EasyAntiCheat");
+        dirs.push_back(programData + "\\EasyAntiCheat_EOS");
+        dirs.push_back(programData + "\\BattlEye");
+    }
+    dirs.push_back("C:\\Program Files\\Riot Vanguard\\Logs");
+    return dirs;
+}
+
+// 1.94: anti-cheat trace folders of one other user profile (no machine folders).
+std::vector<std::string> otherUserAntiCheatDirs(const std::string& profileDir)
+{
+    std::vector<std::string> dirs;
+    if (profileDir.size() < 4) return dirs;
+    const std::string local = profileDir + "\\AppData\\Local";
+    const std::string roaming = profileDir + "\\AppData\\Roaming";
+    for (const std::string& dir : antiCheatTraceDirs(local, roaming, "")) {
+        if (_strnicmp(dir.c_str(), "C:\\Program Files\\", 17) == 0) continue;
+        dirs.push_back(dir);
+    }
+    return dirs;
+}
+
 std::vector<std::string> rebootDeleteTargets()
 {
     return {
@@ -4535,6 +4746,10 @@ std::vector<std::pair<std::string, std::string>> traceFileTargets(const std::str
     files.push_back({ "setupapi logs", "C:\\Windows\\INF\\setupapi.app.log" });
     // 1.90: offline setup log (device installs during Windows setup / updates).
     files.push_back({ "setupapi logs", "C:\\Windows\\INF\\setupapi.offline.log" });
+    // 1.94: Program Compatibility Assistant launch logs (Windows 11 22H2+).
+    files.push_back({ "PCA logs", "C:\\Windows\\appcompat\\pca\\PcaAppLaunchDic.txt" });
+    files.push_back({ "PCA logs", "C:\\Windows\\appcompat\\pca\\PcaGeneralDb0.txt" });
+    files.push_back({ "PCA logs", "C:\\Windows\\appcompat\\pca\\PcaGeneralDb1.txt" });
     return files;
 }
 
@@ -4571,12 +4786,6 @@ std::vector<std::string> traceDirTargets(const std::string& temp, const std::str
         dirs.push_back(local + "\\CrashDumps");
         dirs.push_back(local + "\\Microsoft\\Windows\\WER\\ReportArchive");
         dirs.push_back(local + "\\Microsoft\\Windows\\WER\\ReportQueue");
-        // 1.10: Fortnite / Epic / EAC trace folders (docs/EAC-RESEARCH.md).
-        dirs.push_back(local + "\\FortniteGame\\Saved\\Logs");
-        dirs.push_back(local + "\\FortniteGame\\Saved\\Crashes");
-        dirs.push_back(local + "\\FortniteGame\\Saved\\WebCache");
-        dirs.push_back(local + "\\EpicGamesLauncher\\Saved\\Logs");
-        dirs.push_back(local + "\\EasyAntiCheat_EOS\\Cache");
         // 1.83: activity history, old IE history and the notification database.
         dirs.push_back(local + "\\ConnectedDevicesPlatform");
         dirs.push_back(local + "\\Microsoft\\Windows\\History");
@@ -4594,24 +4803,13 @@ std::vector<std::string> traceDirTargets(const std::string& temp, const std::str
         // 1.91: Roblox logs and the per-user UPnP device cache.
         dirs.push_back(local + "\\Roblox\\logs");
         dirs.push_back(local + "\\Microsoft\\Windows\\UPnP");
-        // 1.92: TokenBroker cache, game crash reports and VALORANT logs.
+        // 1.92: TokenBroker cache. 1.94: Cryptnet certificate cache.
         dirs.push_back(local + "\\Microsoft\\TokenBroker\\Cache");
-        dirs.push_back(local + "\\Activision\\Call of Duty\\crash_reports");
-        dirs.push_back(local + "\\Activision\\bootstrapper\\crash_reports");
-        dirs.push_back(local + "\\VALORANT\\Saved\\Logs");
-        dirs.push_back(local + "\\VALORANT\\Saved\\Crashes");
-        dirs.push_back(local + "\\EpicGamesLauncher\\Saved\\Crashes");
-        // 1.93: classic EAC and BattlEye local logs.
-        dirs.push_back(local + "\\BattlEye");
-        dirs.push_back(local + "\\EasyAntiCheat");
+        const std::string localLow = localLowFromLocal(local);
+        if (!localLow.empty()) dirs.push_back(localLow + "\\Microsoft\\CryptnetUrlCache");
     }
     if (programData.size() > 5) {
-        dirs.push_back(programData + "\\Epic\\EpicGamesLauncher\\Data\\Logs");
-        dirs.push_back(programData + "\\Epic\\EasyAntiCheat\\Logs");
-        // 1.93: EAC classic/EOS and BattlEye data, USO update logs.
-        dirs.push_back(programData + "\\EasyAntiCheat");
-        dirs.push_back(programData + "\\EasyAntiCheat_EOS");
-        dirs.push_back(programData + "\\BattlEye");
+        // 1.93: USO update logs. 1.94: anti-cheat folders moved to antiCheatTraceDirs.
         dirs.push_back(programData + "\\USOShared\\Logs");
         // 1.82: machine-wide WER reports (crash dumps with machine ids).
         dirs.push_back(programData + "\\Microsoft\\Windows\\WER\\ReportArchive");
@@ -4683,18 +4881,37 @@ std::vector<std::string> traceDirTargets(const std::string& temp, const std::str
     dirs.push_back("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\CrashDumps");
     dirs.push_back("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\D3DSCache");
     dirs.push_back("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\Caches");
-    // 1.93: WDI diagnostic logs, Delivery Optimization cache, WinSAT data and
-    // Vanguard logs.
+    // 1.93: WDI diagnostic logs, Delivery Optimization cache and WinSAT data.
     dirs.push_back("C:\\Windows\\System32\\WDI");
     dirs.push_back("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\DeliveryOptimization");
     dirs.push_back("C:\\Windows\\Performance\\WinSAT\\DataStore");
-    dirs.push_back("C:\\Program Files\\Riot Vanguard\\Logs");
+    // 1.94: CryptnetUrlCache of the system and service profiles.
+    dirs.push_back("C:\\Windows\\System32\\config\\systemprofile\\AppData\\LocalLow\\Microsoft\\CryptnetUrlCache");
+    dirs.push_back("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\LocalLow\\Microsoft\\CryptnetUrlCache");
+    dirs.push_back("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\LocalLow\\Microsoft\\CryptnetUrlCache");
+    for (const std::string& dir : antiCheatTraceDirs(local, appdata, programData)) dirs.push_back(dir);
     return dirs;
+}
+
+// 1.94: anti-cheat registry traces (shared by the registry category and
+// --clean --only anticheat). Values only: service config (Type, Start,
+// ImagePath) and the TPM quote key under Tpm\PlatformQuoteKeys stay.
+std::vector<TraceRegTarget> antiCheatRegistryTargets()
+{
+    return {
+        { "EAC EOS registry", HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\EasyAntiCheat_EOS", kTraceValues, nullptr },
+        { "EAC EOS attestation", HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\EasyAntiCheat_EOS\\Attestation", kTraceValues, nullptr },
+        { "EAC EOS service attestation", HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\EasyAntiCheat_EOS\\Attestation", kTraceValues, nullptr },
+        { "EAC registry", HKEY_LOCAL_MACHINE, L"SOFTWARE\\EasyAntiCheat", kTraceValues, nullptr },
+        { "EAC registry (WOW64)", HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\EasyAntiCheat", kTraceValues, nullptr },
+        { "EAC user registry", HKEY_CURRENT_USER, L"Software\\EasyAntiCheat", kTraceValues, nullptr },
+        { "EAC service attestation", HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\EasyAntiCheat\\Attestation", kTraceValues, nullptr },
+    };
 }
 
 std::vector<TraceRegTarget> traceRegistryTargets()
 {
-    return {
+    std::vector<TraceRegTarget> targets = {
         // 1.84: taskbar pins, search history, game DVR, compat layers and the
         // DiagTrack event log state.
         { "Taskband", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Taskband", kTraceValues, nullptr },
@@ -4710,15 +4927,6 @@ std::vector<TraceRegTarget> traceRegistryTargets()
         { "ComDlg32 LastVisitedPidlMRULegacy", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32\\LastVisitedPidlMRULegacy", kTraceMru, nullptr },
         { "ComDlg32 OpenSaveMRU", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32\\OpenSaveMRU", kTraceTree, nullptr },
         { "StartPage2", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartPage2", kTraceValues, nullptr },
-        // 1.85: EAC registry traces. Values only: service config (Type, Start,
-        // ImagePath) and the TPM quote key under Tpm\\PlatformQuoteKeys stay.
-        { "EAC EOS registry", HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\EasyAntiCheat_EOS", kTraceValues, nullptr },
-        { "EAC EOS attestation", HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\EasyAntiCheat_EOS\\Attestation", kTraceValues, nullptr },
-        { "EAC EOS service attestation", HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\EasyAntiCheat_EOS\\Attestation", kTraceValues, nullptr },
-        { "EAC registry", HKEY_LOCAL_MACHINE, L"SOFTWARE\\EasyAntiCheat", kTraceValues, nullptr },
-        { "EAC registry (WOW64)", HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\EasyAntiCheat", kTraceValues, nullptr },
-        { "EAC user registry", HKEY_CURRENT_USER, L"Software\\EasyAntiCheat", kTraceValues, nullptr },
-        { "EAC service attestation", HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\EasyAntiCheat\\Attestation", kTraceValues, nullptr },
         // 1.86: app toasts, media MRU, old Search recent apps, ReadyBoost
         // volume history and portable device history.
         { "ApplicationAssociationToasts", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\ApplicationAssociationToasts", kTraceValues, nullptr },
@@ -4739,6 +4947,8 @@ std::vector<TraceRegTarget> traceRegistryTargets()
         // 1.92: GDID negative cache (failed device id lookups per device).
         { "GDID negative cache", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\IdentityCRL\\NegativeCache", kTraceSubkeys, nullptr },
     };
+    for (const TraceRegTarget& target : antiCheatRegistryTargets()) targets.push_back(target);
+    return targets;
 }
 
 namespace {
@@ -5345,23 +5555,19 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
     };
 
     int removed = 0;
-    if (categories & kCleanFiles) {
-        std::vector<std::string> dirs = traceDirTargets(envPath(L"TEMP"), local, appdata, programData);
-        // 1.90: Firefox crash dumps and minidumps of the current user.
-        for (const std::string& dir : firefoxCrashDirs(appdata)) dirs.push_back(dir);
+    // 1.94: shared folder cleaner for --clean files and --clean --only anticheat.
+    auto cleanTraceDirs = [&](std::vector<std::string> dirs) {
         // 1.79: TEMP and LOCALAPPDATA\Temp are often the same folder; count it once.
-        {
-            std::vector<std::string> unique;
-            for (const std::string& dir : dirs) {
-                bool seen = false;
-                for (const std::string& u : unique) {
-                    if (_stricmp(u.c_str(), dir.c_str()) == 0) { seen = true; break; }
-                }
-                if (!seen) unique.push_back(dir);
-            }
-            dirs = unique;
-        }
+        std::vector<std::string> unique;
         for (const std::string& dir : dirs) {
+            bool seen = false;
+            for (const std::string& u : unique) {
+                if (_stricmp(u.c_str(), dir.c_str()) == 0) { seen = true; break; }
+            }
+            if (!seen) unique.push_back(dir);
+        }
+        int total = 0;
+        for (const std::string& dir : unique) {
             std::error_code ec;
             const std::filesystem::path root = std::filesystem::path(widen(dir));
             if (!std::filesystem::exists(root, ec)) continue;
@@ -5376,8 +5582,15 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
                 if (removeFile(it->path(), removeEc)) ++inDir;
             }
             if (inDir > 0) notes.push_back(dir + ": " + std::to_string(inDir) + (inDir == 1 ? " file" : " files"));
-            removed += inDir;
+            total += inDir;
         }
+        return total;
+    };
+    if (categories & kCleanFiles) {
+        std::vector<std::string> dirs = traceDirTargets(envPath(L"TEMP"), local, appdata, programData);
+        // 1.90: Firefox crash dumps and minidumps of the current user.
+        for (const std::string& dir : firefoxCrashDirs(appdata)) dirs.push_back(dir);
+        removed += cleanTraceDirs(dirs);
 
         // Explorer thumbnail / icon cache and startup logs: only the files, not the directory.
         if (local.size() > 10) {
@@ -5412,7 +5625,7 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
         {
             std::vector<std::pair<std::string, std::string>> files = traceFileTargets(appdata);
             for (const auto& extra : traceSystemFiles(local)) files.push_back(extra);
-            for (const char* label : { "PowerShell history", "setupapi logs", "IconCache", "RecentFileCache", "Memory dump", "Rockstar log" }) {
+            for (const char* label : { "PowerShell history", "setupapi logs", "PCA logs", "IconCache", "RecentFileCache", "Memory dump", "Rockstar log" }) {
                 int count = 0;
                 for (const auto& file : files) {
                     if (file.first != label) continue;
@@ -5456,9 +5669,41 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
         }
     }
 
+    // 1.94: --clean --only anticheat: anti-cheat logs, caches and EAC
+    // registry. When files or registry are on, those blocks do the same work.
+    if (categories & kCleanAntiCheat) {
+        if (!(categories & (kCleanFiles | kCleanCaches))) {
+            removed += cleanTraceDirs(antiCheatTraceDirs(local, appdata, programData));
+        }
+        if (!(categories & kCleanRegistry)) {
+            for (const TraceRegTarget& target : antiCheatRegistryTargets()) {
+                int entries = 0;
+                if (target.kind == kTraceValues) {
+                    entries = clearAllValues(target.root, target.path, dryRun);
+                } else if (target.kind == kTraceMru) {
+                    entries = clearMruValues(target.root, target.path, dryRun);
+                } else if (target.kind == kTraceTree) {
+                    entries = deleteKeyTree(target.root, target.path, dryRun);
+                } else if (target.kind == kTraceSubkeys) {
+                    const std::wstring base = target.path;
+                    for (const std::wstring& sub : regSubkeys(target.root, base))
+                        entries += deleteKeyTree(target.root, base + L"\\" + sub, dryRun);
+                } else if (target.kind == kTraceValue && target.value) {
+                    DWORD type = 0;
+                    std::vector<uint8_t> data;
+                    if (regRead(target.root, target.path, target.value, type, data)) {
+                        if (dryRun || regDelete(target.root, target.path, target.value)) entries = 1;
+                    }
+                }
+                if (entries > 0)
+                    notes.push_back(std::string(target.label) + ": " + entryCountText(entries));
+            }
+        }
+    }
+
     // 1.87: --clean --all-users: file traces of the other user profiles.
     // Registry hives of other users are not loaded, so only files are cleared.
-    if (allUsers && (categories & (kCleanFiles | kCleanCaches))) {
+    if (allUsers && (categories & (kCleanFiles | kCleanCaches | kCleanAntiCheat))) {
         wchar_t userBuf[256]{};
         const DWORD userLen = GetEnvironmentVariableW(L"USERNAME", userBuf, 256);
         const std::string currentUser = userLen ? utf8(std::wstring(userBuf, userLen)) : std::string();
@@ -5473,6 +5718,10 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
             if (categories & kCleanCaches) {
                 const std::vector<std::string> cacheDirs = otherUserCacheDirs(profile);
                 dirs.insert(dirs.end(), cacheDirs.begin(), cacheDirs.end());
+            }
+            if ((categories & kCleanAntiCheat) && !(categories & kCleanFiles)) {
+                const std::vector<std::string> antiCheatDirs = otherUserAntiCheatDirs(profile);
+                dirs.insert(dirs.end(), antiCheatDirs.begin(), antiCheatDirs.end());
             }
             int inProfile = 0;
             for (const std::string& dir : dirs) {

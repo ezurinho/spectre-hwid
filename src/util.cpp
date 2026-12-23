@@ -538,6 +538,37 @@ std::string randomUuidLike(const std::string& original)
     return guid;
 }
 
+std::string randomUuidStyled(const std::string& original)
+{
+    if (original.empty()) return {};
+    const bool braced = original.size() == 38 && original.front() == '{' && original.back() == '}';
+    const std::string inner = braced ? original.substr(1, 36) : original;
+    std::string next = randomUuidLike(inner);
+    if (next.empty()) return {};
+    if (braced) next = "{" + next + "}";
+    return next;
+}
+
+std::string guidTextLike(const std::string& plainGuid, const std::string& original)
+{
+    const bool lower = isGuidText(plainGuid, false, false, 0);
+    const bool upper = !lower && isGuidText(plainGuid, false, true, 0);
+    if (!lower && !upper) return {};
+    const bool braced = original.size() >= 2 && original.front() == '{' && original.back() == '}';
+    bool wantUpper = false;
+    for (char c : original) {
+        if (c >= 'A' && c <= 'F') { wantUpper = true; break; }
+    }
+    std::string out = plainGuid;
+    if (wantUpper) {
+        for (char& c : out) {
+            if (c >= 'a' && c <= 'f') c = static_cast<char>(c - 'a' + 'A');
+        }
+    }
+    if (braced) out = "{" + out + "}";
+    return out;
+}
+
 std::string randomTextLike(const std::string& original)
 {
     if (original.empty()) return {};

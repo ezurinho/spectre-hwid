@@ -111,6 +111,12 @@ bool patchDeviceIdentifierPage(std::vector<uint8_t>& page, const std::string& ne
 // (DeveloperTools\HardwareCache Uuid is a v1 UUID). Empty when the text is
 // not a plain GUID. Pure, tested.
 std::string randomUuidLike(const std::string& original);
+// 1.94: random GUID like the original with braces, case and the version and
+// variant nibbles kept (OneDrive device ids). Empty when the text is not a GUID. Pure, tested.
+std::string randomUuidStyled(const std::string& original);
+// 1.94: write a plain GUID with the braces and letter case of an old value
+// (OneDrive MachineGuidCollection copy of MachineGuid). Pure, tested.
+std::string guidTextLike(const std::string& plainGuid, const std::string& original);
 // 1.81: random text with the same length and character classes: hex stays
 // hex (same case), digits stay digits, letters stay letters, other chars
 // (dashes, braces) stay. Used for the WAT MachineId. Pure, tested.

@@ -163,8 +163,10 @@ void usage()
         "                                 device logs, TokenBroker cache, Discord logs, game crash\n"
         "                                 reports, Windows Store cache, WDI logs, USO update logs,\n"
         "                                 Delivery Optimization cache, WinSAT data, EAC, BattlEye and\n"
-        "                                 Vanguard logs\n"
-        "                                 (--only files,registry,network,logs,caches: pick what to clear)\n"
+        "                                 Vanguard logs, EA AC cache, EAC roaming cache, Cryptnet\n"
+        "                                 certificate cache, Fortnite webcache_* folders and PCA logs\n"
+        "                                 (--only files,registry,network,logs,caches,anticheat: pick what to clear)\n"
+        "                                 (--only anticheat: only anti-cheat logs, caches and EAC registry)\n"
         "                                 (--dry-run: show what would be removed, delete nothing)\n"
         "                                 (--json: machine output)\n"
         "                                 (--all-users: also clear file traces and registry hives of other user profiles)\n"
@@ -182,7 +184,8 @@ void usage()
         "\n"
         "Registry IDs: MachineGuid, HwProfileGuid, ProductId, Setup\\Pid, SQM MachineId,\n"
         "SusClientId(+Validation), TraceId, GDID LID (+ Token DeviceId, Property names,\n"
-        "machine LID), InstallationID, DigitalProductId (only when present).\n"
+        "machine LID), InstallationID, DigitalProductId (only when present),\n"
+        "DeveloperTools deviceid, OneDrive cached ids (MachineGuidCollection and 7 more).\n"
         "SMBIOS: type 1 UUID, type 1/2/3 serials, type 4 processor ID.\n"
         "\n"
         "Needs an elevated prompt. Backup file: %%ProgramData%%\\Spectre\\backup.json\n");
@@ -1293,7 +1296,7 @@ int main(int argc, char** argv)
         bool valid = false;
         cleanCategories = parseCleanCategories(onlyList, valid);
         if (!valid) {
-            std::printf("[!] bad --only list for --clean: %s (use files, registry, network, logs, caches)\n", onlyList.c_str());
+            std::printf("[!] bad --only list for --clean: %s (use files, registry, network, logs, caches, anticheat)\n", onlyList.c_str());
             return 1;
         }
         hasOnly = false;
