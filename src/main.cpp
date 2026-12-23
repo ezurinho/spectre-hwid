@@ -84,6 +84,7 @@ void usage()
         "  spectre --audit-save           save the current audit as the baseline --verify compares against\n"
         "  spectre --export FILE          export the identity seed bundle (portable, v1)\n"
         "  spectre --import FILE          import an identity seed bundle written by --export\n"
+        "  spectre --seed HEX             set the stable identity seed (16 hex chars) for the next spoof\n"
         "  spectre --verify-update        check + download + verify the signed SHA256 of the latest exe, write nothing\n"
         "  spectre --spoof [options]      randomize IDs (backup is written first)\n"
         "      --profile <name>           full | quick | stealth | security | guard (ignored when --only is given)\n"
@@ -144,8 +145,9 @@ void usage()
         "                                 NVIDIA telemetry, Recycle Bin and RDP / RunMRU / RecentDocs /\n"
         "                                 UserAssist / MountPoints2 / BAM / DiagTrack / Dfrg /\n"
         "                                 FeatureUsage / ComDlg32 / AppCompatFlags / Taskband /\n"
-        "                                 Search history / GameDVR / FileExts traces\n"
-        "                                 (--only files,registry,network,logs: pick what to clear)\n"
+        "                                 Search history / GameDVR / FileExts / EAC registry traces,\n"
+        "                                 launcher caches\n"
+        "                                 (--only files,registry,network,logs,caches: pick what to clear)\n"
         "                                 (--dry-run: show what would be removed, delete nothing)\n"
         "\n"
         "Registry IDs: MachineGuid, HwProfileGuid, ProductId, Setup\\Pid, SQM MachineId,\n"
@@ -896,6 +898,7 @@ int main(int argc, char** argv)
     std::string diffPath;
     std::string exportPath;
     std::string importPath;
+    std::string seedHex; // 1.85
     std::string profileSave;
     std::string profileDelete;
     std::string profileExport;
@@ -1057,6 +1060,10 @@ int main(int argc, char** argv)
             if (i + 1 >= argc) { std::printf("[!] --import needs a file path\n"); return 1; }
             importPath = argv[++i];
         }
+        else if (std::strcmp(arg, "--seed") == 0) {
+            if (i + 1 >= argc) { std::printf("[!] --seed needs 16 hex chars\n"); return 1; }
+            seedHex = argv[++i];
+        }
         else if (std::strcmp(arg, "--profile") == 0) {
             if (i + 1 >= argc) { std::printf("[!] --profile needs a name (full, quick, stealth, security)\n"); return 1; }
             profile = argv[++i];
@@ -1083,7 +1090,7 @@ int main(int argc, char** argv)
         bool valid = false;
         cleanCategories = parseCleanCategories(onlyList, valid);
         if (!valid) {
-            std::printf("[!] bad --only list for --clean: %s (use files, registry, network, logs)\n", onlyList.c_str());
+            std::printf("[!] bad --only list for --clean: %s (use files, registry, network, logs, caches)\n", onlyList.c_str());
             return 1;
         }
         hasOnly = false;
@@ -1150,6 +1157,32 @@ int main(int argc, char** argv)
     if (opt.tuneBounds) taskArgs += " --tune-bounds";
     if (opt.guard) taskArgs += " --guard";
     if (opt.allowSystemVolume) taskArgs += " --allow-system-volume"; // 1.70
+
+    // 1.85: --seed HEX sets the stable identity seed before the run.
+    if (!seedHex.empty()) {
+        if (opt.newIdentity || opt.guard) {
+            std::printf("[!] use --seed without --new-identity or --guard\n");
+            return 1;
+        }
+        uint64_t parsed = 0;
+        if (!parseIdentitySeedHex(seedHex, parsed)) {
+            std::printf("[!] bad --seed: %s (use 16 hex chars, not zero)\n", seedHex.c_str());
+            return 1;
+        }
+        char seedText[32]{};
+        std::snprintf(seedText, sizeof(seedText), "%016llx", static_cast<unsigned long long>(parsed));
+        if (flagDryRun) {
+            std::printf("[seed] would set identity seed to %s (dry run)\n", seedText);
+        } else {
+            std::string error;
+            if (!setIdentitySeedHex(seedHex, error)) {
+                std::printf("[!] bad --seed: %s\n", error.c_str());
+                return 1;
+            }
+            std::printf("[seed] identity seed set to %s\n", seedText);
+        }
+        if (mode.empty()) return 0;
+    }
 
     if (mode == "version") {
         std::printf("spectre %s\n", versionString());

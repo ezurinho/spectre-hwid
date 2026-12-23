@@ -39,13 +39,13 @@ cover and show which ones spectre covers in user mode (no driver, no kernel).
 | NTFS volume serial | yes | **yes** | write + verify, physical fallback |
 | MAC override (vendor OUI kept) | yes | **yes** | real Ethernet/Wi-Fi only, virtual/VPN skipped |
 | Hostname + Tcpip Hostname / NV Hostname | yes | **yes** | full mirror set |
-| Launcher caches (Ubisoft, Riot, Epic, Discord, Xbox) | yes (Plox) | **yes** | `cleanLauncherCaches` |
-| Trace cleaner (temp, prefetch, DNS/ARP, MRU, BAM, NetworkList, event logs) | yes | **yes** | plus thumbcache/iconcache |
+| Launcher caches (Ubisoft, Riot, Epic, Discord, Xbox) | yes (Plox) | **yes** | `cleanLauncherCaches`, `--clean --only caches` (1.85) |
+| Trace cleaner (temp, prefetch, DNS/ARP, MRU, BAM, NetworkList, event logs) | yes | **yes** | plus thumbcache/iconcache, service profile traces, MEMORY.DMP, EAC registry (1.85) |
 | NetworkList Wi-Fi profiles | some | **yes** | profiles + signatures |
 | Audit of user vs hardware identifiers | no | **yes** | `--audit`, firmware-vs-cache |
 | Audit JSON + realism score | no | **yes** | `--audit-json`, 0-100 score + verdict (1.13) |
-| Stable identity profile (reuse same IDs across spoofs) | no | **yes** | `--new-identity` rotates, `--restore` clears (1.11) |
-| EAC trace visibility in audit/cleaner | no | **yes** | ErrRpt, ProductsInstalled, TPM quote key, Fortnite logs/crashes (1.10) |
+| Stable identity profile (reuse same IDs across spoofs) | no | **yes** | `--new-identity` rotates, `--restore` clears (1.11), `--seed HEX` sets it (1.85) |
+| EAC trace visibility in audit/cleaner | no | **yes** | ErrRpt, ProductsInstalled, TPM quote key, Fortnite logs/crashes (1.10); EAC registry values cleared, service attestation in audit (1.85) |
 | Dry run | some | **yes** | every write is previewable |
 | Backup + restore | some | **yes** | atomic JSON, first backup kept |
 | Profiles (full / quick / stealth + custom) | no | **yes** | `--only`, `--profile-save` |

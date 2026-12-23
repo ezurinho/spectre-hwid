@@ -5245,7 +5245,7 @@ int renderGui(const std::string& dir)
         appendLog(state->log, "  . skipped CPUID (off by default)");
         appendLog(state->log, "  + cleaned 31 trace files, emptied Recycle Bin");
         appendLog(state->log, "  + cleared boot logs, update logs, NVIDIA telemetry");
-        appendLog(state->log, "  + cleared 7 launcher caches");
+        appendLog(state->log, "  + cleared EAC registry traces, 7 launcher caches");
         appendLog(state->log, "[i] original values saved to C:\\ProgramData\\Spectre\\backup.json");
         updateSummaryAndControls(hwnd, *state);
     }
