@@ -71,11 +71,13 @@ void printIdentifiers();
 std::vector<AuditEntry> collectAudit();
 
 // Clears common local traces (temp files, prefetch, DNS/ARP caches, RDP MRU).
-int cleanTraces(std::vector<std::string>& notes);
+// 1.79: dryRun counts what would be removed and deletes nothing.
+int cleanTraces(std::vector<std::string>& notes, bool dryRun = false);
 
 // 1.9: clears game launcher caches (Ubisoft, Riot, Epic, Discord, Xbox) that
 // cache machine ids. Returns files removed; notes gets one line per entry.
-int cleanLauncherCaches(std::vector<std::string>& notes);
+// 1.79: dryRun counts what would be removed and deletes nothing.
+int cleanLauncherCaches(std::vector<std::string>& notes, bool dryRun = false);
 
 // 1.9: builder for the Dhcpv6DUID binary blob (14 bytes, DUID-LLT style).
 std::vector<uint8_t> randomDuids(size_t size);

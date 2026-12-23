@@ -90,6 +90,14 @@ std::vector<uint8_t> randomBinaryId(const std::vector<uint8_t>& original);
 // 1.78: text SID "S-1-5-21-a-b-c-d" with the same part count and random
 // numbers. Empty when the text is not a SID. Pure, tested.
 std::string randomSidText(const std::string& original);
+// 1.79: disk peripheral id shape "e80b8b8f-00000000-A" (8 hex digits, dash,
+// suffix). Pure, tested.
+bool isDiskIdShape(const std::string& text);
+// 1.79: new disk peripheral id: keep the suffix, randomize the 8 hex digits
+// (same case). Empty when the text does not match. Pure, tested.
+std::string randomDiskIdLike(const std::string& original);
+// 1.79: --clean summary line. dryRun says "would remove" instead of "removed".
+std::string cleanSummaryLine(int files, bool dryRun);
 // 1.70: random CHID in the real Windows shape: uppercase UUID v5 in braces.
 std::string randomChid();
 // 1.70: count entries in a REG_MULTI_SZ ComputerHardwareIds value. Empty or

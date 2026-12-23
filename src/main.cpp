@@ -140,7 +140,8 @@ void usage()
         "  spectre --backup-restore NAME  copy a saved snapshot over backup.json and restore it\n"
         "  spectre --clean                clear temp, prefetch, D3DSCache, crash dumps/WER, DNS/ARP,\n"
         "                                 event logs and RDP / RunMRU / RecentDocs / UserAssist /\n"
-        "                                 MountPoints2 / BAM registry traces\n"
+        "                                 MountPoints2 / BAM / DiagTrack / Dfrg registry traces\n"
+        "                                 (--dry-run: show what would be removed, delete nothing)\n"
         "\n"
         "Registry IDs: MachineGuid, HwProfileGuid, ProductId, Setup\\Pid, SQM MachineId,\n"
         "SusClientId(+Validation), DigitalProductId (only when present).\n"
@@ -423,13 +424,15 @@ bool doRestore(bool force, bool dryRun = false)
     return false;
 }
 
-bool doClean()
+bool doClean(bool dryRun = false)
 {
     std::vector<std::string> notes;
-    const int removed = cleanTraces(notes);
-    appendSpoofHistory(timestamp(), "clean", "traces", "");
-    std::printf("\n[clean]\n  + removed %d files\n", removed);
+    const int removed = cleanTraces(notes, dryRun);
+    if (!dryRun) appendSpoofHistory(timestamp(), "clean", "traces", "");
+    std::printf("\n[%s]\n  %s\n", dryRun ? "clean dry run" : "clean",
+        cleanSummaryLine(removed, dryRun).c_str());
     for (const std::string& note : notes) std::printf("  + %s\n", note.c_str());
+    if (dryRun) std::printf("  . nothing was deleted (dry run)\n");
     return true;
 }
 
@@ -1633,6 +1636,6 @@ int main(int argc, char** argv)
                         spoofReportFile) ? 0 : 1;
     if (mode == "backup-status") return doBackupStatus(flagJson) ? 0 : 1;
     if (mode == "restore") return doRestore(flagForce) ? 0 : 1;
-    if (mode == "clean") return doClean() ? 0 : 1;
+    if (mode == "clean") return doClean(flagDryRun) ? 0 : 1;
     return 0;
 }

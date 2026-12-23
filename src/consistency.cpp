@@ -126,6 +126,14 @@ ConsistencyReport consistencyCheck(const ConsistencyInput& input)
             issue("tpm-aik-hash-shape", "TPM WindowsAIKHash is not a 20 or 32 byte hash");
     }
 
+    // 1.79: disk peripheral id cache is "<8 hex>-00000000-A".
+    const std::string diskId = entryValue(input.entries, "registry DiskPeripheral id");
+    if (!diskId.empty()) {
+        ++report.checks;
+        if (!isDiskIdShape(diskId))
+            issue("disk-peripheral-shape", "DiskPeripheral id does not look like 8 hex digits and a suffix");
+    }
+
     const std::string productId = entryValue(input.entries, "registry ProductId");
     if (!productId.empty()) {
         ++report.checks;

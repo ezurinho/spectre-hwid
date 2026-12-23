@@ -266,6 +266,29 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
                 report.failed.push_back(std::string(tv.label) + ": " + winError());
         }
     }
+    // 1.79: disk peripheral id cache (HARDWARE\DESCRIPTION). Shape
+    // "<8 hex>-00000000-A"; the hex part is the disk signature. Volatile
+    // cache: Windows rebuilds it at boot, so this is best effort.
+    {
+        const wchar_t* kDiskPeripheral = L"HARDWARE\\DESCRIPTION\\System\\MultifunctionAdapter\\0\\DiskController\\0\\DiskPeripheral";
+        int changed = 0;
+        for (const std::wstring& sub : regSubkeys(HKEY_LOCAL_MACHINE, kDiskPeripheral)) {
+            const std::wstring path = std::wstring(kDiskPeripheral) + L"\\" + sub;
+            std::wstring id;
+            if (!regReadString(HKEY_LOCAL_MACHINE, path, L"Identifier", id)) continue;
+            const std::string next = randomDiskIdLike(utf8(id));
+            if (next.empty()) continue;
+            if (writeRegValue(backup, HKEY_LOCAL_MACHINE, path, L"Identifier", REG_SZ,
+                    stringBytes(widen(next)), opt.dryRun))
+                ++changed;
+            else
+                report.failed.push_back("registry DiskPeripheral Identifier: " + winError());
+        }
+        if (changed > 0)
+            report.applied.push_back("registry DiskPeripheral id -> " + std::to_string(changed) + " disk(s)");
+        else
+            report.skipped.push_back("DiskPeripheral id: not present");
+    }
 
     // 1.9: Dhcpv6DUID (binary, keep byte length and REG type) is the IPv6
     // privacy identifier; only exists on machines with IPv6 configured.
@@ -1578,6 +1601,21 @@ void printIdentifiers()
             std::printf("  %-20s: (not set)\n", "TPM AIK hash");
     }
     {
+        const wchar_t* kDiskPeripheral = L"HARDWARE\\DESCRIPTION\\System\\MultifunctionAdapter\\0\\DiskController\\0\\DiskPeripheral";
+        std::string diskId;
+        for (const std::wstring& sub : regSubkeys(HKEY_LOCAL_MACHINE, kDiskPeripheral)) {
+            std::wstring value;
+            if (regReadString(HKEY_LOCAL_MACHINE, std::wstring(kDiskPeripheral) + L"\\" + sub, L"Identifier", value)) {
+                diskId = utf8(value);
+                break;
+            }
+        }
+        if (!diskId.empty())
+            std::printf("  %-20s: %s\n", "DiskPeripheral id", diskId.c_str());
+        else
+            std::printf("  %-20s: (not set)\n", "DiskPeripheral id");
+    }
+    {
         DWORD type = 0;
         std::vector<uint8_t> raw;
         if (regRead(HKEY_LOCAL_MACHINE, kCurrentVersion, L"InstallDate", type, raw)
@@ -1671,28 +1709,32 @@ void printIdentifiers()
 namespace {
 
 // Deletes a key and every child key below it, best effort. Returns the number
-// of keys removed.
-int deleteKeyTree(HKEY parent, const std::wstring& path)
+// of keys removed. 1.79: with dryRun it counts the keys that exist and deletes
+// nothing.
+int deleteKeyTree(HKEY parent, const std::wstring& path, bool dryRun = false)
 {
     HKEY key = nullptr;
-    if (RegOpenKeyExW(parent, path.c_str(), 0, KEY_ALL_ACCESS, &key) != ERROR_SUCCESS) return 0;
-    int removed = 0;
-    for (;;) {
+    if (RegOpenKeyExW(parent, path.c_str(), 0, dryRun ? KEY_READ : KEY_ALL_ACCESS, &key) != ERROR_SUCCESS) return 0;
+    std::vector<std::wstring> subs;
+    for (DWORD index = 0;; ++index) {
         wchar_t name[512]{};
         DWORD length = 512;
-        if (RegEnumKeyExW(key, 0, name, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
-        removed += deleteKeyTree(key, name);
+        if (RegEnumKeyExW(key, index, name, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+        subs.emplace_back(name);
     }
+    int removed = 0;
+    for (const std::wstring& sub : subs) removed += deleteKeyTree(key, sub, dryRun);
     RegCloseKey(key);
+    if (dryRun) return removed + 1;
     if (RegDeleteKeyExW(parent, path.c_str(), KEY_WOW64_64KEY, 0) == ERROR_SUCCESS) ++removed;
     return removed;
 }
 
 // Deletes every value under a key except the MRU list headers.
-int clearMruValues(HKEY root, const std::wstring& path)
+int clearMruValues(HKEY root, const std::wstring& path, bool dryRun = false)
 {
     HKEY key = nullptr;
-    if (RegOpenKeyExW(root, path.c_str(), 0, KEY_ALL_ACCESS, &key) != ERROR_SUCCESS) return 0;
+    if (RegOpenKeyExW(root, path.c_str(), 0, dryRun ? KEY_READ : KEY_ALL_ACCESS, &key) != ERROR_SUCCESS) return 0;
     std::vector<std::wstring> names;
     for (DWORD index = 0;; ++index) {
         wchar_t name[512]{};
@@ -1702,16 +1744,18 @@ int clearMruValues(HKEY root, const std::wstring& path)
         names.emplace_back(name);
     }
     int deleted = 0;
-    for (const std::wstring& name : names)
+    for (const std::wstring& name : names) {
+        if (dryRun) { ++deleted; continue; }
         if (RegDeleteValueW(key, name.c_str()) == ERROR_SUCCESS) ++deleted;
+    }
     RegCloseKey(key);
     return deleted;
 }
 
-int clearAllValues(HKEY root, const std::wstring& path)
+int clearAllValues(HKEY root, const std::wstring& path, bool dryRun = false)
 {
     HKEY key = nullptr;
-    if (RegOpenKeyExW(root, path.c_str(), 0, KEY_ALL_ACCESS, &key) != ERROR_SUCCESS) return 0;
+    if (RegOpenKeyExW(root, path.c_str(), 0, dryRun ? KEY_READ : KEY_ALL_ACCESS, &key) != ERROR_SUCCESS) return 0;
     std::vector<std::wstring> names;
     for (DWORD index = 0;; ++index) {
         wchar_t name[512]{};
@@ -1720,8 +1764,10 @@ int clearAllValues(HKEY root, const std::wstring& path)
         names.emplace_back(name);
     }
     int deleted = 0;
-    for (const std::wstring& name : names)
+    for (const std::wstring& name : names) {
+        if (dryRun) { ++deleted; continue; }
         if (RegDeleteValueW(key, name.c_str()) == ERROR_SUCCESS) ++deleted;
+    }
     RegCloseKey(key);
     return deleted;
 }
@@ -1819,6 +1865,18 @@ std::vector<AuditEntry> collectAudit()
             addAuditEntry(out, "registry TPM ODUID seed", std::to_string(raw.size()) + " bytes");
         else
             addAuditEntry(out, "registry TPM ODUID seed", "");
+    }
+    {
+        const wchar_t* kDiskPeripheral = L"HARDWARE\\DESCRIPTION\\System\\MultifunctionAdapter\\0\\DiskController\\0\\DiskPeripheral";
+        std::string diskId;
+        for (const std::wstring& sub : regSubkeys(HKEY_LOCAL_MACHINE, kDiskPeripheral)) {
+            std::wstring value;
+            if (regReadString(HKEY_LOCAL_MACHINE, std::wstring(kDiskPeripheral) + L"\\" + sub, L"Identifier", value)) {
+                diskId = utf8(value);
+                break;
+            }
+        }
+        addAuditEntry(out, "registry DiskPeripheral id", diskId);
     }
     {
         DWORD type = 0;
@@ -2301,7 +2359,7 @@ std::vector<uint8_t> randomDuids(size_t size)
     return out;
 }
 
-int cleanLauncherCaches(std::vector<std::string>& notes)
+int cleanLauncherCaches(std::vector<std::string>& notes, bool dryRun)
 {
     auto envPath = [](const wchar_t* name) {
         wchar_t buffer[MAX_PATH]{};
@@ -2311,6 +2369,7 @@ int cleanLauncherCaches(std::vector<std::string>& notes)
     const std::string local = envPath(L"LOCALAPPDATA");
     const std::string appdata = envPath(L"APPDATA");
     std::vector<std::string> dirs;
+    std::vector<std::string> files;
     if (!local.empty() && local.size() > 10) {
         dirs.push_back(local + "\\UbisoftGameLauncher\\cache");
         dirs.push_back(local + "\\Riot Games\\Riot Client\\Cache");
@@ -2320,6 +2379,14 @@ int cleanLauncherCaches(std::vector<std::string>& notes)
         dirs.push_back(local + "\\FortniteGame\\Saved\\Crashes");
         dirs.push_back(local + "\\Discord\\Cache");
         dirs.push_back(local + "\\Packages\\Microsoft.XboxApp_8wekyb3d8bbwe\\LocalState\\Cache");
+        // 1.79: more caches that hold machine ids (btbd/hwid list).
+        dirs.push_back(local + "\\NVIDIA Corporation\\GfeSDK");
+        dirs.push_back(local + "\\Microsoft\\Feeds");
+        dirs.push_back(local + "\\Microsoft\\Feeds Cache");
+        dirs.push_back(local + "\\Microsoft\\Windows\\INetCache");
+        dirs.push_back(local + "\\Microsoft\\Windows\\INetCookies");
+        dirs.push_back(local + "\\Microsoft\\Windows\\WebCache");
+        files.push_back(local + "\\Microsoft\\XboxLive\\AuthStateCache.dat");
     }
     if (!appdata.empty() && appdata.size() > 10) {
         dirs.push_back(appdata + "\\Discord\\Cache");
@@ -2336,15 +2403,31 @@ int cleanLauncherCaches(std::vector<std::string>& notes)
         const std::filesystem::recursive_directory_iterator end;
         for (; it != end && !ec; it.increment(ec)) {
             std::error_code removeEc;
-            if (it->is_regular_file(removeEc) && std::filesystem::remove(it->path(), removeEc)) ++inDir;
+            if (!it->is_regular_file(removeEc)) continue;
+            if (dryRun) { ++inDir; continue; }
+            if (std::filesystem::remove(it->path(), removeEc)) ++inDir;
         }
         if (inDir > 0) notes.push_back(dir + ": " + std::to_string(inDir) + " files");
         removed += inDir;
     }
+    for (const std::string& file : files) {
+        std::error_code ec;
+        const std::filesystem::path path = std::filesystem::path(widen(file));
+        if (!std::filesystem::exists(path, ec)) continue;
+        if (dryRun) {
+            if (std::filesystem::is_regular_file(path, ec)) {
+                notes.push_back(file + ": 1 file");
+                ++removed;
+            }
+        } else if (std::filesystem::remove(path, ec)) {
+            notes.push_back(file + ": 1 file");
+            ++removed;
+        }
+    }
     return removed;
 }
 
-int cleanTraces(std::vector<std::string>& notes)
+int cleanTraces(std::vector<std::string>& notes, bool dryRun)
 {
     std::vector<std::string> dirs;
     auto envPath = [](const wchar_t* name) {
@@ -2377,6 +2460,18 @@ int cleanTraces(std::vector<std::string>& notes)
         dirs.push_back(programData + "\\Epic\\EpicGamesLauncher\\Data\\Logs");
         dirs.push_back(programData + "\\Epic\\EasyAntiCheat\\Logs");
     }
+    // 1.79: TEMP and LOCALAPPDATA\Temp are often the same folder; count it once.
+    {
+        std::vector<std::string> unique;
+        for (const std::string& dir : dirs) {
+            bool seen = false;
+            for (const std::string& u : unique) {
+                if (_stricmp(u.c_str(), dir.c_str()) == 0) { seen = true; break; }
+            }
+            if (!seen) unique.push_back(dir);
+        }
+        dirs = unique;
+    }
 
     int removed = 0;
     for (const std::string& dir : dirs) {
@@ -2389,7 +2484,9 @@ int cleanTraces(std::vector<std::string>& notes)
         const std::filesystem::recursive_directory_iterator end;
         for (; it != end && !ec; it.increment(ec)) {
             std::error_code removeEc;
-            if (it->is_regular_file(removeEc) && std::filesystem::remove(it->path(), removeEc)) ++inDir;
+            if (!it->is_regular_file(removeEc)) continue;
+            if (dryRun) { ++inDir; continue; }
+            if (std::filesystem::remove(it->path(), removeEc)) ++inDir;
         }
         if (inDir > 0) notes.push_back(dir + ": " + std::to_string(inDir) + " files");
         removed += inDir;
@@ -2407,6 +2504,7 @@ int cleanTraces(std::vector<std::string>& notes)
                 const bool cache = (name.rfind(L"thumbcache_", 0) == 0 || name.rfind(L"iconcache_", 0) == 0)
                     && entry.path().extension() == L".db";
                 if (!cache) continue;
+                if (dryRun) { ++inDir; continue; }
                 std::error_code removeEc;
                 if (std::filesystem::remove(entry.path(), removeEc)) ++inDir;
             }
@@ -2415,8 +2513,10 @@ int cleanTraces(std::vector<std::string>& notes)
         }
     }
 
-    if (runHidden(L"ipconfig /flushdns")) notes.push_back("DNS cache flushed");
-    if (runHidden(L"netsh interface ip delete arpcache")) notes.push_back("ARP cache cleared");
+    if (!dryRun) {
+        if (runHidden(L"ipconfig /flushdns")) notes.push_back("DNS cache flushed");
+        if (runHidden(L"netsh interface ip delete arpcache")) notes.push_back("ARP cache cleared");
+    }
 
     // Explorer / shell history.
     struct MruTarget { const char* label; const wchar_t* path; };
@@ -2426,7 +2526,7 @@ int cleanTraces(std::vector<std::string>& notes)
         { "RecentDocs history", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RecentDocs" },
     };
     for (const MruTarget& target : mruTargets) {
-        const int entries = clearMruValues(HKEY_CURRENT_USER, target.path);
+        const int entries = clearMruValues(HKEY_CURRENT_USER, target.path, dryRun);
         if (entries > 0) notes.push_back(std::string(target.label) + ": " + std::to_string(entries) + " entries");
     }
 
@@ -2435,7 +2535,7 @@ int cleanTraces(std::vector<std::string>& notes)
         const std::wstring path = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MountPoints2";
         HKEY key = nullptr;
         int entries = 0;
-        if (RegOpenKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, KEY_ALL_ACCESS, &key) == ERROR_SUCCESS) {
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, dryRun ? KEY_READ : KEY_ALL_ACCESS, &key) == ERROR_SUCCESS) {
             std::vector<std::wstring> subs;
             for (DWORD index = 0;; ++index) {
                 wchar_t name[512]{};
@@ -2443,8 +2543,10 @@ int cleanTraces(std::vector<std::string>& notes)
                 if (RegEnumKeyExW(key, index, name, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
                 subs.emplace_back(name);
             }
-            for (const std::wstring& sub : subs)
+            for (const std::wstring& sub : subs) {
+                if (dryRun) { ++entries; continue; }
                 if (deleteKeyTree(key, sub) > 0) ++entries;
+            }
             RegCloseKey(key);
         }
         if (entries > 0) notes.push_back("MountPoints2: " + std::to_string(entries) + " entries");
@@ -2454,7 +2556,7 @@ int cleanTraces(std::vector<std::string>& notes)
     // Count subkey with the run data).
     {
         const std::wstring path = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\UserAssist";
-        const int entries = deleteKeyTree(HKEY_CURRENT_USER, path) > 0 ? 1 : 0;
+        const int entries = deleteKeyTree(HKEY_CURRENT_USER, path, dryRun) > 0 ? 1 : 0;
         if (entries > 0) notes.push_back("UserAssist history cleared");
     }
 
@@ -2463,7 +2565,7 @@ int cleanTraces(std::vector<std::string>& notes)
         const std::wstring path = L"SYSTEM\\CurrentControlSet\\Services\\bam\\State\\UserSettings";
         int entries = 0;
         for (const std::wstring& sid : regSubkeys(HKEY_LOCAL_MACHINE, path))
-            entries += clearAllValues(HKEY_LOCAL_MACHINE, path + L"\\" + sid);
+            entries += clearAllValues(HKEY_LOCAL_MACHINE, path + L"\\" + sid, dryRun);
         if (entries > 0) notes.push_back("BAM history: " + std::to_string(entries) + " entries");
     }
 
@@ -2479,7 +2581,7 @@ int cleanTraces(std::vector<std::string>& notes)
         for (const NetTarget& target : netTargets) {
             HKEY key = nullptr;
             int entries = 0;
-            if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, target.path, 0, KEY_ALL_ACCESS, &key) == ERROR_SUCCESS) {
+            if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, target.path, 0, dryRun ? KEY_READ : KEY_ALL_ACCESS, &key) == ERROR_SUCCESS) {
                 std::vector<std::wstring> subs;
                 for (DWORD index = 0;; ++index) {
                     wchar_t name[512]{};
@@ -2487,8 +2589,10 @@ int cleanTraces(std::vector<std::string>& notes)
                     if (RegEnumKeyExW(key, index, name, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
                     subs.emplace_back(name);
                 }
-                for (const std::wstring& sub : subs)
+                for (const std::wstring& sub : subs) {
+                    if (dryRun) { ++entries; continue; }
                     if (deleteKeyTree(key, sub) > 0) ++entries;
+                }
                 RegCloseKey(key);
             }
             if (entries > 0)
@@ -2496,13 +2600,31 @@ int cleanTraces(std::vector<std::string>& notes)
         }
     }
 
+    // 1.79: telemetry / defrag / volume history keys (btbd/hwid list).
+    {
+        struct KeyTarget { const char* label; HKEY root; const wchar_t* path; };
+        const KeyTarget keyTargets[] = {
+            { "DiagTrack settings requests", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Diagnostics\\DiagTrack\\SettingsRequests" },
+            { "defrag statistics", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Dfrg\\Statistics" },
+            { "BitBucket volume history", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume" },
+            { "MountPoints2 volume history", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MountPoints2\\CPC\\Volume" },
+        };
+        for (const KeyTarget& target : keyTargets) {
+            const int entries = deleteKeyTree(target.root, target.path, dryRun);
+            if (entries > 0)
+                notes.push_back(std::string(target.label) + ": " + std::to_string(entries) + " entries");
+        }
+    }
+
     // Event logs: Application and System only. Security is left alone.
-    for (const wchar_t* log : { L"Application", L"System" }) {
-        HANDLE handle = OpenEventLogW(nullptr, log);
-        if (!handle) continue;
-        if (ClearEventLogW(handle, nullptr))
-            notes.push_back(std::string("event log ") + utf8(log) + " cleared");
-        CloseEventLog(handle);
+    if (!dryRun) {
+        for (const wchar_t* log : { L"Application", L"System" }) {
+            HANDLE handle = OpenEventLogW(nullptr, log);
+            if (!handle) continue;
+            if (ClearEventLogW(handle, nullptr))
+                notes.push_back(std::string("event log ") + utf8(log) + " cleared");
+            CloseEventLog(handle);
+        }
     }
     return removed;
 }
