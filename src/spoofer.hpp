@@ -2,6 +2,7 @@
 
 #include "backup.hpp"
 #include "audit.hpp"
+#include "quarantine.hpp"
 
 #include <string>
 #include <vector>
@@ -25,6 +26,7 @@ struct SpoofOptions {
     bool allowSystemVolume = false; // 1.70: opt-in raw write to the running Windows volume
     bool temporary = false; // 1.74: install a one-shot logon task that restores the backup
     bool edid = true;       // 1.77: monitor EDID serial in the registry cache
+    bool force = false;     // 1.87: run even when an anti-cheat process or service is running
 };
 
 struct SpoofReport {
@@ -106,12 +108,48 @@ unsigned parseCleanCategories(const std::string& list, bool& valid);
 // 1.83: readable list for the --clean --only line. Pure, tested.
 std::string cleanCategoryList(unsigned categories);
 // 1.86: --clean --json machine output. Pure, tested.
-std::string cleanJson(bool dryRun, unsigned categories, int removed, const std::vector<std::string>& notes);
+// 1.87: quarantineId adds "quarantine":"<id>" when files were moved there.
+std::string cleanJson(bool dryRun, unsigned categories, int removed, const std::vector<std::string>& notes,
+    const std::string& quarantineId = "");
+
+// 1.87: optional quarantine sink for --clean --quarantine.
+struct CleanQuarantine {
+    bool active = false;
+    std::string id;
+    std::string created;
+    std::vector<QuarantineFile> files;
+    int moved = 0;
+    int failed = 0;
+};
 
 // Clears common local traces (temp files, prefetch, DNS/ARP caches, RDP MRU).
 // 1.79: dryRun counts what would be removed and deletes nothing.
 // 1.83: categories picks what to clear (kCleanAll by default).
-int cleanTraces(std::vector<std::string>& notes, bool dryRun = false, unsigned categories = kCleanAll);
+// 1.87: allUsers also clears file traces of other user profiles; quarantine
+// moves files to the quarantine folder instead of deleting them; displayCache
+// also clears the monitor display cache keys. quarantineId receives the
+// session id when files were moved.
+int cleanTraces(std::vector<std::string>& notes, bool dryRun = false, unsigned categories = kCleanAll,
+    bool allUsers = false, bool quarantine = false, bool displayCache = false,
+    std::string* quarantineId = nullptr);
+
+// 1.87: other user profile names (skips the current user and system profiles).
+// Pure, tested.
+std::vector<std::string> otherUserProfileNames(const std::vector<std::string>& names,
+    const std::string& currentUser);
+// 1.87: folders of one user profile that --clean --all-users clears. Pure, tested.
+std::vector<std::string> otherUserTraceDirs(const std::string& profileDir);
+// 1.87: cache folders of one user profile (--clean --only caches --all-users).
+// Pure, tested.
+std::vector<std::string> otherUserCacheDirs(const std::string& profileDir);
+// 1.87: files of one user profile that --clean --all-users removes. Pure, tested.
+std::vector<std::string> otherUserTraceFiles(const std::string& profileDir);
+// 1.87: other user profile folders under usersRoot. Read-only. Tested.
+std::vector<std::string> otherUserProfileDirs(const std::string& usersRoot, const std::string& currentUser);
+// 1.87: monitor display cache keys under HKLM (GraphicsDrivers Configuration,
+// Connectivity, ScaleFactors). --clean --display-cache clears their subkeys.
+// Pure, tested.
+std::vector<std::wstring> displayCacheTargets();
 
 // 1.82: files that --clean removes: PowerShell history and setupapi logs.
 // Each entry is { label, path }. Pure, tested.
@@ -144,7 +182,9 @@ std::vector<TraceRegTarget> traceRegistryTargets();
 // 1.9: clears game launcher caches (Ubisoft, Riot, Epic, Discord, Xbox) that
 // cache machine ids. Returns files removed; notes gets one line per entry.
 // 1.79: dryRun counts what would be removed and deletes nothing.
-int cleanLauncherCaches(std::vector<std::string>& notes, bool dryRun = false);
+// 1.87: quarantine moves files to the quarantine folder instead of deleting.
+int cleanLauncherCaches(std::vector<std::string>& notes, bool dryRun = false,
+    CleanQuarantine* quarantine = nullptr);
 
 // 1.9: builder for the Dhcpv6DUID binary blob (14 bytes, DUID-LLT style).
 std::vector<uint8_t> randomDuids(size_t size);

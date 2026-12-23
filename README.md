@@ -1,8 +1,40 @@
 # spectre
 
-[![Download spectre 1.86](https://img.shields.io/badge/Download-v1.86-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.87](https://img.shields.io/badge/Download-v1.87-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.87 changes
+
+- **More volume filesystems.** Volume serials now work on NTFS, FAT12/16, FAT32 and exFAT, at
+  512 or 4096 byte sectors (4Kn drives). `--list`, `--audit` and `--spoof` show the filesystem
+  type. `--audit` shows the cached serial next to the raw boot sector serial and marks a
+  mismatch. ReFS is skipped (its serial is not in the boot sector). Read-only commands
+  (`--list`, `--audit`, `--doctor`) open volumes read-only; only `--spoof` asks for write access.
+- **Anti-cheat preflight.** `--spoof` refuses to run while a known anti-cheat process or service
+  is running (EAC, BattlEye, Vanguard, FACEIT, ACE, XIGNCODE, GameGuard, EA Javelin and others).
+  Close the game first, or pass `--force`. `--dry-run` is always allowed.
+- **`--doctor` adds 6 checks:** `anti-cheat`, `secure boot`, `vbs`, `hvci`, `tpm` and
+  `driver blocklist`.
+- **Reversible clean.** `--clean --quarantine` moves files into
+  `%ProgramData%\Spectre\quarantine\<id>\files` instead of deleting them and writes a manifest.
+  `--quarantine-list` lists sessions, `--quarantine-restore ID` moves the files back
+  (`--dry-run` supported), `--quarantine-delete ID` removes a session. `--clean --json` adds
+  `"quarantine":"<id>"` when files were moved.
+- **All user profiles.** `--clean --all-users` also clears file traces of the other user
+  profiles (Temp, Recent, D3DSCache, CrashDumps, WER, INetCache, WebCache, launcher caches,
+  PowerShell history, Explorer caches and more). Registry hives of other users are not loaded,
+  so only files are cleared.
+- **Display cache.** `--clean --display-cache` also clears the monitor display cache keys
+  (`GraphicsDrivers\Configuration`, `Connectivity`, `ScaleFactors` subkeys). The monitor layout
+  resets after a reboot. `--audit` adds `trace Display cache` and `trace other users`.
+- **GUI.** Advanced mode adds two checkboxes: "Quarantine clean (move files, not delete)" and
+  "Clean other user profiles (all users)". The demo log shows the preflight line and the volume
+  filesystem.
+- **Fixes.** `--list` and `--audit` no longer open volumes with write access. The C4456 build
+  warning in `cleanTraces` is fixed.
+- **Research.** `docs/TRACE-RESEARCH.md` has the round 17 sources and what is left out.
+- **Tests.** 3178 checks, 0 failures. Renders at docs/renders/spectre-1.87-*.png.
 
 ## What 1.86 changes
 
@@ -1069,23 +1101,24 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 | `Dhcpv6DUID` | `HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters` | random binary bytes, same length, keeps first byte (DUID type) |
 | `Tcpip\Parameters\Hostname` / `NV Hostname` | `HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters` | mirrors the spoofed hostname when present |
 | Launcher caches | `%LOCALAPPDATA%` / `%APPDATA%`: Ubisoft, Riot Client, Epic WebCache, Fortnite WebCache, Discord, Xbox, NVIDIA GfeSDK, Microsoft Feeds / Feeds Cache, INetCache, INetCookies, WebCache, XboxLive AuthStateCache.dat | files removed (`cleanLauncherCaches`), skipped by `--no-caches`; `--clean` and `--clean --only caches` clear them (1.85) |
-| Volume serial | NTFS boot sector, offset `0x48` | new 32-bit serial, verified by re-reading the sector |
+| Volume serial | NTFS (`0x48`), FAT12/16 (`0x27`), FAT32 (`0x43`), exFAT (`0x64`) boot sector, 512 or 4096 byte sectors | new 32-bit serial, verified by re-reading the sector; ReFS skipped; read-only commands open the volume read-only (1.87) |
 | MAC address | `NetworkAddress` on real Ethernet/Wi-Fi NIC class entries only | real vendor OUI kept for universal NICs, last 3 bytes randomized; when `PermanentAddress` is missing the live adapter MAC is read by `NetCfgInstanceId`; LAA NICs keep the LAA bit; virtual/VPN/Bluetooth/debug adapters skipped |
 | Hostname (opt-in, `--hostname`) | `SetComputerNameExW` | `DESKTOP-XXXXXXX` |
-| Traces (`--traces`) | `%TEMP%`, `%LOCALAPPDATA%\Temp`, `C:\Windows\Temp`, `Prefetch`, `%LOCALAPPDATA%\D3DSCache`, `CrashDumps`, WER report archive/queue + `WER\Temp`, `Recent` + Jump Lists (`AutomaticDestinations`, `CustomDestinations`), `%LOCALAPPDATA%\Microsoft\Windows\Explorer\thumbcache_*.db` + `iconcache_*.db` + `ExplorerStartupLog*.etl`, `%LOCALAPPDATA%\IconCache.db`, `%LOCALAPPDATA%\Microsoft\Windows\Caches`, `ConnectedDevicesPlatform`, `Windows\History`, `Windows\Notifications`, `LiveKernelReports`, `Minidump`, `MEMORY.DMP`, `Diagnosis\ETLLogs` + `EventTranscript`, `Logs\CBS`, `RecentFileCache.bcf`, service profile traces, NVIDIA App `Logs` + `SessionLogs`, PowerShell history, setupapi logs, DNS, ARP, USN journal, launcher caches | best-effort delete + cache flush; `--clean --only files,registry,network,logs,caches` picks what to clear; `--clean --json` prints machine output |
-| Registry traces | `RunMRU`, `RecentDocs`, `UserAssist`, `MountPoints2`, `bam\State\UserSettings\*` + `bam\UserSettings` + `dam\State\UserSettings` + `dam\UserSettings`, `DiagTrack\SettingsRequests`, `Dfrg\Statistics`, `BitBucket\Volume` + `LastEnum`, `MountPoints2\CPC\Volume`, `Compatibility Assistant\Store` + `Persisted`, `FeatureUsage`, `ComDlg32`, `TypedPaths`, `WordWheelQuery`, `MuiCache`, `ShellBags` (`BagMRU` + `Bags`), `AppCompatFlags\Custom` + `InstalledSDB`, ShimCache, EAC registry values (`EasyAntiCheat_EOS`, `EasyAntiCheat`, service `Attestation`), `ApplicationAssociationToasts`, `StreamMRU`, Search `RecentApps`, ReadyBoost `EMDMgmt`, `Windows Portable Devices\Devices` subkeys, Office MRU (`File MRU`, `Place MRU`, `Reading Locations`, `TrustRecords`) | values / keys removed (backup not needed, they are usage history); TPM quote key and service settings stay |
+| Traces (`--traces`) | `%TEMP%`, `%LOCALAPPDATA%\Temp`, `C:\Windows\Temp`, `Prefetch`, `%LOCALAPPDATA%\D3DSCache`, `CrashDumps`, WER report archive/queue + `WER\Temp`, `Recent` + Jump Lists (`AutomaticDestinations`, `CustomDestinations`), `%LOCALAPPDATA%\Microsoft\Windows\Explorer\thumbcache_*.db` + `iconcache_*.db` + `ExplorerStartupLog*.etl`, `%LOCALAPPDATA%\IconCache.db`, `%LOCALAPPDATA%\Microsoft\Windows\Caches`, `ConnectedDevicesPlatform`, `Windows\History`, `Windows\Notifications`, `LiveKernelReports`, `Minidump`, `MEMORY.DMP`, `Diagnosis\ETLLogs` + `EventTranscript`, `Logs\CBS`, `RecentFileCache.bcf`, service profile traces, NVIDIA App `Logs` + `SessionLogs`, PowerShell history, setupapi logs, DNS, ARP, USN journal, launcher caches | best-effort delete + cache flush; `--clean --only files,registry,network,logs,caches` picks what to clear; `--clean --json` prints machine output; `--clean --quarantine` moves files to `%ProgramData%\Spectre\quarantine\<id>` instead of deleting (1.87); `--clean --all-users` also clears other user profiles' file traces (1.87) |
+| Registry traces | `RunMRU`, `RecentDocs`, `UserAssist`, `MountPoints2`, `bam\State\UserSettings\*` + `bam\UserSettings` + `dam\State\UserSettings` + `dam\UserSettings`, `DiagTrack\SettingsRequests`, `Dfrg\Statistics`, `BitBucket\Volume` + `LastEnum`, `MountPoints2\CPC\Volume`, `Compatibility Assistant\Store` + `Persisted`, `FeatureUsage`, `ComDlg32`, `TypedPaths`, `WordWheelQuery`, `MuiCache`, `ShellBags` (`BagMRU` + `Bags`), `AppCompatFlags\Custom` + `InstalledSDB`, ShimCache, EAC registry values (`EasyAntiCheat_EOS`, `EasyAntiCheat`, service `Attestation`), `ApplicationAssociationToasts`, `StreamMRU`, Search `RecentApps`, ReadyBoost `EMDMgmt`, `Windows Portable Devices\Devices` subkeys, Office MRU (`File MRU`, `Place MRU`, `Reading Locations`, `TrustRecords`) | values / keys removed (backup not needed, they are usage history); TPM quote key and service settings stay; `--clean --display-cache` also clears `GraphicsDrivers\Configuration`, `Connectivity`, `ScaleFactors` subkeys (1.87) |
 | Network history | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkList\Profiles`, `Signatures\Unmanaged`, `Signatures\Managed` | subkeys removed (SSID / gateway MAC / timestamps); the machine reconnects as a new network profile. Not restored by `--restore` |
 | Event logs | Application, System | `ClearEventLog` best effort (Security is skipped; it needs extra rights) |
 
-Options: `--profile full,quick,stealth,security,guard`, `--only registry,smbios,edid,mac,volume,hostname`, `--skip registry,smbios,edid,mac,volume,hostname,traces,caches`, `--dry-run`, `--allow-system-volume`, `--temporary`, `--traces`, `--new-identity`, `--seed HEX`, `--seed-show`, `--seed-save NAME`, `--seed-use NAME`, `--seed-delete NAME`, `--seed-list`, `--tune-bounds`, `--guard`, `--cpu-id`, `--no-caches`, `--silent`. `--clean --only files,registry,network,logs,caches` picks what to clear; `--clean --json` prints machine output.
+Options: `--profile full,quick,stealth,security,guard`, `--only registry,smbios,edid,mac,volume,hostname`, `--skip registry,smbios,edid,mac,volume,hostname,traces,caches`, `--dry-run`, `--allow-system-volume`, `--temporary`, `--traces`, `--new-identity`, `--seed HEX`, `--seed-show`, `--seed-save NAME`, `--seed-use NAME`, `--seed-delete NAME`, `--seed-list`, `--tune-bounds`, `--guard`, `--cpu-id`, `--no-caches`, `--silent`, `--force` (skip the anti-cheat preflight). `--clean --only files,registry,network,logs,caches` picks what to clear; `--clean --json` prints machine output; `--clean --quarantine` moves files to the quarantine folder; `--clean --all-users` also clears other user profiles; `--clean --display-cache` also clears the monitor display cache.
+Quarantine: `--quarantine-list`, `--quarantine-restore ID` (`--dry-run` supported), `--quarantine-delete ID`.
 Auto-rotate: `--rotate-enable --rotate-hours N`, `--rotate-disable`, `--rotate-status`, `--rotate-run`, `--rotate-task-install`, `--rotate-task-remove`, `--rotate-task-status`.
 Restore preview: `--restore --dry-run` (reads only, writes nothing).
-Read-only: `--list`, `--audit`, `--audit-json`, `--audit-html FILE`, `--consistency`, `--doctor`, `--verify`, `--backup-status`, `--rotate-status`, `--clean --dry-run`.
+Read-only: `--list`, `--audit`, `--audit-json`, `--audit-html FILE`, `--consistency`, `--doctor`, `--verify`, `--backup-status`, `--rotate-status`, `--clean --dry-run`, `--quarantine-list`, `--quarantine-restore ID --dry-run`.
 
 ## Safety
 
 - Before the first write, the original registry value (type + bytes, or "value did not exist"),
-  the original 512-byte boot sector and the original hostname are saved to
+  the original boot sector (512 or 4096 bytes) and the original hostname are saved to
   `C:\ProgramData\Spectre\backup.json`.
 - Repeated spoofs keep the first backup, so `--restore` always returns to the pre-Spectre state.
 - `--dry-run` prints every value it would write and touches nothing.
@@ -1093,10 +1126,11 @@ Read-only: `--list`, `--audit`, `--audit-json`, `--audit-html FILE`, `--consiste
   `--allow-system-volume` (or the GUI checkbox), the original boot sector is persisted to
   `backup.json` before the write, the sector is re-read right before writing (abort if it changed),
   then the volume is locked and written through it; if the volume cannot be locked, it writes the
-  same 512-byte sector through `\\.\PhysicalDriveN` at the partition offset. Every write is read
+  same sector through `\\.\PhysicalDriveN` at the partition offset. Every write is read
   back and compared, and the serial is re-read afterwards. The new serial shows up after a
-  reboot/remount. `--restore` always writes the saved original sector back. A non-NTFS volume or
-  bad `55 AA` signature is skipped.
+  reboot/remount. `--restore` always writes the saved original sector back. A volume with an
+  unknown filesystem or a bad `55 AA` signature is skipped; ReFS is skipped too (its serial is
+  not in the boot sector).
 - SMBIOS patching only overwrites bytes inside existing fields. Structure lengths, string lengths
   and string indices never change, so the table still parses.
 
@@ -1123,7 +1157,7 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.86** (named identity seeds, --clean --json, BAM/DAM, Office MRU, portable devices, Explorer startup logs, NVIDIA App logs). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.87** (FAT/exFAT/4Kn volume serials, anti-cheat preflight, quarantine clean, all-user traces, display cache). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 0/1/2/3/4/11/17), the validator,
   audit helpers, the HTML report, the auto-rotate task XML, the restore preview, the system
   volume guard, the CHID count parser, the hostname shape, UUID v4/v5 shape and vectors, MAC OUI

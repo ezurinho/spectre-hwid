@@ -5,6 +5,7 @@
 #include <iphlpapi.h>
 #include <bcrypt.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -2324,6 +2325,147 @@ std::string jsonObject(const std::vector<std::pair<std::string, std::string>>& f
     return out;
 }
 
+// ===== 1.87: anti-cheat preflight and security posture =====
+
+bool isAntiCheatName(const std::string& name)
+{
+    std::string lower;
+    lower.reserve(name.size());
+    for (char c : name) lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    while (!lower.empty() && (lower.back() == ' ' || lower.back() == '\t')) lower.pop_back();
+    if (lower.size() > 4 && lower.compare(lower.size() - 4, 4, ".exe") == 0)
+        lower.resize(lower.size() - 4);
+    static const char* kExact[] = {
+        "easyanticheat", "easyanticheat_eos", "easyanticheat_eos_service",
+        "beservice", "beservice_x64", "battleye", "battleyesvc", "bedaisy",
+        "vgc", "vgtray", "vgk", "vanguard", "riot vanguard",
+        "faceitclient", "faceit_ac", "faceit",
+        "ace-base", "ace-guard client", "ace-guard", "sguard64", "sguard",
+        "x3.xem", "xigncode", "xigncode3",
+        "gameguard.des", "gamemon.des", "gameguard", "nprotect",
+        "eseadriver2", "eseadriver",
+        "eaanticheat", "eaanticheat.service", "eaanticheat service", "javelin",
+        "ricochet", "start_protected_game"
+    };
+    for (const char* exact : kExact) {
+        if (lower == exact) return true;
+    }
+    static const char* kContains[] = {
+        "easyanticheat", "battleye", "faceit", "xigncode", "gameguard", "gamemon",
+        "nprotect", "vanguard", "ace-base", "ace-guard", "sguard", "eseadriver",
+        "eaanticheat", "javelin"
+    };
+    for (const char* part : kContains) {
+        if (lower.find(part) != std::string::npos) return true;
+    }
+    return false;
+}
+
+std::vector<std::string> runningAntiCheatItems()
+{
+    std::vector<std::string> items;
+    auto add = [&items](const std::string& item) {
+        if (std::find(items.begin(), items.end(), item) == items.end()) items.push_back(item);
+    };
+
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W entry{};
+        entry.dwSize = sizeof(entry);
+        if (Process32FirstW(snapshot, &entry)) {
+            do {
+                const std::string exe = utf8(entry.szExeFile);
+                if (isAntiCheatName(exe)) add(exe + " (process)");
+            } while (Process32NextW(snapshot, &entry));
+        }
+        CloseHandle(snapshot);
+    }
+
+    SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_ENUMERATE_SERVICE);
+    if (scm) {
+        DWORD needed = 0, returned = 0, resume = 0;
+        EnumServicesStatusExW(scm, SC_ENUM_PROCESS_INFO, SERVICE_WIN32 | SERVICE_DRIVER,
+            SERVICE_STATE_ALL, nullptr, 0, &needed, &returned, &resume, nullptr);
+        if (needed > 0) {
+            std::vector<uint8_t> buffer(needed);
+            if (EnumServicesStatusExW(scm, SC_ENUM_PROCESS_INFO, SERVICE_WIN32 | SERVICE_DRIVER,
+                    SERVICE_STATE_ALL, buffer.data(), needed, &needed, &returned, &resume, nullptr)) {
+                auto* services = reinterpret_cast<LPENUM_SERVICE_STATUS_PROCESSW>(buffer.data());
+                for (DWORD i = 0; i < returned; ++i) {
+                    if (services[i].ServiceStatusProcess.dwCurrentState != SERVICE_RUNNING) continue;
+                    const std::string name = utf8(services[i].lpServiceName ? services[i].lpServiceName : L"");
+                    const std::string display = utf8(services[i].lpDisplayName ? services[i].lpDisplayName : L"");
+                    if (!isAntiCheatName(name) && !isAntiCheatName(display)) continue;
+                    add((display.empty() ? name : display) + " (service)");
+                }
+            }
+        }
+        CloseServiceHandle(scm);
+    }
+    return items;
+}
+
+std::string antiCheatDoctorLine(const std::vector<std::string>& running)
+{
+    if (running.empty()) return "none running";
+    std::string out;
+    for (size_t i = 0; i < running.size(); ++i) {
+        if (i) out += ", ";
+        out += running[i];
+    }
+    out += running.size() == 1 ? " is running - close the game first" : " are running - close the game first";
+    return out;
+}
+
+SecurityPosture readSecurityPosture()
+{
+    SecurityPosture posture;
+    auto readDword = [](const wchar_t* path, const wchar_t* name, uint32_t& value) {
+        DWORD type = 0;
+        std::vector<uint8_t> data;
+        if (!regRead(HKEY_LOCAL_MACHINE, path, name, type, data) || type != REG_DWORD || data.size() != 4)
+            return false;
+        std::memcpy(&value, data.data(), sizeof(value));
+        return true;
+    };
+    uint32_t value = 0;
+    if (readDword(L"SYSTEM\\CurrentControlSet\\Control\\DeviceGuard",
+            L"EnableVirtualizationBasedSecurity", value))
+        posture.vbs = value == 1;
+    if (readDword(L"SYSTEM\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity",
+            L"Enabled", value))
+        posture.hvci = value == 1;
+    if (readDword(L"SYSTEM\\CurrentControlSet\\Control\\SecureBoot\\State",
+            L"UEFISecureBootEnabled", value))
+        posture.secureBoot = value == 1;
+    HKEY tpm = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\TPM", 0, KEY_READ, &tpm) == ERROR_SUCCESS) {
+        posture.tpm = true;
+        RegCloseKey(tpm);
+    }
+    if (readDword(L"SYSTEM\\CurrentControlSet\\Control\\CI\\Config",
+            L"VulnerableDriverBlocklistEnable", value)) {
+        posture.blocklistKnown = true;
+        posture.blocklist = value != 0;
+    }
+    return posture;
+}
+
+std::string securityPostureLine(const SecurityPosture& posture)
+{
+    std::string out = "secure boot ";
+    out += posture.secureBoot ? "on" : "off";
+    out += ", vbs ";
+    out += posture.vbs ? "on" : "off";
+    out += ", hvci ";
+    out += posture.hvci ? "on" : "off";
+    out += ", tpm ";
+    out += posture.tpm ? "present" : "absent";
+    out += ", driver blocklist ";
+    out += posture.blocklistKnown ? (posture.blocklist ? "on" : "off") : "not set";
+    return out;
+}
+
 // ===== 1.27: --doctor --json =====
 
 // 1.38: shared check battery so the GUI doctor button runs exactly what the
@@ -2423,6 +2565,17 @@ std::vector<DoctorCheck> collectDoctorChecks()
     const unsigned long long freeMb = freeBytes.QuadPart / (1024ull * 1024ull);
     add("system disk", diskOk && freeMb > 100,
         diskOk ? std::to_string(freeMb) + " MB free" : std::string("free space not readable"));
+
+    // 1.87: anti-cheat preflight and security posture. A running anti-cheat
+    // blocks a real spoof (close the game first); the rest is info.
+    const std::vector<std::string> runningAc = runningAntiCheatItems();
+    add("anti-cheat", runningAc.empty(), antiCheatDoctorLine(runningAc));
+    const SecurityPosture posture = readSecurityPosture();
+    add("secure boot", true, posture.secureBoot ? "on" : "off");
+    add("vbs", true, posture.vbs ? "on" : "off");
+    add("hvci", true, posture.hvci ? "on" : "off");
+    add("tpm", true, posture.tpm ? "present" : "absent");
+    add("driver blocklist", true, posture.blocklistKnown ? (posture.blocklist ? "on" : "off") : "not set");
 
     return checks;
 }

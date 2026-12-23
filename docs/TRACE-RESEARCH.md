@@ -2,9 +2,76 @@
 
 Date: 2026-12-23
 
-This file lists the public sources read for the 1.84, 1.85 and 1.86 trace
-cleanup rounds, what spectre now clears, and what is left out on purpose. All
-checks on this PC were read-only (key and folder counts only).
+This file lists the public sources read for the 1.84, 1.85, 1.86 and 1.87
+trace cleanup rounds, what spectre now clears, and what is left out on purpose.
+All checks on this PC were read-only (key and folder counts only).
+
+## 1.87 round (round 17)
+
+Sources read for 1.87:
+
+- `reversecheats.com/hwid-spoofer/`: volume serials for NTFS, exFAT and ReFS;
+  live verification and a one-click restore.
+- `awarecheats.com/status` (HWID Spoofer 1.1.0): Game Trace Cleaner moves
+  launcher and anti-cheat cache/log files into a backup folder with Revert;
+  stricter pre-flight check (Windows version, HVCI and VBS, Secure Boot, TPM,
+  driver blocklist).
+- `awarecheats.com/cheats/hwid-spoofer/apex-legends`: Game Trace Cleaner
+  quarantine folder with one-command restore; 14 consistency checks; Win32 and
+  NTFS volume serials.
+- `hwidspoofer.com/releases` (v2.0.3.0): refuses to launch while an anti-cheat
+  is running; file system volumes.
+- `gmh5225/HWID-Full-Hwid-Spoofer-V6` DeepWiki and `semihcevik/hwidspoofer`
+  DeepWiki: raw sector writes for FAT, FAT32 and NTFS volume serials.
+- `01RG0/hwid-spoofer`: AppCompatCache/ShimCache, USN journal, Recycle Bin,
+  per-user artifacts; MountedDevices, Amcache and shadow copies (left out).
+- `evilsocket/nyx`: ShimCache/AppCompat, USN journal and Recycle Bin.
+- MajorGeeks, NinjaOne and Microsoft Q&A: clear the display cache keys
+  `GraphicsDrivers\Configuration`, `Connectivity` and `ScaleFactors`.
+- Microsoft Learn: memory integrity registry values
+  (`DeviceGuard\EnableVirtualizationBasedSecurity`,
+  `Scenarios\HypervisorEnforcedCodeIntegrity\Enabled`).
+- `Br3thren-Org/Artifact-Collection`: per-user artifact enumeration across all
+  user profiles.
+- `denfry/WindowsCleaner` changelog: Recycle Bin for every user on every disk.
+
+Read-only counts on this PC (2026-12-23):
+
+| Target | Files or entries on this PC |
+|---|---:|
+| `GraphicsDrivers\Configuration` / `Connectivity` / `ScaleFactors` | 8 / 8 / 5 subkeys (306 entries total) |
+| Other user profiles under `C:\Users` | 2 profiles (`RobloxFix`, `edesc`), 850 files in Temp/Recent |
+| `Volume C:` / `Volume D:` | NTFS, serial `0EF4D367` (D: is an old clone, no cached serial) |
+| `--doctor` | 15/15: anti-cheat none, secure boot off, vbs off, hvci off, tpm present, driver blocklist off |
+| `--clean --all-users --dry-run --only files` | 54435 files (RobloxFix 34, edesc 840) |
+| `--clean --display-cache --dry-run --only registry` | 37 entries |
+
+What 1.87 adds:
+
+- Volume serials for NTFS, FAT12/16, FAT32 and exFAT, at 512 or 4096 byte
+  sectors (4Kn). `--audit` shows the cached serial next to the raw one.
+- `--clean --quarantine` moves files to `%ProgramData%\Spectre\quarantine\<id>`
+  with a manifest; `--quarantine-list`, `--quarantine-restore ID` and
+  `--quarantine-delete ID` manage the sessions.
+- `--clean --all-users` clears file traces of the other user profiles.
+- `--clean --display-cache` clears the monitor display cache subkeys.
+- `--spoof` refuses to run while an anti-cheat process or service is running
+  (`--force` skips the check); `--doctor` adds anti-cheat and security checks.
+
+What 1.87 leaves out on purpose:
+
+- ReFS volume serial: it is not in the boot sector, so it is skipped.
+- Removable drives (USB): `spoofVolume` still only touches fixed drives; a USB
+  stick can be pulled in the middle of a raw write.
+- Other users' registry hives: they are not loaded, so only files are cleared.
+- The display cache is opt-in (`--display-cache`) because the monitor layout
+  resets after a reboot.
+- Same as 1.84 to 1.86: Amcache.hve, SRUDB.dat, Windows.edb, SYSTEM.LOG1/2,
+  pagefile, hiberfil, swapfile, Windows.old, event logs beyond Application and
+  System, Appraiser, TelemetryController, Orchestrator, AppRepository,
+  UserChoice, OpenWithProgids, Search settings, GameDVR settings, TPM quote key,
+  EAC service settings and the `Security` blob, `Enum\USBSTOR` / `Enum\USB`,
+  `MountedDevices`, `DeviceContainers` / `DeviceClasses`, shadow copies.
 
 ## 1.86 round (round 16)
 

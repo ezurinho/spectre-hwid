@@ -112,6 +112,7 @@ void usage()
         "      --new-identity             rotate the stable identity seed (default: reuse it for consistency)\n"
         "      --tune-bounds              keep the spoofed BIOS date within +-3 years of the original\n"
         "      --guard                    guard mode: same as --new-identity plus bios date tuned\n"
+        "      --force                    run even when an anti-cheat process or service is running\n"
         "      --status                   one-shot status (verify/rotate/backup/history)\n"
         "      --watch[=SECS]             with --status or --doctor: re-run every SECS seconds (default 30)\n"
         "  spectre                        open the Windows GUI (default - no terminal)\n"
@@ -130,7 +131,8 @@ void usage()
         "  spectre --restore              put back everything from the backup\n"
         "      --dry-run                  with --restore: show what would change, write nothing\n"
         "  spectre --backup-status        show backup size, checksum state and contents (--json for machine output)\n"
-        "  spectre --doctor               preflight: elevation, data folder, backup, SMBIOS key, disk (--json supported)\n"
+        "  spectre --doctor               preflight: elevation, data folder, backup, SMBIOS key, disk,\n"
+        "                                 anti-cheat, secure boot, VBS, HVCI, TPM, driver blocklist (--json supported)\n"
         "  spectre --history              show the last spoof/restore/clean runs (--json for machine output)\n"
         "  spectre --verify               compare the current IDs against the last spoof snapshot\n"
         "  spectre --rotate-enable --rotate-hours N   auto-rotate every N hours (6-72)\n"
@@ -155,6 +157,12 @@ void usage()
         "                                 (--only files,registry,network,logs,caches: pick what to clear)\n"
         "                                 (--dry-run: show what would be removed, delete nothing)\n"
         "                                 (--json: machine output)\n"
+        "                                 (--all-users: also clear file traces of other user profiles)\n"
+        "                                 (--quarantine: move files to the quarantine folder, not delete)\n"
+        "                                 (--display-cache: also clear the monitor display cache keys)\n"
+        "  spectre --quarantine-list      list clean quarantine sessions\n"
+        "  spectre --quarantine-restore ID  move the files of a session back (--dry-run supported)\n"
+        "  spectre --quarantine-delete ID   delete one quarantine session\n"
         "\n"
         "Registry IDs: MachineGuid, HwProfileGuid, ProductId, Setup\\Pid, SQM MachineId,\n"
         "SusClientId(+Validation), DigitalProductId (only when present).\n"
@@ -437,21 +445,65 @@ bool doRestore(bool force, bool dryRun = false)
     return false;
 }
 
-bool doClean(bool dryRun = false, unsigned categories = kCleanAll, bool jsonOut = false)
+bool doClean(bool dryRun = false, unsigned categories = kCleanAll, bool jsonOut = false,
+    bool allUsers = false, bool quarantine = false, bool displayCache = false)
 {
     std::vector<std::string> notes;
-    const int removed = cleanTraces(notes, dryRun, categories);
+    std::string quarantineId;
+    const int removed = cleanTraces(notes, dryRun, categories, allUsers, quarantine, displayCache, &quarantineId);
     if (!dryRun) appendSpoofHistory(timestamp(), "clean", "traces", "");
     if (jsonOut) {
-        std::printf("%s\n", cleanJson(dryRun, categories, removed, notes).c_str());
+        std::printf("%s\n", cleanJson(dryRun, categories, removed, notes, quarantineId).c_str());
         return true;
     }
     std::printf("\n[%s]\n  %s\n", dryRun ? "clean dry run" : "clean",
         cleanSummaryLine(removed, dryRun).c_str());
     if (categories != kCleanAll)
         std::printf("  . only: %s\n", cleanCategoryList(categories).c_str());
+    if (allUsers) std::printf("  . all users: on\n");
+    if (quarantine) std::printf("  . quarantine: %s\n", dryRun ? "would move files (dry run)" : "on (files moved, not deleted)");
+    if (displayCache) std::printf("  . display cache: on\n");
     for (const std::string& note : notes) std::printf("  + %s\n", note.c_str());
     if (dryRun) std::printf("  . nothing was deleted (dry run)\n");
+    return true;
+}
+
+// 1.87: quarantine commands (--quarantine-list / --quarantine-restore / --quarantine-delete).
+bool doQuarantineList()
+{
+    const std::vector<QuarantineEntry> entries = quarantineList();
+    if (entries.empty()) {
+        std::printf("[quarantine] no sessions\n");
+        return true;
+    }
+    std::printf("\n[quarantine] %zu %s\n", entries.size(), entries.size() == 1 ? "session" : "sessions");
+    for (const QuarantineEntry& entry : entries)
+        std::printf("  %s\n", quarantineEntryLine(entry).c_str());
+    return true;
+}
+
+bool doQuarantineRestore(const std::string& id, bool dryRun)
+{
+    std::vector<std::string> notes;
+    std::string error;
+    if (!quarantineRestore(id, notes, dryRun, error)) {
+        std::printf("[!] %s\n", error.c_str());
+        return false;
+    }
+    std::printf("\n[quarantine restore%s]\n", dryRun ? " dry run" : "");
+    for (const std::string& note : notes) std::printf("  + %s\n", note.c_str());
+    if (dryRun) std::printf("  . nothing was moved (dry run)\n");
+    return true;
+}
+
+bool doQuarantineDelete(const std::string& id)
+{
+    std::string error;
+    if (!quarantineDelete(id, error)) {
+        std::printf("[!] %s\n", error.c_str());
+        return false;
+    }
+    std::printf("[quarantine] deleted %s\n", id.c_str());
     return true;
 }
 
@@ -919,6 +971,11 @@ int main(int argc, char** argv)
     std::string profileExport;
     std::string profileImport;
     bool flagForce = false;
+    bool flagAllUsers = false; // 1.87
+    bool flagQuarantine = false; // 1.87
+    bool flagDisplayCache = false; // 1.87
+    std::string quarantineRestoreId; // 1.87
+    std::string quarantineDeleteId; // 1.87
     std::string renderDir;
     bool flagJson = false; // 1.26: machine-readable output for the main commands
     int watchSecs = 0; // 1.45: --status --watch N re-runs every N seconds (1-3600)
@@ -1019,6 +1076,20 @@ int main(int argc, char** argv)
             backupRestoreName = argv[++i];
         }
         else if (std::strcmp(arg, "--clean") == 0) mode = "clean";
+        else if (std::strcmp(arg, "--all-users") == 0) flagAllUsers = true; // 1.87
+        else if (std::strcmp(arg, "--quarantine") == 0) flagQuarantine = true; // 1.87
+        else if (std::strcmp(arg, "--display-cache") == 0) flagDisplayCache = true; // 1.87
+        else if (std::strcmp(arg, "--quarantine-list") == 0) mode = "quarantine-list"; // 1.87
+        else if (std::strcmp(arg, "--quarantine-restore") == 0) { // 1.87
+            if (i + 1 >= argc) { std::printf("[!] --quarantine-restore needs an id\n"); return 1; }
+            quarantineRestoreId = argv[++i];
+            mode = "quarantine-restore";
+        }
+        else if (std::strcmp(arg, "--quarantine-delete") == 0) { // 1.87
+            if (i + 1 >= argc) { std::printf("[!] --quarantine-delete needs an id\n"); return 1; }
+            quarantineDeleteId = argv[++i];
+            mode = "quarantine-delete";
+        }
         else if (std::strcmp(arg, "--profiles") == 0) mode = "profiles";
         else if (std::strcmp(arg, "--gui") == 0) mode = "gui";
         else if (std::strcmp(arg, "--render-gui") == 0) {
@@ -1167,6 +1238,7 @@ int main(int argc, char** argv)
     if (flagGuard) { opt.guard = true; opt.tuneBounds = true; }
     if (flagAllowSystemVolume) opt.allowSystemVolume = true; // 1.70
     if (flagTemporary) opt.temporary = true; // 1.74
+    if (flagForce) opt.force = true; // 1.87: skip the anti-cheat preflight
     if (hasSkip) { // 1.78: turn parts off after the profile / --only / default
         if (!applySkipList(skipList, opt)) {
             std::printf("[!] bad --skip list: %s\n", skipList.c_str());
@@ -1802,6 +1874,7 @@ int main(int argc, char** argv)
     if (mode == "restore" && flagDryRun) return doRestore(flagForce, true) ? 0 : 1; // 1.69
     if (flagRotateEnable || flagRotateDisable) return doRotateEnable(flagRotateEnable, rotateHours) ? 0 : 1;
     if (mode == "backup-list") return doBackupList(flagJson) ? 0 : 1;
+    if (mode == "quarantine-list") return doQuarantineList() ? 0 : 1; // 1.87
     if (!backupSaveName.empty()) return doBackupSave(backupSaveName) ? 0 : 1;
     if (!backupRestoreName.empty()) return doBackupRestore(backupRestoreName) ? 0 : 1;
 
@@ -1819,6 +1892,8 @@ int main(int argc, char** argv)
                         spoofReportFile) ? 0 : 1;
     if (mode == "backup-status") return doBackupStatus(flagJson) ? 0 : 1;
     if (mode == "restore") return doRestore(flagForce) ? 0 : 1;
-    if (mode == "clean") return doClean(flagDryRun, cleanCategories, flagJson) ? 0 : 1;
+    if (mode == "clean") return doClean(flagDryRun, cleanCategories, flagJson, flagAllUsers, flagQuarantine, flagDisplayCache) ? 0 : 1;
+    if (mode == "quarantine-restore") return doQuarantineRestore(quarantineRestoreId, flagDryRun) ? 0 : 1; // 1.87
+    if (mode == "quarantine-delete") return doQuarantineDelete(quarantineDeleteId) ? 0 : 1; // 1.87
     return 0;
 }

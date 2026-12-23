@@ -215,6 +215,27 @@ std::string doctorVerdict(int passed, int total);       // "ready N/N" or "issue
 std::vector<DoctorCheck> collectDoctorChecks();
 std::string doctorJson(const std::vector<DoctorCheck>& checks);
 
+// 1.87: anti-cheat process and service names. Pure, tested.
+bool isAntiCheatName(const std::string& name);
+// 1.87: running anti-cheat processes and services ("EasyAntiCheat (service)").
+// Read-only. Empty when none is running.
+std::vector<std::string> runningAntiCheatItems();
+// 1.87: one-line doctor detail for the anti-cheat check. Pure, tested.
+std::string antiCheatDoctorLine(const std::vector<std::string>& running);
+// 1.87: security posture read from the registry (VBS, HVCI, Secure Boot, TPM,
+// driver blocklist). Read-only.
+struct SecurityPosture {
+    bool vbs = false;
+    bool hvci = false;
+    bool secureBoot = false;
+    bool tpm = false;
+    bool blocklist = false;
+    bool blocklistKnown = false;
+};
+SecurityPosture readSecurityPosture();
+// 1.87: one-line security summary for --doctor. Pure, tested.
+std::string securityPostureLine(const SecurityPosture& posture);
+
 // 1.26: rotate config. The last spoof timestamp and the optional interval live
 // in rotate.txt so --verify and the next run can decide without touching the
 // registry. Pure helpers for the scheduling math and the line format.
