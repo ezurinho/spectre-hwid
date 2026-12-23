@@ -1,8 +1,44 @@
 # spectre
 
-[![Download spectre 1.89](https://img.shields.io/badge/Download-v1.89-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.90](https://img.shields.io/badge/Download-v1.90-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.90 changes
+
+- **Trace event logs.** `--clean --event-logs` (opt-in) clears the Windows event log channels that
+  record device, network, update, store, shell, account, audio, camera, print, script, WMI, code
+  integrity and backup activity (171 channels). It never touches Security, Defender, BitLocker or
+  Crypto logs. `--dry-run` only counts the channel files and size. `--clean` and `--traces` still
+  clear only Application and System.
+- **Device history.** `--clean --device-history` (old name `--usb-history` still works) now clears
+  old USB, USB storage, HID, Bluetooth and Bluetooth LE device keys under `Enum\USB`,
+  `Enum\USBSTOR`, `Enum\HID`, `Enum\BTHENUM`, `Enum\BTHLE`, `Enum\BTHLEDevice` and
+  `Enum\SWD\WPDBUSENUM`, plus old paired Bluetooth devices under
+  `Services\BTHPORT\Parameters\Devices` and `Keys`. Connected devices stay. With `--quarantine`
+  each removed key tree is saved as a `.hiv` file.
+- **Browser caches.** `--clean caches` and `--traces` now clear browser caches: Edge, Chrome,
+  Brave, Opera, Vivaldi, Chromium and Firefox cache folders (cache, code cache, GPU cache, shader
+  cache, service worker cache, shared dictionary, Firefox safebrowsing / remote settings / shader
+  cache). Cookies, passwords, history and login data stay. A plain `--spoof` still clears only the
+  launcher caches.
+- **More trace cleanup.** `--clean` and `--traces` now also clear `C:\Windows\INF\setupapi.offline.log`,
+  Firefox crash dumps (`crashes`, `minidumps`), the last logged-on user values under
+  `Authentication\LogonUI` (4 values + `SessionData` subkeys) and the `UPnP Device Host\Devices`
+  subkeys. `--clean --reboot-delete` also deletes the AppCompat inventory files
+  (`DeviceCensus.db`, `Inventory*.db` under `C:\Windows\AppCompat\Programs`).
+- **Audit.** `--audit` adds `trace setupapi offline`, `trace browser caches`, `trace Firefox
+  crashes`, `trace HID history`, `trace Bluetooth history`, `trace event logs`, `trace AppCompat
+  inventory`, `trace LogonUI last user` and `trace UPnP devices`. `trace USB history` now counts
+  all old device history keys.
+- **GUI.** Advanced mode adds a checkbox "Clear trace event logs (device, update, network)" and
+  renames the USB checkbox to "Clean old device history (USB, HID, Bluetooth)". The demo log
+  shows the new device history / event log line.
+- **Help.** `--help` lists `--device-history` (old name `--usb-history`), `--event-logs`, the
+  browser caches, LogonUI, setupapi offline log, Firefox crash dumps, UPnP devices and the
+  AppCompat inventory.
+- **Research.** `docs/TRACE-RESEARCH.md` has the round 20 sources and what is left out.
+- **Tests.** 3481 checks, 0 failures. Renders at docs/renders/spectre-1.90-*.png.
 
 ## What 1.89 changes
 

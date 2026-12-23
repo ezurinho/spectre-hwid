@@ -10,6 +10,7 @@
 #include <winioctl.h>
 #include <shellapi.h>
 #include <cfgmgr32.h>
+#include <winevt.h>
 
 #include <algorithm>
 
@@ -61,7 +62,6 @@ bool writeRegValue(Backup& backup, HKEY root, const std::wstring& path, const st
 }
 
 int deleteKeyTree(HKEY parent, const std::wstring& path, bool dryRun);
-int scanUsbHistory(); // 1.89
 
 bool keyExists(HKEY root, const std::wstring& path)
 {
@@ -1648,7 +1648,7 @@ SpoofReport runSpoof(const SpoofOptions& options, Backup& backup)
     // 1.3: a dry run must be side-effect free: trace cleaning is skipped and
     // only reported (research P0).
     if (options.traces && options.dryRun) {
-        report.applied.push_back("traces: would clean temp, prefetch, DNS/ARP, shell history, setupapi logs, Explorer history, jump lists, MuiCache, ShellBags, boot logs, update logs, NVIDIA telemetry, shader caches, WMI logs, Recycle Bin, Taskband, Search history, GameDVR, AppCompatFlags Layers, EAC registry, Windows Update id, SoftwareDistribution cache, launcher caches and USN journal (dry run)");
+        report.applied.push_back("traces: would clean temp, prefetch, DNS/ARP, shell history, setupapi logs, Explorer history, jump lists, MuiCache, ShellBags, boot logs, update logs, NVIDIA telemetry, shader caches, WMI logs, Recycle Bin, Taskband, Search history, GameDVR, AppCompatFlags Layers, EAC registry, Windows Update id, SoftwareDistribution cache, launcher caches, browser caches and USN journal (dry run)");
     } else if (options.traces) {
         std::vector<std::string> notes;
         const int removed = cleanTraces(notes);
@@ -3028,6 +3028,8 @@ std::vector<AuditEntry> collectAudit()
             { "trace Epic device id cache", local + L"\\EpicGamesLauncher\\Saved\\DeviceIdCache" },
             { "trace PowerShell history", appdata + L"\\Microsoft\\Windows\\PowerShell\\PSReadLine\\ConsoleHost_history.txt" },
             { "trace setupapi log", L"C:\\Windows\\INF\\setupapi.dev.log" },
+            // 1.90: offline setup log and UPnP device cache.
+            { "trace setupapi offline", L"C:\\Windows\\INF\\setupapi.offline.log" },
             { "trace WER machine reports", L"C:\\ProgramData\\Microsoft\\Windows\\WER\\ReportArchive" },
             // 1.83: more trace sources that --clean removes.
             { "trace WER temp", L"C:\\ProgramData\\Microsoft\\Windows\\WER\\Temp" },
@@ -3104,6 +3106,20 @@ std::vector<AuditEntry> collectAudit()
                 if (n > 0) shader += n;
             }
             addAuditEntry(out, "trace shader caches", fileCountText(shader));
+            // 1.90: browser caches (Edge, Chrome, Brave, Opera, Firefox) and
+            // Firefox crash dumps.
+            int browser = 0;
+            for (const std::string& dir : browserCacheDirs(utf8(local), utf8(appdata))) {
+                const int n = countFilesIn(widen(dir));
+                if (n > 0) browser += n;
+            }
+            addAuditEntry(out, "trace browser caches", fileCountText(browser));
+            int firefoxCrashes = 0;
+            for (const std::string& dir : firefoxCrashDirs(utf8(appdata))) {
+                const int n = countFilesIn(widen(dir));
+                if (n > 0) firefoxCrashes += n;
+            }
+            addAuditEntry(out, "trace Firefox crashes", fileCountText(firefoxCrashes));
             const wchar_t* serviceDirs[] = {
                 L"C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\CrashDumps",
                 L"C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\Notifications",
@@ -3300,7 +3316,37 @@ std::vector<AuditEntry> collectAudit()
                 addAuditEntry(out, "trace Windows Update id", wuIds > 0 ? entryCountText(wuIds) : "");
                 addAuditEntry(out, "trace Windows Update download",
                     fileCountText(countFilesIn(L"C:\\Windows\\SoftwareDistribution\\Download")));
-                addAuditEntry(out, "trace USB history", usbHistoryCountText(scanUsbHistory()));
+                addAuditEntry(out, "trace USB history", deviceHistoryCountText(scanUsbHistory()));
+                // 1.90: HID and Bluetooth device history, trace event logs,
+                // AppCompat inventory, LogonUI last user and UPnP devices.
+                addAuditEntry(out, "trace HID history", deviceHistoryCountText(scanHidHistory()));
+                addAuditEntry(out, "trace Bluetooth history", deviceHistoryCountText(scanBluetoothHistory()));
+                uint64_t eventLogBytes = 0;
+                const int eventLogFiles = countEventLogFiles(eventLogBytes);
+                addAuditEntry(out, "trace event logs", traceSizeText(eventLogFiles, eventLogBytes));
+                int inventoryFiles = 0;
+                uint64_t inventoryBytes = 0;
+                {
+                    std::error_code ec;
+                    const std::filesystem::path appCompatDir = L"C:\\Windows\\AppCompat\\Programs";
+                    if (std::filesystem::exists(appCompatDir, ec)) {
+                        for (const auto& entry : std::filesystem::directory_iterator(appCompatDir,
+                                std::filesystem::directory_options::skip_permission_denied, ec)) {
+                            std::error_code fileEc;
+                            if (!entry.is_regular_file(fileEc)) continue;
+                            if (!isAppCompatInventoryFile(utf8(entry.path().filename().wstring()))) continue;
+                            const uintmax_t fileBytes = std::filesystem::file_size(entry.path(), fileEc);
+                            if (fileEc) continue;
+                            ++inventoryFiles;
+                            inventoryBytes += static_cast<uint64_t>(fileBytes);
+                        }
+                    }
+                }
+                addAuditEntry(out, "trace AppCompat inventory", traceSizeText(inventoryFiles, inventoryBytes));
+                const int logonUi = scanLogonUiTrace();
+                addAuditEntry(out, "trace LogonUI last user", logonUi > 0 ? entryCountText(logonUi) : "");
+                const int upnp = countRegTree(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\UPnP Device Host\\Devices");
+                addAuditEntry(out, "trace UPnP devices", upnp > 0 ? entryCountText(upnp) : "");
                 int amcacheFiles = 0;
                 uint64_t amcacheBytes = 0;
                 for (const char* path : { "C:\\Windows\\AppCompat\\Programs\\Amcache.hve",
@@ -3425,39 +3471,11 @@ bool cleanRemoveFile(const std::filesystem::path& path, bool dryRun, CleanQuaran
 
 } // namespace
 
-int cleanLauncherCaches(std::vector<std::string>& notes, bool dryRun, CleanQuarantine* quarantine)
+namespace {
+
+int cleanCachePaths(const std::vector<std::string>& dirs, const std::vector<std::string>& files,
+    std::vector<std::string>& notes, bool dryRun, CleanQuarantine* quarantine)
 {
-    auto envPath = [](const wchar_t* name) {
-        wchar_t buffer[MAX_PATH]{};
-        const DWORD n = GetEnvironmentVariableW(name, buffer, MAX_PATH);
-        return n ? utf8(std::wstring(buffer, n)) : std::string();
-    };
-    const std::string local = envPath(L"LOCALAPPDATA");
-    const std::string appdata = envPath(L"APPDATA");
-    std::vector<std::string> dirs;
-    std::vector<std::string> files;
-    if (!local.empty() && local.size() > 10) {
-        dirs.push_back(local + "\\UbisoftGameLauncher\\cache");
-        dirs.push_back(local + "\\Riot Games\\Riot Client\\Cache");
-        dirs.push_back(local + "\\EpicGamesLauncher\\Saved\\WebCache");
-        dirs.push_back(local + "\\FortniteGame\\Saved\\PersistentDownloadDir\\WebCache");
-        dirs.push_back(local + "\\FortniteGame\\Saved\\Logs");
-        dirs.push_back(local + "\\FortniteGame\\Saved\\Crashes");
-        dirs.push_back(local + "\\Discord\\Cache");
-        dirs.push_back(local + "\\Packages\\Microsoft.XboxApp_8wekyb3d8bbwe\\LocalState\\Cache");
-        // 1.79: more caches that hold machine ids (btbd/hwid list).
-        dirs.push_back(local + "\\NVIDIA Corporation\\GfeSDK");
-        dirs.push_back(local + "\\Microsoft\\Feeds");
-        dirs.push_back(local + "\\Microsoft\\Feeds Cache");
-        dirs.push_back(local + "\\Microsoft\\Windows\\INetCache");
-        dirs.push_back(local + "\\Microsoft\\Windows\\INetCookies");
-        dirs.push_back(local + "\\Microsoft\\Windows\\WebCache");
-        files.push_back(local + "\\Microsoft\\XboxLive\\AuthStateCache.dat");
-    }
-    if (!appdata.empty() && appdata.size() > 10) {
-        dirs.push_back(appdata + "\\Discord\\Cache");
-        dirs.push_back(appdata + "\\Discord\\Code Cache");
-    }
     int removed = 0;
     for (const std::string& dir : dirs) {
         std::error_code ec;
@@ -3491,6 +3509,55 @@ int cleanLauncherCaches(std::vector<std::string>& notes, bool dryRun, CleanQuara
         }
     }
     return removed;
+}
+
+std::string envPathUtf8(const wchar_t* name)
+{
+    wchar_t buffer[MAX_PATH]{};
+    const DWORD n = GetEnvironmentVariableW(name, buffer, MAX_PATH);
+    return n ? utf8(std::wstring(buffer, n)) : std::string();
+}
+
+} // namespace
+
+int cleanLauncherCaches(std::vector<std::string>& notes, bool dryRun, CleanQuarantine* quarantine)
+{
+    const std::string local = envPathUtf8(L"LOCALAPPDATA");
+    const std::string appdata = envPathUtf8(L"APPDATA");
+    std::vector<std::string> dirs;
+    std::vector<std::string> files;
+    if (!local.empty() && local.size() > 10) {
+        dirs.push_back(local + "\\UbisoftGameLauncher\\cache");
+        dirs.push_back(local + "\\Riot Games\\Riot Client\\Cache");
+        dirs.push_back(local + "\\EpicGamesLauncher\\Saved\\WebCache");
+        dirs.push_back(local + "\\FortniteGame\\Saved\\PersistentDownloadDir\\WebCache");
+        dirs.push_back(local + "\\FortniteGame\\Saved\\Logs");
+        dirs.push_back(local + "\\FortniteGame\\Saved\\Crashes");
+        dirs.push_back(local + "\\Discord\\Cache");
+        dirs.push_back(local + "\\Packages\\Microsoft.XboxApp_8wekyb3d8bbwe\\LocalState\\Cache");
+        // 1.79: more caches that hold machine ids (btbd/hwid list).
+        dirs.push_back(local + "\\NVIDIA Corporation\\GfeSDK");
+        dirs.push_back(local + "\\Microsoft\\Feeds");
+        dirs.push_back(local + "\\Microsoft\\Feeds Cache");
+        dirs.push_back(local + "\\Microsoft\\Windows\\INetCache");
+        dirs.push_back(local + "\\Microsoft\\Windows\\INetCookies");
+        dirs.push_back(local + "\\Microsoft\\Windows\\WebCache");
+        files.push_back(local + "\\Microsoft\\XboxLive\\AuthStateCache.dat");
+    }
+    if (!appdata.empty() && appdata.size() > 10) {
+        dirs.push_back(appdata + "\\Discord\\Cache");
+        dirs.push_back(appdata + "\\Discord\\Code Cache");
+    }
+    return cleanCachePaths(dirs, files, notes, dryRun, quarantine);
+}
+
+// 1.90: browser caches (Edge, Chrome, Brave, Opera, Vivaldi, Chromium, Firefox).
+// Only with traces or --clean caches, not with a plain spoof.
+int cleanBrowserCaches(std::vector<std::string>& notes, bool dryRun, CleanQuarantine* quarantine)
+{
+    const std::string local = envPathUtf8(L"LOCALAPPDATA");
+    const std::string appdata = envPathUtf8(L"APPDATA");
+    return cleanCachePaths(browserCacheDirs(local, appdata), {}, notes, dryRun, quarantine);
 }
 
 unsigned parseCleanCategories(const std::string& list, bool& valid)
@@ -3686,6 +3753,14 @@ std::vector<std::string> otherUserCacheDirs(const std::string& profileDir)
     dirs.push_back(local + "\\AMD\\GLCache");
     dirs.push_back(local + "\\Intel\\ShaderCache");
     dirs.push_back(local + "\\Microsoft\\Windows\\Temporary Internet Files");
+    // 1.90: browser caches of the default profile (Edge, Chrome, Brave, Opera).
+    for (const char* rel : { "\\Microsoft\\Edge\\User Data\\Default", "\\Google\\Chrome\\User Data\\Default",
+             "\\BraveSoftware\\Brave-Browser\\User Data\\Default" }) {
+        for (const char* sub : { "\\Cache", "\\Code Cache", "\\GPUCache", "\\Service Worker" })
+            dirs.push_back(local + rel + sub);
+    }
+    for (const char* sub : { "\\Cache", "\\Code Cache", "\\GPUCache", "\\Service Worker" })
+        dirs.push_back(local + "\\Opera Software\\Opera Stable" + sub);
     return dirs;
 }
 
@@ -3710,35 +3785,386 @@ std::vector<std::wstring> displayCacheTargets()
     };
 }
 
-std::vector<std::wstring> usbHistoryRoots()
+std::vector<std::wstring> deviceHistoryRoots()
 {
     return {
         L"SYSTEM\\CurrentControlSet\\Enum\\USB",
         L"SYSTEM\\CurrentControlSet\\Enum\\USBSTOR",
+        // 1.90: HID devices and Bluetooth devices.
+        L"SYSTEM\\CurrentControlSet\\Enum\\HID",
+        L"SYSTEM\\CurrentControlSet\\Enum\\BTHENUM",
+        L"SYSTEM\\CurrentControlSet\\Enum\\BTHLE",
+        L"SYSTEM\\CurrentControlSet\\Enum\\BTHLEDevice",
     };
 }
 
-bool usbInstancePresent(const std::wstring& instanceId)
+bool deviceInstancePresent(const std::wstring& instanceId)
 {
     if (instanceId.empty()) return false;
     DEVINST dev = 0;
     return CM_Locate_DevNodeW(&dev, const_cast<wchar_t*>(instanceId.c_str()), CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS;
 }
 
-std::string usbHistoryCountText(int stale)
+bool bluetoothMacPresent(const std::wstring& mac, const std::vector<std::wstring>& presentInstances)
+{
+    if (mac.empty()) return false;
+    std::wstring upper;
+    upper.reserve(mac.size());
+    for (wchar_t c : mac) {
+        if (c >= L'a' && c <= L'z') upper += static_cast<wchar_t>(c - 32);
+        else upper += c;
+    }
+    for (const std::wstring& id : presentInstances) {
+        std::wstring up;
+        up.reserve(id.size());
+        for (wchar_t c : id) {
+            if (c >= L'a' && c <= L'z') up += static_cast<wchar_t>(c - 32);
+            else up += c;
+        }
+        if (up.find(upper) != std::wstring::npos) return true;
+    }
+    return false;
+}
+
+std::string deviceHistoryCountText(int stale)
 {
     if (stale <= 0) return std::string();
     return std::to_string(stale) + (stale == 1 ? " old device" : " old devices");
 }
 
-std::string usbHistoryNote(int stale, bool dryRun, bool quarantine)
+std::string deviceHistoryNote(int stale, bool dryRun, bool quarantine)
 {
     if (stale <= 0) return std::string();
-    std::string out = "USB history: " + std::to_string(stale) + (stale == 1 ? " old device" : " old devices");
+    std::string out = "Device history: " + std::to_string(stale) + (stale == 1 ? " old device" : " old devices");
     if (dryRun) out += " (dry run)";
     else if (quarantine) out += " moved to quarantine";
     else out += " removed";
     return out;
+}
+
+std::vector<std::wstring> eventLogTraceChannels()
+{
+    return {
+        // Device install, Plug and Play and storage.
+        L"Microsoft-Windows-Kernel-PnP/Configuration",
+        L"Microsoft-Windows-Kernel-PnP/Device Management",
+        L"Microsoft-Windows-Kernel-PnP/Driver Watchdog",
+        L"Microsoft-Windows-DeviceSetupManager/Admin",
+        L"Microsoft-Windows-DeviceSetupManager/Operational",
+        L"Microsoft-Windows-UserPnp/DeviceInstall",
+        L"Microsoft-Windows-UserPnp/ActionCenter",
+        L"Microsoft-Windows-Partition/Diagnostic",
+        L"Microsoft-Windows-Storage-Storport/Operational",
+        L"Microsoft-Windows-Storage-Storport/Health",
+        L"Microsoft-Windows-Storage-ClassPnP/Operational",
+        L"Microsoft-Windows-StorageManagement/Operational",
+        L"Microsoft-Windows-StorageSpaces-Driver/Operational",
+        L"Microsoft-Windows-StorageSpaces-Driver/Diagnostic",
+        L"Microsoft-Windows-StorageSpaces-ManagementAgent/WHC",
+        L"Microsoft-Windows-StorageVolume/Operational",
+        L"Microsoft-Windows-StorageVolume/Diagnostic",
+        L"Microsoft-Windows-Storsvc/Diagnostic",
+        L"Microsoft-Windows-Ntfs/Operational",
+        L"Microsoft-Windows-Ntfs/WHC",
+        L"Microsoft-Windows-Kernel-StoreMgr/Operational",
+        L"Microsoft-Windows-Kernel-ShimEngine/Operational",
+        L"Microsoft-Windows-Kernel-Boot/Operational",
+        L"Microsoft-Windows-Kernel-EventTracing/Admin",
+        L"Microsoft-Windows-Kernel-IO/Operational",
+        L"Microsoft-Windows-Kernel-Power/Thermal-Operational",
+        L"Microsoft-Windows-Kernel-Processor-Power/Diagnostic",
+        L"Microsoft-Windows-Kernel-Cache/Operational",
+        L"Microsoft-Windows-Kernel-Dump/Operational",
+        L"Microsoft-Windows-Kernel-LiveDump/Operational",
+        L"Microsoft-Windows-Kernel-WHEA/Errors",
+        L"Microsoft-Windows-Kernel-WHEA/Operational",
+        L"Microsoft-Windows-KernelStreaming/Operational",
+        L"Microsoft-Windows-Diagnostics-Performance/Operational",
+        L"Microsoft-Windows-DiskDiagnostic/Operational",
+        L"Microsoft-Windows-VHDMP-Operational",
+        L"Microsoft-Windows-VolumeSnapshot-Driver/Operational",
+        L"Microsoft-Windows-ReadyBoost/Operational",
+        L"Microsoft-Windows-EnhancedStorage-EhStorClass/Operational",
+        L"Microsoft-Windows-WPD-ClassInstaller/Operational",
+        L"Microsoft-Windows-WPD-MTPClassDriver/Operational",
+        L"Microsoft-Windows-PCI/Operational",
+        L"Microsoft-Windows-UserModePowerService/Diagnostic",
+        L"Microsoft-Windows-SleepStudy/Diagnostic",
+        L"Microsoft-Windows-WerKernel/Operational",
+        L"Microsoft-Windows-WER-Diag/Operational",
+        L"Microsoft-Windows-WER-PayloadHealth/Operational",
+        L"Microsoft-Windows-Fault-Tolerant-Heap/Operational",
+        L"Microsoft-Windows-Resource-Exhaustion-Detector/Operational",
+        L"Microsoft-Windows-Resource-Exhaustion-Resolver/Operational",
+        L"Microsoft-Windows-RestartManager/Operational",
+        // Network, Wi-Fi, firewall and file sharing.
+        L"Microsoft-Windows-NetworkProfile/Operational",
+        L"Microsoft-Windows-Dhcp-Client/Admin",
+        L"Microsoft-Windows-Dhcpv6-Client/Admin",
+        L"Microsoft-Windows-NlaSvc/Operational",
+        L"Microsoft-Windows-NCSI/Operational",
+        L"Microsoft-Windows-NcdAutoSetup/Operational",
+        L"Microsoft-Windows-WLAN-AutoConfig/Operational",
+        L"Microsoft-Windows-Wcmsvc/Operational",
+        L"Microsoft-Windows-WFP/Operational",
+        L"Microsoft-Windows-Windows Firewall With Advanced Security/Firewall",
+        L"Microsoft-Windows-Windows Firewall With Advanced Security/ConnectionSecurity",
+        L"Microsoft-Windows-Windows Firewall With Advanced Security/FirewallDiagnostics",
+        L"Microsoft-Windows-SMBClient/Operational",
+        L"Microsoft-Windows-SMBClient/Security",
+        L"Microsoft-Windows-SMBClient/Connectivity",
+        L"Microsoft-Windows-SMBClient/Audit",
+        L"Microsoft-Windows-SMBServer/Operational",
+        L"Microsoft-Windows-SMBServer/Security",
+        L"Microsoft-Windows-SMBServer/Connectivity",
+        L"Microsoft-Windows-SMBServer/Audit",
+        L"Microsoft-Windows-WinRM/Operational",
+        L"Microsoft-Windows-VPN/Operational",
+        L"Microsoft-Windows-IKE/Operational",
+        L"Microsoft-Windows-HotspotAuth/Operational",
+        L"Microsoft-Windows-WinINet-Config/ProxyConfigChanged",
+        L"Microsoft-WindowsPhone-Connectivity-WiFiConnSvc-Channel",
+        L"Microsoft-Windows-Time-Service/Operational",
+        L"Microsoft-Windows-TZSync/Operational",
+        // Windows Update, Store and apps.
+        L"Microsoft-Windows-WindowsUpdateClient/Operational",
+        L"Microsoft-Windows-Bits-Client/Operational",
+        L"Microsoft-Windows-Store/Operational",
+        L"Microsoft-Windows-AppXDeploymentServer/Operational",
+        L"Microsoft-Windows-AppXDeploymentServer/Restricted",
+        L"Microsoft-Windows-AppXDeployment/Operational",
+        L"Microsoft-Windows-AppXDeployment-Server/Operational",
+        L"Microsoft-Windows-AppxPackaging/Operational",
+        L"Microsoft-Windows-AppModel-Runtime/Admin",
+        L"Microsoft-Windows-AppReadiness/Admin",
+        L"Microsoft-Windows-AppReadiness/Operational",
+        L"Microsoft-Windows-StateRepository/Operational",
+        L"Microsoft-Windows-StateRepository/Restricted",
+        L"Microsoft-Windows-PushNotification-Platform/Admin",
+        L"Microsoft-Windows-PushNotification-Platform/Operational",
+        L"Microsoft-Client-Licensing-Platform/Admin",
+        L"Microsoft-Windows-Application-Experience/Program-Telemetry",
+        L"Microsoft-Windows-Application-Experience/Program-Compatibility-Assistant",
+        L"Microsoft-Windows-Application-Experience/Program-Inventory",
+        L"Microsoft-Windows-Application-Experience/Steps-Recorder",
+        L"Microsoft-Windows-Application-Experience/Program-Compatibility-Troubleshooter",
+        L"Microsoft-Windows-Program-Compatibility-Assistant/CompatAfterUpgrade",
+        // Shell, accounts, cloud and device registration.
+        L"Microsoft-Windows-Shell-Core/Operational",
+        L"Microsoft-Windows-Shell-Core/AppDefaults",
+        L"Microsoft-Windows-Shell-Core/LogonTasksChannel",
+        L"Microsoft-Windows-Shell-Core/ActionCenter",
+        L"Microsoft-Windows-ShellCommon-StartLayoutPopulation/Operational",
+        L"Microsoft-Windows-Shell-ConnectedAccountState/ActionCenter",
+        L"Microsoft-Windows-TWinUI/Operational",
+        L"Microsoft-Windows-Known Folders API Service",
+        L"Microsoft-Windows-CloudStore/Operational",
+        L"Microsoft-Windows-CloudStore/Initialization",
+        L"Microsoft-Windows-CloudRestoreLauncher/Operational",
+        L"Microsoft-Windows-CloudFiles-Filter/Operational",
+        L"Microsoft-Windows-UserSettingsBackup-BackupUnitProcessor/Operational",
+        L"Microsoft-Windows-UserSettingsBackup-Orchestrator/Operational",
+        L"Microsoft-Windows-User Device Registration/Admin",
+        L"Microsoft-Windows-AAD/Operational",
+        L"Microsoft-Windows-LiveId/Operational",
+        L"Microsoft-Windows-WebAuthN/Operational",
+        L"Microsoft-Windows-HelloForBusiness/Operational",
+        L"Microsoft-Windows-Biometrics/Operational",
+        L"Microsoft-Windows-UniversalTelemetryClient/Operational",
+        L"Microsoft-Windows-Privacy-Auditing/Operational",
+        L"Microsoft-Windows-Provisioning-Diagnostics-Provider/Admin",
+        L"Microsoft-Windows-Provisioning-Diagnostics-Provider/AutoPilot",
+        L"Microsoft-Windows-Provisioning-Diagnostics-Provider/ManagementService",
+        L"Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Admin",
+        L"Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Autopilot",
+        L"Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Enrollment",
+        L"Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Operational",
+        L"Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Sync",
+        L"Microsoft-Windows-Policy/Operational",
+        L"Microsoft-Windows-GroupPolicy/Operational",
+        L"Microsoft-Windows-MUI/Admin",
+        L"Microsoft-Windows-MUI/Operational",
+        // Audio, camera, print, sessions and tasks.
+        L"Microsoft-Windows-Audio/Operational",
+        L"Microsoft-Windows-Audio/CaptureMonitor",
+        L"Microsoft-Windows-Audio/PlaybackManager",
+        L"Microsoft-Windows-MF-FrameServer/Camera_DeviceMFT",
+        L"Microsoft-Windows-MF-FrameServer/Camera_FrameServer",
+        L"Microsoft-Windows-PrintService/Admin",
+        L"Microsoft-Windows-BackgroundTaskInfrastructure/Operational",
+        L"Microsoft-Windows-TaskScheduler/Maintenance",
+        L"Microsoft-Windows-TerminalServices-LocalSessionManager/Operational",
+        L"Microsoft-Windows-TerminalServices-LocalSessionManager/Admin",
+        L"Microsoft-Windows-User Profile Service/Operational",
+        L"Microsoft-Windows-Winlogon/Operational",
+        // Scripts, WMI, code integrity and backups.
+        L"Microsoft-Windows-WMI-Activity/Operational",
+        L"Microsoft-Windows-PowerShell/Operational",
+        L"Microsoft-Windows-PowerShell/Admin",
+        L"Windows PowerShell",
+        L"PowerShellCore/Operational",
+        L"Microsoft-Windows-CodeIntegrity/Operational",
+        L"Microsoft-Windows-Security-Mitigations/UserMode",
+        L"Microsoft-Windows-Security-Mitigations/KernelMode",
+        L"Microsoft-Windows-DeviceGuard/Operational",
+        L"Microsoft-Windows-Security-LessPrivilegedAppContainer/Operational",
+        L"Microsoft-Windows-Security-SPP-UX-Notifications/ActionCenter",
+        L"Microsoft-Windows-WindowsBackup/ActionCenter",
+        L"Microsoft-Windows-FileHistory-Core/WHC",
+        L"Microsoft-Windows-WorkFolders/WHC",
+        L"Microsoft-Windows-Forwarding/Operational",
+        L"Microsoft-Windows-RemoteAssistance/Admin",
+        L"Microsoft-Windows-RemoteAssistance/Operational",
+        L"Microsoft-Windows-Diagnosis-DPS/Operational",
+        L"Microsoft-Windows-Diagnosis-PCW/Operational",
+        L"Microsoft-Windows-Diagnosis-Scheduled/Operational",
+        L"Microsoft-Windows-Perflib/Operational",
+        // Classic logs with device and setup traces.
+        L"Setup",
+        L"HardwareEvents",
+        L"Internet Explorer",
+    };
+}
+
+std::wstring eventLogFileName(const std::wstring& channel)
+{
+    std::wstring name;
+    name.reserve(channel.size() + 5);
+    for (wchar_t c : channel) {
+        if (c == L'/') name += L"%4";
+        else name += c;
+    }
+    name += L".evtx";
+    return name;
+}
+
+std::string eventLogNote(int channels, uint64_t bytes, int failed, bool dryRun)
+{
+    if (dryRun) {
+        if (channels <= 0) return std::string();
+        uint64_t mb = bytes / (1024ull * 1024ull);
+        if (mb == 0 && bytes > 0) mb = 1;
+        return "Event logs: " + std::to_string(channels) + (channels == 1 ? " channel, " : " channels, ")
+            + std::to_string(mb) + " MB (dry run)";
+    }
+    if (channels <= 0 && failed <= 0) return std::string();
+    std::string out = "Event logs: " + std::to_string(channels)
+        + (channels == 1 ? " channel cleared" : " channels cleared");
+    if (failed > 0) out += ", " + std::to_string(failed) + " failed";
+    return out;
+}
+
+std::vector<std::wstring> logonUiTraceValues()
+{
+    return { L"LastLoggedOnSAMUser", L"LastLoggedOnUser", L"LastLoggedOnUserSID", L"SelectedUserSID" };
+}
+
+bool isAppCompatInventoryFile(const std::string& name)
+{
+    if (name.empty()) return false;
+    if (_stricmp(name.c_str(), "DeviceCensus.db") == 0) return true;
+    const size_t n = name.size();
+    if (n <= 3) return false;
+    if (_stricmp(name.c_str() + n - 3, ".db") != 0) return false;
+    return _strnicmp(name.c_str(), "Inventory", 9) == 0;
+}
+
+namespace {
+
+std::vector<std::string> chromiumCacheSubdirs()
+{
+    return {
+        "Cache", "Code Cache", "GPUCache", "DawnCache", "DawnGraphiteCache",
+        "DawnWebGPUCache", "GrShaderCache", "ShaderCache", "GPUPersistentCache",
+        "Service Worker", "Shared Dictionary",
+    };
+}
+
+std::vector<std::string> firefoxCacheSubdirs()
+{
+    return { "cache2", "startupCache", "thumbnails", "jumpListCache", "safebrowsing", "remote-settings" };
+}
+
+void appendSubdirs(std::vector<std::string>& out, const std::string& base, const std::vector<std::string>& subs)
+{
+    for (const std::string& sub : subs) out.push_back(base + "\\" + sub);
+}
+
+void appendChromiumProfileCaches(std::vector<std::string>& out, const std::string& userData,
+    const std::vector<std::string>& subs)
+{
+    std::error_code ec;
+    const std::filesystem::path root = std::filesystem::path(widen(userData));
+    if (!std::filesystem::is_directory(root, ec)) return;
+    for (const auto& entry : std::filesystem::directory_iterator(root,
+            std::filesystem::directory_options::skip_permission_denied, ec)) {
+        std::error_code dirEc;
+        if (!entry.is_directory(dirEc)) continue;
+        const std::string name = utf8(entry.path().filename().wstring());
+        if (name != "Default" && name != "Guest Profile" && name != "System Profile"
+            && name.rfind("Profile ", 0) != 0) continue;
+        appendSubdirs(out, userData + "\\" + name, subs);
+    }
+}
+
+} // namespace
+
+std::vector<std::string> browserCacheDirs(const std::string& localAppData, const std::string& appData)
+{
+    std::vector<std::string> dirs;
+    if (localAppData.size() > 10) {
+        const std::vector<std::string> chromium = chromiumCacheSubdirs();
+        for (const char* rel : { "\\Microsoft\\Edge\\User Data", "\\Google\\Chrome\\User Data",
+                 "\\BraveSoftware\\Brave-Browser\\User Data", "\\Vivaldi\\User Data",
+                 "\\Chromium\\User Data", "\\Yandex\\YandexBrowser\\User Data" }) {
+            appendChromiumProfileCaches(dirs, localAppData + rel, chromium);
+        }
+        appendSubdirs(dirs, localAppData + "\\Opera Software\\Opera Stable", chromium);
+        const std::string ffProfiles = localAppData + "\\Mozilla\\Firefox\\Profiles";
+        std::error_code ec;
+        const std::filesystem::path root = std::filesystem::path(widen(ffProfiles));
+        if (std::filesystem::is_directory(root, ec)) {
+            for (const auto& entry : std::filesystem::directory_iterator(root,
+                    std::filesystem::directory_options::skip_permission_denied, ec)) {
+                std::error_code dirEc;
+                if (!entry.is_directory(dirEc)) continue;
+                appendSubdirs(dirs, ffProfiles + "\\" + utf8(entry.path().filename().wstring()), firefoxCacheSubdirs());
+            }
+        }
+    }
+    if (appData.size() > 10) {
+        const std::string ffProfiles = appData + "\\Mozilla\\Firefox\\Profiles";
+        std::error_code ec;
+        const std::filesystem::path root = std::filesystem::path(widen(ffProfiles));
+        if (std::filesystem::is_directory(root, ec)) {
+            for (const auto& entry : std::filesystem::directory_iterator(root,
+                    std::filesystem::directory_options::skip_permission_denied, ec)) {
+                std::error_code dirEc;
+                if (!entry.is_directory(dirEc)) continue;
+                dirs.push_back(ffProfiles + "\\" + utf8(entry.path().filename().wstring()) + "\\shader-cache");
+            }
+        }
+    }
+    return dirs;
+}
+
+std::vector<std::string> firefoxCrashDirs(const std::string& appData)
+{
+    std::vector<std::string> dirs;
+    if (appData.size() <= 10) return dirs;
+    const std::string ffProfiles = appData + "\\Mozilla\\Firefox\\Profiles";
+    std::error_code ec;
+    const std::filesystem::path root = std::filesystem::path(widen(ffProfiles));
+    if (!std::filesystem::is_directory(root, ec)) return dirs;
+    for (const auto& entry : std::filesystem::directory_iterator(root,
+            std::filesystem::directory_options::skip_permission_denied, ec)) {
+        std::error_code dirEc;
+        if (!entry.is_directory(dirEc)) continue;
+        const std::string base = ffProfiles + "\\" + utf8(entry.path().filename().wstring());
+        dirs.push_back(base + "\\crashes");
+        dirs.push_back(base + "\\minidumps");
+    }
+    return dirs;
 }
 
 std::vector<std::string> rebootDeleteTargets()
@@ -3810,6 +4236,8 @@ std::vector<std::pair<std::string, std::string>> traceFileTargets(const std::str
     files.push_back({ "setupapi logs", "C:\\Windows\\INF\\setupapi.dev.log" });
     files.push_back({ "setupapi logs", "C:\\Windows\\INF\\setupapi.setup.log" });
     files.push_back({ "setupapi logs", "C:\\Windows\\INF\\setupapi.app.log" });
+    // 1.90: offline setup log (device installs during Windows setup / updates).
+    files.push_back({ "setupapi logs", "C:\\Windows\\INF\\setupapi.offline.log" });
     return files;
 }
 
@@ -3982,6 +4410,8 @@ std::vector<TraceRegTarget> traceRegistryTargets()
         { "Windows Update SusClientId", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate", kTraceValue, L"SusClientId" },
         { "Windows Update SusClientIdValidation", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate", kTraceValue, L"SusClientIdValidation" },
         { "Windows Update TraceId", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate", kTraceValue, L"TraceId" },
+        // 1.90: UPnP device cache (devices seen on the local network).
+        { "UPnP devices", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\UPnP Device Host\\Devices", kTraceSubkeys, nullptr },
     };
 }
 
@@ -4162,36 +4592,118 @@ int cleanUserRegistryTraces(HKEY userRoot, std::vector<std::string>& notes, bool
     return total;
 }
 
-// 1.89: counts old (not connected) USB device instances in Enum\USB,
-// Enum\USBSTOR and the USBSTOR volume entries under Enum\SWD\WPDBUSENUM.
-// Read-only.
-int scanUsbHistory()
+// 1.90: counts old (not connected) device instances under the given Enum roots.
+int scanEnumRoots(const std::vector<std::wstring>& roots)
 {
     int stale = 0;
-    for (const std::wstring& rootPath : usbHistoryRoots()) {
+    for (const std::wstring& rootPath : roots) {
         const std::wstring enumName = rootPath.substr(rootPath.find_last_of(L'\\') + 1);
         for (const std::wstring& model : regSubkeys(HKEY_LOCAL_MACHINE, rootPath)) {
             const std::wstring modelPath = rootPath + L"\\" + model;
             for (const std::wstring& inst : regSubkeys(HKEY_LOCAL_MACHINE, modelPath)) {
-                if (usbInstancePresent(enumName + L"\\" + model + L"\\" + inst)) continue;
+                if (deviceInstancePresent(enumName + L"\\" + model + L"\\" + inst)) continue;
                 ++stale;
             }
         }
     }
+    return stale;
+}
+
+int scanWpdUsbStores()
+{
+    int stale = 0;
     const std::wstring wpdRoot = L"SYSTEM\\CurrentControlSet\\Enum\\SWD\\WPDBUSENUM";
     for (const std::wstring& sub : regSubkeys(HKEY_LOCAL_MACHINE, wpdRoot)) {
         std::wstring upper = sub;
         for (wchar_t& c : upper) if (c >= L'a' && c <= L'z') c = static_cast<wchar_t>(c - 32);
         if (upper.find(L"USBSTOR") == std::wstring::npos) continue;
-        if (usbInstancePresent(L"SWD\\WPDBUSENUM\\" + sub)) continue;
+        if (deviceInstancePresent(L"SWD\\WPDBUSENUM\\" + sub)) continue;
         ++stale;
     }
     return stale;
 }
 
-// 1.89: removes old USB device keys. Connected devices stay. With quarantine
-// each removed key tree is saved as a .hiv file first.
-int cleanUsbHistory(std::vector<std::string>& notes, bool dryRun, CleanQuarantine* q)
+std::vector<std::wstring> presentBluetoothInstances()
+{
+    std::vector<std::wstring> present;
+    for (const wchar_t* rootPath : { L"SYSTEM\\CurrentControlSet\\Enum\\BTHENUM",
+             L"SYSTEM\\CurrentControlSet\\Enum\\BTHLE", L"SYSTEM\\CurrentControlSet\\Enum\\BTHLEDevice" }) {
+        const std::wstring root = rootPath;
+        const std::wstring enumName = root.substr(root.find_last_of(L'\\') + 1);
+        for (const std::wstring& model : regSubkeys(HKEY_LOCAL_MACHINE, root)) {
+            const std::wstring modelPath = root + L"\\" + model;
+            for (const std::wstring& inst : regSubkeys(HKEY_LOCAL_MACHINE, modelPath)) {
+                const std::wstring id = enumName + L"\\" + model + L"\\" + inst;
+                if (deviceInstancePresent(id)) present.push_back(id);
+            }
+        }
+    }
+    return present;
+}
+
+int scanBluetoothPaired()
+{
+    const std::vector<std::wstring> present = presentBluetoothInstances();
+    int stale = 0;
+    const std::wstring devicesRoot = L"SYSTEM\\CurrentControlSet\\Services\\BTHPORT\\Parameters\\Devices";
+    for (const std::wstring& mac : regSubkeys(HKEY_LOCAL_MACHINE, devicesRoot)) {
+        if (!bluetoothMacPresent(mac, present)) ++stale;
+    }
+    const std::wstring keysRoot = L"SYSTEM\\CurrentControlSet\\Services\\BTHPORT\\Parameters\\Keys";
+    for (const std::wstring& adapter : regSubkeys(HKEY_LOCAL_MACHINE, keysRoot)) {
+        const std::wstring adapterPath = keysRoot + L"\\" + adapter;
+        for (const std::wstring& mac : regSubkeys(HKEY_LOCAL_MACHINE, adapterPath)) {
+            if (!bluetoothMacPresent(mac, present)) ++stale;
+        }
+    }
+    return stale;
+}
+
+} // namespace
+
+// 1.90: old device counts per family. Read-only.
+int scanUsbHistory()
+{
+    return scanEnumRoots({ L"SYSTEM\\CurrentControlSet\\Enum\\USB", L"SYSTEM\\CurrentControlSet\\Enum\\USBSTOR" })
+        + scanWpdUsbStores();
+}
+
+int scanHidHistory()
+{
+    return scanEnumRoots({ L"SYSTEM\\CurrentControlSet\\Enum\\HID" });
+}
+
+int scanBluetoothHistory()
+{
+    return scanEnumRoots({ L"SYSTEM\\CurrentControlSet\\Enum\\BTHENUM", L"SYSTEM\\CurrentControlSet\\Enum\\BTHLE",
+               L"SYSTEM\\CurrentControlSet\\Enum\\BTHLEDevice" })
+        + scanBluetoothPaired();
+}
+
+int scanDeviceHistory()
+{
+    return scanUsbHistory() + scanHidHistory() + scanBluetoothHistory();
+}
+
+// 1.90: count of LogonUI last-user values and SessionData subkeys. Read-only.
+int scanLogonUiTrace()
+{
+    const wchar_t* kLogonUi = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Authentication\\LogonUI";
+    int entries = 0;
+    for (const std::wstring& name : logonUiTraceValues()) {
+        DWORD type = 0;
+        std::vector<uint8_t> data;
+        if (regRead(HKEY_LOCAL_MACHINE, kLogonUi, name.c_str(), type, data)) ++entries;
+    }
+    const std::wstring sessionData = std::wstring(kLogonUi) + L"\\SessionData";
+    entries += static_cast<int>(regSubkeys(HKEY_LOCAL_MACHINE, sessionData).size());
+    return entries;
+}
+
+// 1.90: removes old device keys (USB, HID, Bluetooth) and old paired Bluetooth
+// devices / link keys. Connected devices stay. With quarantine each removed
+// key tree is saved as a .hiv file first.
+int cleanDeviceHistory(std::vector<std::string>& notes, bool dryRun, CleanQuarantine* q)
 {
     int stale = 0;
     int removed = 0;
@@ -4203,13 +4715,13 @@ int cleanUsbHistory(std::vector<std::string>& notes, bool dryRun, CleanQuarantin
         std::string error;
         if (!quarantineSaveKeyTree(q->id, keyPath, hiveRel, error)) {
             ++failed;
-            notes.push_back("USB history: could not save " + keyPath + " (" + error + ")");
+            notes.push_back("Device history: could not save " + keyPath + " (" + error + ")");
             return false;
         }
         q->keys.push_back({ keyPath, hiveRel });
         return true;
     };
-    for (const std::wstring& rootPath : usbHistoryRoots()) {
+    for (const std::wstring& rootPath : deviceHistoryRoots()) {
         const std::wstring enumName = rootPath.substr(rootPath.find_last_of(L'\\') + 1);
         HKEY rootKey = nullptr;
         if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, rootPath.c_str(), 0,
@@ -4225,7 +4737,7 @@ int cleanUsbHistory(std::vector<std::string>& notes, bool dryRun, CleanQuarantin
             std::vector<std::wstring> staleInstances;
             int presentCount = 0;
             for (const std::wstring& inst : instances) {
-                if (usbInstancePresent(enumName + L"\\" + model + L"\\" + inst)) { ++presentCount; continue; }
+                if (deviceInstancePresent(enumName + L"\\" + model + L"\\" + inst)) { ++presentCount; continue; }
                 staleInstances.push_back(inst);
             }
             if (staleInstances.empty()) { RegCloseKey(modelKey); continue; }
@@ -4256,7 +4768,7 @@ int cleanUsbHistory(std::vector<std::string>& notes, bool dryRun, CleanQuarantin
             std::wstring upper = sub;
             for (wchar_t& c : upper) if (c >= L'a' && c <= L'z') c = static_cast<wchar_t>(c - 32);
             if (upper.find(L"USBSTOR") == std::wstring::npos) continue;
-            if (usbInstancePresent(L"SWD\\WPDBUSENUM\\" + sub)) continue;
+            if (deviceInstancePresent(L"SWD\\WPDBUSENUM\\" + sub)) continue;
             ++stale;
             if (dryRun) continue;
             if (!saveKey("HKLM\\" + utf8(wpdRoot) + "\\" + utf8(sub))) continue;
@@ -4264,19 +4776,102 @@ int cleanUsbHistory(std::vector<std::string>& notes, bool dryRun, CleanQuarantin
         }
         RegCloseKey(wpdKey);
     }
+    // 1.90: old paired Bluetooth devices and link keys. A paired device that is
+    // not connected right now is removed too (pair it again to use it).
+    const std::vector<std::wstring> present = presentBluetoothInstances();
+    const std::wstring devicesRoot = L"SYSTEM\\CurrentControlSet\\Services\\BTHPORT\\Parameters\\Devices";
+    HKEY devicesKey = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, devicesRoot.c_str(), 0,
+            dryRun ? KEY_READ : KEY_ALL_ACCESS, &devicesKey) == ERROR_SUCCESS) {
+        for (const std::wstring& mac : regSubkeys(HKEY_LOCAL_MACHINE, devicesRoot)) {
+            if (bluetoothMacPresent(mac, present)) continue;
+            ++stale;
+            if (dryRun) continue;
+            if (!saveKey("HKLM\\" + utf8(devicesRoot) + "\\" + utf8(mac))) continue;
+            if (deleteKeyTree(devicesKey, mac) > 0) ++removed; else ++failed;
+        }
+        RegCloseKey(devicesKey);
+    }
+    const std::wstring keysRoot = L"SYSTEM\\CurrentControlSet\\Services\\BTHPORT\\Parameters\\Keys";
+    HKEY keysKey = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, keysRoot.c_str(), 0,
+            dryRun ? KEY_READ : KEY_ALL_ACCESS, &keysKey) == ERROR_SUCCESS) {
+        for (const std::wstring& adapter : regSubkeys(HKEY_LOCAL_MACHINE, keysRoot)) {
+            const std::wstring adapterPath = keysRoot + L"\\" + adapter;
+            HKEY adapterKey = nullptr;
+            if (RegOpenKeyExW(keysKey, adapter.c_str(), 0,
+                    dryRun ? KEY_READ : KEY_ALL_ACCESS, &adapterKey) != ERROR_SUCCESS)
+                continue;
+            for (const std::wstring& mac : regSubkeys(HKEY_LOCAL_MACHINE, adapterPath)) {
+                if (bluetoothMacPresent(mac, present)) continue;
+                ++stale;
+                if (dryRun) continue;
+                if (!saveKey("HKLM\\" + utf8(adapterPath) + "\\" + utf8(mac))) continue;
+                if (deleteKeyTree(adapterKey, mac) > 0) ++removed; else ++failed;
+            }
+            RegCloseKey(adapterKey);
+        }
+        RegCloseKey(keysKey);
+    }
     if (dryRun) {
-        if (stale > 0) notes.push_back(usbHistoryNote(stale, true, false));
+        if (stale > 0) notes.push_back(deviceHistoryNote(stale, true, false));
     } else if (removed > 0) {
-        notes.push_back(usbHistoryNote(removed, false, q && q->active));
+        notes.push_back(deviceHistoryNote(removed, false, q && q->active));
     }
     return removed;
 }
 
-} // namespace
+// 1.90: count and size of the trace event log files on this PC. Read-only.
+int countEventLogFiles(uint64_t& bytes)
+{
+    bytes = 0;
+    int files = 0;
+    const std::wstring logDir = L"C:\\Windows\\System32\\winevt\\Logs\\";
+    for (const std::wstring& channel : eventLogTraceChannels()) {
+        std::error_code ec;
+        const std::filesystem::path file = std::filesystem::path(logDir + eventLogFileName(channel));
+        if (!std::filesystem::is_regular_file(file, ec)) continue;
+        const uintmax_t size = std::filesystem::file_size(file, ec);
+        if (ec) continue;
+        ++files;
+        bytes += static_cast<uint64_t>(size);
+    }
+    return files;
+}
+
+// 1.90: clears the trace event log channels (EvtClearLog). Never Security.
+int cleanEventLogs(std::vector<std::string>& notes, bool dryRun, bool includeSystemLogs)
+{
+    std::vector<std::wstring> channels = eventLogTraceChannels();
+    if (includeSystemLogs) {
+        channels.push_back(L"System");
+        channels.push_back(L"Application");
+    }
+    const std::wstring logDir = L"C:\\Windows\\System32\\winevt\\Logs\\";
+    int cleared = 0;
+    int failed = 0;
+    uint64_t bytes = 0;
+    for (const std::wstring& channel : channels) {
+        std::error_code ec;
+        const std::filesystem::path file = std::filesystem::path(logDir + eventLogFileName(channel));
+        if (!std::filesystem::is_regular_file(file, ec)) continue;
+        if (dryRun) {
+            const uintmax_t size = std::filesystem::file_size(file, ec);
+            ++cleared;
+            if (!ec) bytes += static_cast<uint64_t>(size);
+            continue;
+        }
+        if (EvtClearLog(nullptr, channel.c_str(), nullptr, 0) == ERROR_SUCCESS) ++cleared;
+        else ++failed;
+    }
+    const std::string note = eventLogNote(cleared, bytes, failed, dryRun);
+    if (!note.empty()) notes.push_back(note);
+    return cleared;
+}
 
 int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categories,
     bool allUsers, bool quarantine, bool displayCache, std::string* quarantineId,
-    bool usbHistory, bool rebootDelete)
+    bool deviceHistory, bool rebootDelete, bool eventLogs)
 {
     auto envPath = [](const wchar_t* name) {
         wchar_t buffer[MAX_PATH]{};
@@ -4307,6 +4902,8 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
     int removed = 0;
     if (categories & kCleanFiles) {
         std::vector<std::string> dirs = traceDirTargets(envPath(L"TEMP"), local, appdata, programData);
+        // 1.90: Firefox crash dumps and minidumps of the current user.
+        for (const std::string& dir : firefoxCrashDirs(appdata)) dirs.push_back(dir);
         // 1.79: TEMP and LOCALAPPDATA\Temp are often the same folder; count it once.
         {
             std::vector<std::string> unique;
@@ -4606,8 +5203,26 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
             if (entries > 0) notes.push_back("Display cache: " + entryCountText(entries));
         }
 
-        // 1.89: old USB device history (opt-in). Connected devices stay.
-        if (usbHistory) cleanUsbHistory(notes, dryRun, q.active ? &q : nullptr);
+        // 1.90: last logged-on user trace (lock screen user name and SID).
+        {
+            const wchar_t* kLogonUi = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Authentication\\LogonUI";
+            int entries = 0;
+            for (const std::wstring& name : logonUiTraceValues()) {
+                DWORD type = 0;
+                std::vector<uint8_t> data;
+                if (regRead(HKEY_LOCAL_MACHINE, kLogonUi, name.c_str(), type, data)) {
+                    if (dryRun || regDelete(HKEY_LOCAL_MACHINE, kLogonUi, name.c_str())) ++entries;
+                }
+            }
+            const std::wstring sessionData = std::wstring(kLogonUi) + L"\\SessionData";
+            for (const std::wstring& sub : regSubkeys(HKEY_LOCAL_MACHINE, sessionData))
+                entries += deleteKeyTree(HKEY_LOCAL_MACHINE, sessionData + L"\\" + sub, dryRun);
+            if (entries > 0) notes.push_back("LogonUI last user: " + entryCountText(entries));
+        }
+
+        // 1.89: old device history (opt-in). Connected devices stay.
+        // 1.90: USB, HID and Bluetooth devices.
+        if (deviceHistory) cleanDeviceHistory(notes, dryRun, q.active ? &q : nullptr);
 
         // 1.88: --clean --all-users also cleans the registry traces of the
         // other user profiles. A hive that is not loaded is loaded under
@@ -4732,6 +5347,19 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
                 if (std::find(targets.begin(), targets.end(), full) == targets.end()) targets.push_back(full);
             }
         }
+        // 1.90: AppCompat inventory databases (device PnP / USB / app inventory).
+        const std::filesystem::path appCompatDir = L"C:\\Windows\\AppCompat\\Programs";
+        if (std::filesystem::exists(appCompatDir, ec)) {
+            for (const auto& entry : std::filesystem::directory_iterator(appCompatDir,
+                    std::filesystem::directory_options::skip_permission_denied, ec)) {
+                std::error_code fileEc;
+                if (!entry.is_regular_file(fileEc)) continue;
+                const std::string name = utf8(entry.path().filename().wstring());
+                if (!isAppCompatInventoryFile(name)) continue;
+                const std::string full = utf8(entry.path().wstring());
+                if (std::find(targets.begin(), targets.end(), full) == targets.end()) targets.push_back(full);
+            }
+        }
         int deletedNow = 0;
         int scheduled = 0;
         int failed = 0;
@@ -4762,10 +5390,14 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
         }
     }
 
+    // 1.90: trace event log channels (opt-in). Security is never touched.
+    if (eventLogs) cleanEventLogs(notes, dryRun, !(categories & kCleanLogs));
+
     // 1.85: launcher caches (Ubisoft, Riot, Epic, Discord, Xbox) and the
     // browser / IE caches that hold machine ids.
     if (categories & kCleanCaches) {
         removed += cleanLauncherCaches(notes, dryRun, q.active ? &q : nullptr);
+        removed += cleanBrowserCaches(notes, dryRun, q.active ? &q : nullptr);
     }
 
     // 1.87: write the quarantine manifest so --quarantine-restore can put the

@@ -1,10 +1,117 @@
-# Trace research notes (round 19, version 1.89)
+# Trace research notes (round 20, version 1.90)
 
 Date: 2026-12-23
 
-This file lists the public sources read for the 1.84 to 1.89 trace cleanup
+This file lists the public sources read for the 1.84 to 1.90 trace cleanup
 rounds, what spectre now clears, and what is left out on purpose.
 All checks on this PC were read-only (key and folder counts only).
+
+## 1.90 round (round 20)
+
+Sources read for 1.90:
+
+- `01RG0/hwid-spoofer` README: the user-mode PowerShell module clears registry
+  GUIDs, MAC, IPv6, ARP, event logs, Amcache, Enum history, credential tokens,
+  USN journal, Prefetch, shadow copies and the UPnP / SSDP cache; the driver
+  covers SMBIOS, PCIe, GPU, EDID, RAM SPD, USB, Bluetooth, audio, TPM EK,
+  MountManager, NIC, RAID and USB cached serials.
+- `hwid-spoofer` gitbook: "Clears Windows event logs related to network and
+  device changes" and "Flushes browser cookies and cached sessions".
+- Vortex Forensic "Kernel-PnP" page: `Microsoft-Windows-Kernel-PnP%4Configuration.evtx`
+  events 400 and 410 hold the device instance path, hardware IDs and USB
+  connection timestamps.
+- `windowsforensics.app` "Bluetooth paired devices":
+  `SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters\Devices\<MAC>` holds
+  Name, COD, LastSeen, LastConnected, VID and PID; `Keys\<local MAC>\<device MAC>`
+  holds the link keys; `Enum\BTHENUM`, `Enum\BTHLE` and `Enum\BTHLEDevice` hold
+  the device instances.
+- `jhon2f/fortnite-ac-reversal` `docs/42_hwid_fingerprinting.md`: USB and HID
+  devices (VID/PID, serial, ContainerID, USB connection history) are part of
+  the peripheral fingerprint.
+- Microsoft Learn "UPnP device host configuration":
+  `HKLM\SOFTWARE\Microsoft\UPnP Device Host\Devices` lists the UPnP devices.
+- Medium and `AmcacheParser`: Amcache `InventoryDevicePnps` and the AppCompat
+  `Inventory*.db` files (`DeviceCensus.db`, `InventoryDevicePnp.db`,
+  `InventoryApplicationFile.db`, ...) hold a device and app inventory.
+- Microsoft Learn `EvtClearLog` and `wevtutil`: clear one event log channel by
+  name; the channel file name replaces `/` with `%4` and ends in `.evtx`.
+- Microsoft Learn and Ten Forums: `Authentication\LogonUI` values
+  `LastLoggedOnSAMUser`, `LastLoggedOnUser`, `LastLoggedOnUserSID` and
+  `SelectedUserSID`, plus the `SessionData` subkeys, hold the last logged-on
+  user.
+
+Read-only counts on this PC (2026-12-23):
+
+| Target | Files or entries on this PC |
+|---|---:|
+| `Enum\HID` | 46 subkeys, 205 instances, 173 not connected |
+| `Enum\BTHENUM` / `Enum\BTHLE` / `Enum\BTHLEDevice` | 12 / 0 / 0 instances |
+| `Services\BTHPORT\Parameters\Devices` | 5 paired devices, 3 not connected |
+| `Enum\USB` + `Enum\USBSTOR` | 54 instances, 38 not connected |
+| `Enum\SWD\WPDBUSENUM` USBSTOR volume entries | 1 (not connected) |
+| `C:\Windows\System32\winevt\Logs` | 197 files, 216 MB (165 of the 171 trace channels exist, 168 MB) |
+| `C:\Windows\INF\setupapi.offline.log` | 3,790,408 B |
+| `C:\Windows\AppCompat\Programs` inventory files (`DeviceCensus.db`, `Inventory*.db`) | 25 files, 13 MB |
+| Browser caches (Brave, Firefox, Chrome, Edge, ...) | 18,474 files (Brave `Service Worker` 20,388 files, 4.8 GB) |
+| Firefox crash dumps | 1 file |
+| `Authentication\LogonUI` last user | 4 values + 1 `SessionData` subkey |
+| `HKLM\SOFTWARE\Microsoft\UPnP Device Host\Devices` | empty on this PC |
+| `--audit` | `trace setupapi offline` 1 file, `trace browser caches` 18,474 files, `trace Firefox crashes` 1 file, `trace USB history` 38 old devices, `trace HID history` 173 old devices, `trace Bluetooth history` 3 old devices, `trace event logs` 165 files 168 MB, `trace AppCompat inventory` 25 files 13 MB, `trace LogonUI last user` 5 entries, `trace UPnP devices` not set |
+
+What 1.90 adds:
+
+- `--clean --event-logs` (opt-in) clears 171 trace event log channels with
+  `EvtClearLog`: device / PnP / storage, network, update / store / apps,
+  shell / accounts / cloud, audio / camera / print / sessions, scripts / WMI /
+  code integrity / backups, and classic Setup / HardwareEvents / Internet
+  Explorer. It never touches Security, Defender, BitLocker or Crypto logs.
+  `--dry-run` only counts the channel files and size. `--clean` and `--traces`
+  still clear only Application and System.
+- `--clean --device-history` (old name `--usb-history` still works) clears old
+  device keys under `Enum\USB`, `Enum\USBSTOR`, `Enum\HID`, `Enum\BTHENUM`,
+  `Enum\BTHLE`, `Enum\BTHLEDevice` and `Enum\SWD\WPDBUSENUM`, plus old paired
+  Bluetooth devices under `Services\BTHPORT\Parameters\Devices` and `Keys`.
+  Connected devices stay. With `--quarantine` each removed key tree is saved as
+  a `.hiv` file and `--quarantine-restore ID` puts it back.
+- Browser caches: `--clean caches` and `--traces` clear Edge, Chrome, Brave,
+  Opera, Vivaldi, Chromium and Firefox cache folders (cache, code cache, GPU
+  cache, shader cache, service worker cache, shared dictionary, Firefox
+  safebrowsing / remote settings / shader cache). Cookies, passwords, history
+  and login data stay. A plain `--spoof` still clears only the launcher caches.
+- `--clean` and `--traces` also clear `C:\Windows\INF\setupapi.offline.log`,
+  Firefox crash dumps (`crashes`, `minidumps`), the `Authentication\LogonUI`
+  last user values and `SessionData` subkeys, and the
+  `UPnP Device Host\Devices` subkeys.
+- `--clean --reboot-delete` also deletes the AppCompat inventory files
+  (`DeviceCensus.db`, `Inventory*.db` under `C:\Windows\AppCompat\Programs`).
+- `--audit` adds `trace setupapi offline`, `trace browser caches`, `trace
+  Firefox crashes`, `trace HID history`, `trace Bluetooth history`, `trace
+  event logs`, `trace AppCompat inventory`, `trace LogonUI last user` and
+  `trace UPnP devices`. `trace USB history` now counts all old device history
+  keys.
+
+What 1.90 leaves out on purpose:
+
+- Security, Defender, BitLocker and Crypto event logs are never cleared.
+  Clearing them is a strong signal and can hide real security problems.
+- Connected devices are never removed by `--device-history`; the parent keys
+  `Enum\USB`, `Enum\USBSTOR`, `Enum\HID`, `Enum\BTHENUM`, `Enum\BTHLE`,
+  `Enum\BTHLEDevice`, `Enum\SWD\WPDBUSENUM` and
+  `Services\BTHPORT\Parameters\Devices` stay.
+- `Services\BTHPORT\Parameters\Keys` is owned by SYSTEM. It is skipped when it
+  cannot be opened.
+- Browser cookies, passwords, history, bookmarks and login data stay; only the
+  cache folders are cleared.
+- `C:\Windows\INF\setupapi.dev.log` stays (Windows writes it on every device
+  install); only the offline log is cleared.
+- Same as 1.84 to 1.89: SYSTEM.LOG1/2, pagefile, hiberfil, swapfile,
+  Windows.old, Appraiser, TelemetryController, Orchestrator, AppRepository,
+  UserChoice, OpenWithProgids, Search settings, GameDVR settings, TPM quote
+  key, EAC service settings and the `Security` blob, shadow copies, ReFS volume
+  serial, removable drive volume serials, `SleepStudy`, `StartupApproved`,
+  `BackgroundAccessApplications`, `MountedDevices`, `DeviceContainers`,
+  `DeviceClasses`, `PendingFileRenameOperations`, Windows Search index and
+  `SoftwareDistribution\DataStore`.
 
 ## 1.89 round (round 19)
 

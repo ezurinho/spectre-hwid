@@ -1544,7 +1544,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.89");
+    CHECK(std::string(versionString()) == "1.90");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -3589,7 +3589,7 @@ int main()
     // 1.82: PowerShell history, setupapi logs, Explorer history traces.
     {
         const auto withAppData = traceFileTargets("C:\\Users\\me\\AppData\\Roaming");
-        CHECK(withAppData.size() == 4);
+        CHECK(withAppData.size() == 5);
         CHECK(withAppData[0].first == "PowerShell history");
         CHECK(withAppData[0].second == "C:\\Users\\me\\AppData\\Roaming\\Microsoft\\Windows\\PowerShell\\PSReadLine\\ConsoleHost_history.txt");
         CHECK(withAppData[1].first == "setupapi logs");
@@ -3598,10 +3598,12 @@ int main()
         CHECK(withAppData[2].second == "C:\\Windows\\INF\\setupapi.setup.log");
         CHECK(withAppData[3].first == "setupapi logs");
         CHECK(withAppData[3].second == "C:\\Windows\\INF\\setupapi.app.log");
+        CHECK(withAppData[4].first == "setupapi logs");
+        CHECK(withAppData[4].second == "C:\\Windows\\INF\\setupapi.offline.log");
         const auto noAppData = traceFileTargets("");
-        CHECK(noAppData.size() == 3);
+        CHECK(noAppData.size() == 4);
         CHECK(noAppData[0].first == "setupapi logs");
-        CHECK(traceFileTargets("C:\\short").size() == 3);
+        CHECK(traceFileTargets("C:\\short").size() == 4);
 
         CHECK(auditIsUserMode("trace PowerShell history"));
         CHECK(auditIsUserMode("trace setupapi log"));
@@ -3769,7 +3771,7 @@ int main()
         for (const std::string& d : emptyDirs) CHECK(d.rfind("\\\\", 0) != 0);
 
         const auto regTargets = traceRegistryTargets();
-        CHECK(regTargets.size() == 30);
+        CHECK(regTargets.size() == 31);
         auto hasTarget = [&regTargets](const std::string& label, HKEY root, const std::wstring& path, TraceRegKind kind) {
             for (const TraceRegTarget& t : regTargets) {
                 if (label == t.label && t.root == root && path == t.path && t.kind == kind) return true;
@@ -3828,7 +3830,7 @@ int main()
         CHECK(hasDir("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\INetCache"));
 
         const auto regTargets = traceRegistryTargets();
-        CHECK(regTargets.size() == 30);
+        CHECK(regTargets.size() == 31);
         auto hasTarget = [&regTargets](const std::string& label, HKEY root, const std::wstring& path, TraceRegKind kind) {
             for (const TraceRegTarget& t : regTargets) {
                 if (label == t.label && t.root == root && path == t.path && t.kind == kind) return true;
@@ -3874,7 +3876,7 @@ int main()
         CHECK(hasDir("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\INetCache"));
 
         const auto regTargets = traceRegistryTargets();
-        CHECK(regTargets.size() == 30);
+        CHECK(regTargets.size() == 31);
         auto hasTarget = [&regTargets](const std::string& label, HKEY root, const std::wstring& path, TraceRegKind kind) {
             for (const TraceRegTarget& t : regTargets) {
                 if (label == t.label && t.root == root && path == t.path && t.kind == kind) return true;
@@ -4197,7 +4199,7 @@ int main()
         for (const std::string& d : emptyDirs) CHECK(d.rfind("\\\\", 0) != 0);
 
         const auto regTargets = traceRegistryTargets();
-        CHECK(regTargets.size() == 30);
+        CHECK(regTargets.size() == 31);
         auto hasTarget = [&regTargets](const std::string& label, HKEY root, const std::wstring& path, TraceRegKind kind) {
             for (const TraceRegTarget& t : regTargets) {
                 if (label == t.label && t.root == root && path == t.path && t.kind == kind) return true;
@@ -4231,19 +4233,23 @@ int main()
     // 1.89: USB device history, locked traces (Amcache, SRUM), Windows Update
     // ids, SoftwareDistribution cache, monitor data store and key quarantine.
     {
-        const auto usbRoots = usbHistoryRoots();
-        CHECK(usbRoots.size() == 2);
+        const auto usbRoots = deviceHistoryRoots();
+        CHECK(usbRoots.size() == 6);
         CHECK(usbRoots[0] == L"SYSTEM\\CurrentControlSet\\Enum\\USB");
         CHECK(usbRoots[1] == L"SYSTEM\\CurrentControlSet\\Enum\\USBSTOR");
-        CHECK(!usbInstancePresent(L"USB\\VID_0000&PID_0000\\SPECTRE_NO_DEVICE"));
-        CHECK(!usbInstancePresent(L""));
-        CHECK(usbHistoryCountText(0).empty());
-        CHECK(usbHistoryCountText(1) == "1 old device");
-        CHECK(usbHistoryCountText(34) == "34 old devices");
-        CHECK(usbHistoryNote(0, false, false).empty());
-        CHECK(usbHistoryNote(34, true, false) == "USB history: 34 old devices (dry run)");
-        CHECK(usbHistoryNote(1, false, false) == "USB history: 1 old device removed");
-        CHECK(usbHistoryNote(2, false, true) == "USB history: 2 old devices moved to quarantine");
+        CHECK(usbRoots[2] == L"SYSTEM\\CurrentControlSet\\Enum\\HID");
+        CHECK(usbRoots[3] == L"SYSTEM\\CurrentControlSet\\Enum\\BTHENUM");
+        CHECK(usbRoots[4] == L"SYSTEM\\CurrentControlSet\\Enum\\BTHLE");
+        CHECK(usbRoots[5] == L"SYSTEM\\CurrentControlSet\\Enum\\BTHLEDevice");
+        CHECK(!deviceInstancePresent(L"USB\\VID_0000&PID_0000\\SPECTRE_NO_DEVICE"));
+        CHECK(!deviceInstancePresent(L""));
+        CHECK(deviceHistoryCountText(0).empty());
+        CHECK(deviceHistoryCountText(1) == "1 old device");
+        CHECK(deviceHistoryCountText(34) == "34 old devices");
+        CHECK(deviceHistoryNote(0, false, false).empty());
+        CHECK(deviceHistoryNote(34, true, false) == "Device history: 34 old devices (dry run)");
+        CHECK(deviceHistoryNote(1, false, false) == "Device history: 1 old device removed");
+        CHECK(deviceHistoryNote(2, false, true) == "Device history: 2 old devices moved to quarantine");
 
         const auto reboot = rebootDeleteTargets();
         CHECK(reboot.size() == 10);
@@ -4358,6 +4364,130 @@ int main()
         }
         std::error_code ec;
         std::filesystem::remove_all(std::filesystem::path(widen(quarantineRoot())), ec);
+    }
+
+    // 1.90: trace event logs, HID and Bluetooth device history, browser caches,
+    // LogonUI last user, AppCompat inventory, UPnP devices, setupapi offline log.
+    {
+        const auto channels = eventLogTraceChannels();
+        CHECK(channels.size() > 150);
+        auto hasChannel = [&channels](const std::wstring& name) {
+            return std::find(channels.begin(), channels.end(), name) != channels.end();
+        };
+        CHECK(hasChannel(L"Microsoft-Windows-Kernel-PnP/Configuration"));
+        CHECK(hasChannel(L"Microsoft-Windows-Kernel-PnP/Device Management"));
+        CHECK(hasChannel(L"Microsoft-Windows-DeviceSetupManager/Admin"));
+        CHECK(hasChannel(L"Microsoft-Windows-WindowsUpdateClient/Operational"));
+        CHECK(hasChannel(L"Microsoft-Windows-PowerShell/Operational"));
+        CHECK(hasChannel(L"Microsoft-Windows-WMI-Activity/Operational"));
+        CHECK(hasChannel(L"Microsoft-Windows-NetworkProfile/Operational"));
+        CHECK(hasChannel(L"Microsoft-Windows-Store/Operational"));
+        CHECK(hasChannel(L"Microsoft-Windows-Kernel-Boot/Operational"));
+        CHECK(hasChannel(L"Microsoft-Windows-CodeIntegrity/Operational"));
+        CHECK(hasChannel(L"Setup"));
+        CHECK(hasChannel(L"HardwareEvents"));
+        CHECK(hasChannel(L"Windows PowerShell"));
+        CHECK(!hasChannel(L"Security"));
+        CHECK(!hasChannel(L"Microsoft-Windows-Windows Defender/Operational"));
+        CHECK(!hasChannel(L"Microsoft-Windows-BitLocker/BitLocker Management"));
+        bool duplicate = false;
+        for (size_t i = 0; i < channels.size(); ++i)
+            for (size_t j = i + 1; j < channels.size(); ++j)
+                if (channels[i] == channels[j]) duplicate = true;
+        CHECK(!duplicate);
+
+        CHECK(eventLogFileName(L"Microsoft-Windows-Kernel-PnP/Configuration") == L"Microsoft-Windows-Kernel-PnP%4Configuration.evtx");
+        CHECK(eventLogFileName(L"Application") == L"Application.evtx");
+        CHECK(eventLogFileName(L"Windows PowerShell") == L"Windows PowerShell.evtx");
+        CHECK(eventLogFileName(L"") == L".evtx");
+
+        CHECK(eventLogNote(0, 0, 0, true).empty());
+        CHECK(eventLogNote(0, 0, 0, false).empty());
+        CHECK(eventLogNote(120, 188743680, 0, true) == "Event logs: 120 channels, 180 MB (dry run)");
+        CHECK(eventLogNote(1, 100, 0, true) == "Event logs: 1 channel, 1 MB (dry run)");
+        CHECK(eventLogNote(120, 0, 0, false) == "Event logs: 120 channels cleared");
+        CHECK(eventLogNote(1, 0, 0, false) == "Event logs: 1 channel cleared");
+        CHECK(eventLogNote(120, 0, 2, false) == "Event logs: 120 channels cleared, 2 failed");
+        CHECK(eventLogNote(0, 0, 2, false) == "Event logs: 0 channels cleared, 2 failed");
+
+        uint64_t logBytes = 0;
+        const int logFiles = countEventLogFiles(logBytes);
+        CHECK(logFiles >= 0);
+        CHECK(logBytes >= 0);
+
+        const std::vector<std::wstring> present = {
+            L"BTHENUM\\DEV_A0FA9C49544F\\8&D8D8E05&0&BLUETOOTHDEVICE_A0FA9C49544F",
+            L"BTHENUM\\{0000110E-0000-1000-8000-00805F9B34FB}_VID&0001005D_PID&223B\\8&D8D8E05&0&C82B6BE9A94B_C00000000",
+        };
+        CHECK(bluetoothMacPresent(L"a0fa9c49544f", present));
+        CHECK(bluetoothMacPresent(L"A0FA9C49544F", present));
+        CHECK(bluetoothMacPresent(L"c82b6be9a94b", present));
+        CHECK(!bluetoothMacPresent(L"50ee3261044d", present));
+        CHECK(!bluetoothMacPresent(L"", present));
+        CHECK(!bluetoothMacPresent(L"a0fa9c49544f", {}));
+
+        CHECK(scanUsbHistory() >= 0);
+        CHECK(scanHidHistory() >= 0);
+        CHECK(scanBluetoothHistory() >= 0);
+        CHECK(scanDeviceHistory() >= 0);
+        CHECK(scanLogonUiTrace() >= 0);
+
+        const auto browser = browserCacheDirs("C:\\Users\\me\\AppData\\Local", "C:\\Users\\me\\AppData\\Roaming");
+        auto hasPath = [](const std::vector<std::string>& list, const std::string& path) {
+            return std::find(list.begin(), list.end(), path) != list.end();
+        };
+        CHECK(hasPath(browser, "C:\\Users\\me\\AppData\\Local\\Opera Software\\Opera Stable\\Cache"));
+        CHECK(hasPath(browser, "C:\\Users\\me\\AppData\\Local\\Opera Software\\Opera Stable\\Service Worker"));
+        CHECK(browserCacheDirs("", "").empty());
+        CHECK(browserCacheDirs("C:\\short", "C:\\short").empty());
+        CHECK(firefoxCrashDirs("").empty());
+        CHECK(firefoxCrashDirs("C:\\Users\\me\\AppData\\Roaming").empty());
+
+        CHECK(isAppCompatInventoryFile("DeviceCensus.db"));
+        CHECK(isAppCompatInventoryFile("InventoryDevicePnp.db"));
+        CHECK(isAppCompatInventoryFile("InventoryApplicationFile.db"));
+        CHECK(isAppCompatInventoryFile("InventoryDeviceUsbHubClass.db"));
+        CHECK(!isAppCompatInventoryFile("Amcache.hve"));
+        CHECK(!isAppCompatInventoryFile("Mare.db"));
+        CHECK(!isAppCompatInventoryFile("Inventory.txt"));
+        CHECK(!isAppCompatInventoryFile(""));
+        CHECK(!isAppCompatInventoryFile(".db"));
+
+        const auto logonUi = logonUiTraceValues();
+        CHECK(logonUi.size() == 4);
+        CHECK(logonUi[0] == L"LastLoggedOnSAMUser");
+        CHECK(logonUi[1] == L"LastLoggedOnUser");
+        CHECK(logonUi[2] == L"LastLoggedOnUserSID");
+        CHECK(logonUi[3] == L"SelectedUserSID");
+
+        const auto regTargets = traceRegistryTargets();
+        auto hasTarget = [&regTargets](const std::string& label, HKEY root, const std::wstring& path, TraceRegKind kind) {
+            for (const TraceRegTarget& t : regTargets) {
+                if (label == t.label && t.root == root && path == t.path && t.kind == kind) return true;
+            }
+            return false;
+        };
+        CHECK(hasTarget("UPnP devices", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\UPnP Device Host\\Devices", kTraceSubkeys));
+
+        CHECK(auditIsUserMode("trace event logs"));
+        CHECK(auditIsUserMode("trace HID history"));
+        CHECK(auditIsUserMode("trace Bluetooth history"));
+        CHECK(auditIsUserMode("trace browser caches"));
+        CHECK(auditIsUserMode("trace Firefox crashes"));
+        CHECK(auditIsUserMode("trace AppCompat inventory"));
+        CHECK(auditIsUserMode("trace LogonUI last user"));
+        CHECK(auditIsUserMode("trace setupapi offline"));
+        CHECK(auditIsUserMode("trace UPnP devices"));
+        CHECK(verifyDeviceClass("trace event logs") == "other");
+        CHECK(verifyDeviceClass("trace HID history") == "other");
+        CHECK(verifyDeviceClass("trace Bluetooth history") == "other");
+        CHECK(verifyDeviceClass("trace browser caches") == "other");
+        CHECK(verifyDeviceClass("trace AppCompat inventory") == "other");
+        CHECK(verifyDeviceClass("trace LogonUI last user") == "other");
+        CHECK(verifyDeviceClass("trace UPnP devices") == "other");
+
+        const std::vector<int> ids = guiControlIds();
+        CHECK(std::find(ids.begin(), ids.end(), 148) != ids.end()); // kIdEventLogs
     }
 
     restoreDataDir();

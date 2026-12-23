@@ -153,17 +153,22 @@ void usage()
         "                                 UserAssist / MountPoints2 / BAM / DiagTrack / Dfrg /\n"
         "                                 FeatureUsage / ComDlg32 / AppCompatFlags / Taskband /\n"
         "                                 Search history / GameDVR / FileExts / EAC registry traces,\n"
-        "                                 launcher caches, shader caches, WMI logs, ProgramData caches,\n"
-        "                                 autoplay handlers, TrayNotify, Windows Update id,\n"
-        "                                 SoftwareDistribution cache\n"
+        "                                 launcher caches, browser caches, shader caches, WMI logs,\n"
+        "                                 ProgramData caches, autoplay handlers, TrayNotify, UPnP devices,\n"
+        "                                 Windows Update id, SoftwareDistribution cache, LogonUI last user,\n"
+        "                                 setupapi offline log, Firefox crash dumps\n"
         "                                 (--only files,registry,network,logs,caches: pick what to clear)\n"
         "                                 (--dry-run: show what would be removed, delete nothing)\n"
         "                                 (--json: machine output)\n"
         "                                 (--all-users: also clear file traces and registry hives of other user profiles)\n"
         "                                 (--quarantine: move files and keys to the quarantine folder, not delete)\n"
         "                                 (--display-cache: also clear the monitor display cache keys)\n"
-        "                                 (--usb-history: also clear old USB device history, connected devices stay)\n"
-        "                                 (--reboot-delete: also delete locked traces (Amcache, SRUM) on next reboot)\n"
+        "                                 (--device-history: also clear old device history (USB, HID, Bluetooth),\n"
+        "                                  connected devices stay; --usb-history is the old name)\n"
+        "                                 (--reboot-delete: also delete locked traces (Amcache, SRUM, AppCompat\n"
+        "                                  inventory) on next reboot)\n"
+        "                                 (--event-logs: also clear trace event logs (Kernel-PnP, device setup,\n"
+        "                                  update, network, Store, PowerShell, WMI, ...); Security is never touched)\n"
         "  spectre --quarantine-list      list clean quarantine sessions\n"
         "  spectre --quarantine-restore ID  move the files and keys of a session back (--dry-run supported)\n"
         "  spectre --quarantine-delete ID   delete one quarantine session\n"
@@ -451,12 +456,12 @@ bool doRestore(bool force, bool dryRun = false)
 
 bool doClean(bool dryRun = false, unsigned categories = kCleanAll, bool jsonOut = false,
     bool allUsers = false, bool quarantine = false, bool displayCache = false,
-    bool usbHistory = false, bool rebootDelete = false)
+    bool deviceHistory = false, bool rebootDelete = false, bool eventLogs = false)
 {
     std::vector<std::string> notes;
     std::string quarantineId;
     const int removed = cleanTraces(notes, dryRun, categories, allUsers, quarantine, displayCache, &quarantineId,
-        usbHistory, rebootDelete);
+        deviceHistory, rebootDelete, eventLogs);
     if (!dryRun) appendSpoofHistory(timestamp(), "clean", "traces", "");
     if (jsonOut) {
         std::printf("%s\n", cleanJson(dryRun, categories, removed, notes, quarantineId).c_str());
@@ -469,8 +474,9 @@ bool doClean(bool dryRun = false, unsigned categories = kCleanAll, bool jsonOut 
     if (allUsers) std::printf("  . all users: on\n");
     if (quarantine) std::printf("  . quarantine: %s\n", dryRun ? "would move files (dry run)" : "on (files moved, not deleted)");
     if (displayCache) std::printf("  . display cache: on\n");
-    if (usbHistory) std::printf("  . usb history: on\n");
+    if (deviceHistory) std::printf("  . device history: on\n");
     if (rebootDelete) std::printf("  . reboot delete: on\n");
+    if (eventLogs) std::printf("  . event logs: on\n");
     for (const std::string& note : notes) std::printf("  + %s\n", note.c_str());
     if (dryRun) std::printf("  . nothing was deleted (dry run)\n");
     return true;
@@ -984,6 +990,7 @@ int main(int argc, char** argv)
     bool flagDisplayCache = false; // 1.87
     bool flagUsbHistory = false; // 1.89
     bool flagRebootDelete = false; // 1.89
+    bool flagEventLogs = false; // 1.90
     std::string quarantineRestoreId; // 1.87
     std::string quarantineDeleteId; // 1.87
     std::string renderDir;
@@ -1090,7 +1097,9 @@ int main(int argc, char** argv)
         else if (std::strcmp(arg, "--quarantine") == 0) flagQuarantine = true; // 1.87
         else if (std::strcmp(arg, "--display-cache") == 0) flagDisplayCache = true; // 1.87
         else if (std::strcmp(arg, "--usb-history") == 0) flagUsbHistory = true; // 1.89
+        else if (std::strcmp(arg, "--device-history") == 0) flagUsbHistory = true; // 1.90
         else if (std::strcmp(arg, "--reboot-delete") == 0) flagRebootDelete = true; // 1.89
+        else if (std::strcmp(arg, "--event-logs") == 0) flagEventLogs = true; // 1.90
         else if (std::strcmp(arg, "--quarantine-list") == 0) mode = "quarantine-list"; // 1.87
         else if (std::strcmp(arg, "--quarantine-restore") == 0) { // 1.87
             if (i + 1 >= argc) { std::printf("[!] --quarantine-restore needs an id\n"); return 1; }
@@ -1904,7 +1913,7 @@ int main(int argc, char** argv)
                         spoofReportFile) ? 0 : 1;
     if (mode == "backup-status") return doBackupStatus(flagJson) ? 0 : 1;
     if (mode == "restore") return doRestore(flagForce) ? 0 : 1;
-    if (mode == "clean") return doClean(flagDryRun, cleanCategories, flagJson, flagAllUsers, flagQuarantine, flagDisplayCache, flagUsbHistory, flagRebootDelete) ? 0 : 1;
+    if (mode == "clean") return doClean(flagDryRun, cleanCategories, flagJson, flagAllUsers, flagQuarantine, flagDisplayCache, flagUsbHistory, flagRebootDelete, flagEventLogs) ? 0 : 1;
     if (mode == "quarantine-restore") return doQuarantineRestore(quarantineRestoreId, flagDryRun) ? 0 : 1; // 1.87
     if (mode == "quarantine-delete") return doQuarantineDelete(quarantineDeleteId) ? 0 : 1; // 1.87
     return 0;

@@ -134,9 +134,13 @@ struct CleanQuarantine {
 // clears their per-user trace keys.
 // 1.89: usbHistory also clears old USB device history (connected devices stay);
 // rebootDelete also deletes locked traces (Amcache, SRUM) on the next reboot.
+// 1.90: deviceHistory clears old USB, HID and Bluetooth device history (the
+// old usbHistory flag is the same switch); eventLogs clears the trace event
+// log channels (never Security).
 int cleanTraces(std::vector<std::string>& notes, bool dryRun = false, unsigned categories = kCleanAll,
     bool allUsers = false, bool quarantine = false, bool displayCache = false,
-    std::string* quarantineId = nullptr, bool usbHistory = false, bool rebootDelete = false);
+    std::string* quarantineId = nullptr, bool deviceHistory = false, bool rebootDelete = false,
+    bool eventLogs = false);
 
 // 1.87: other user profile names (skips the current user and system profiles).
 // Pure, tested.
@@ -165,16 +169,53 @@ std::string otherUserHiveKeyName(const std::string& profileName);
 // Pure, tested.
 std::vector<std::wstring> displayCacheTargets();
 
-// 1.89: registry roots of the USB device history: Enum\USB and Enum\USBSTOR.
-// Pure, tested.
-std::vector<std::wstring> usbHistoryRoots();
-// 1.89: true when the device instance is connected right now (CM API).
+// 1.90: registry roots of the device history: Enum\USB, Enum\USBSTOR, Enum\HID,
+// Enum\BTHENUM, Enum\BTHLE and Enum\BTHLEDevice. Pure, tested.
+std::vector<std::wstring> deviceHistoryRoots();
+// 1.90: true when the device instance is connected right now (CM API).
 // Tested with a missing id.
-bool usbInstancePresent(const std::wstring& instanceId);
-// 1.89: "1 old device" / "34 old devices" / "" for the audit line. Pure, tested.
-std::string usbHistoryCountText(int stale);
-// 1.89: note line for --clean --usb-history. Pure, tested.
-std::string usbHistoryNote(int stale, bool dryRun, bool quarantine);
+bool deviceInstancePresent(const std::wstring& instanceId);
+// 1.90: true when a paired Bluetooth MAC is in the present instance list.
+// Pure, tested.
+bool bluetoothMacPresent(const std::wstring& mac, const std::vector<std::wstring>& presentInstances);
+// 1.90: "1 old device" / "34 old devices" / "" for the audit line. Pure, tested.
+std::string deviceHistoryCountText(int stale);
+// 1.90: note line for --clean --device-history. Pure, tested.
+std::string deviceHistoryNote(int stale, bool dryRun, bool quarantine);
+// 1.90: old device counts per family. Read-only.
+int scanUsbHistory();
+int scanHidHistory();
+int scanBluetoothHistory();
+int scanDeviceHistory();
+// 1.90: removes old device keys (USB, HID, Bluetooth) and old paired Bluetooth
+// devices / link keys. Connected devices stay. With quarantine each removed
+// key tree is saved as a .hiv file first.
+int cleanDeviceHistory(std::vector<std::string>& notes, bool dryRun, CleanQuarantine* q);
+
+// 1.90: trace event log channels that --clean --event-logs clears. Pure, tested.
+std::vector<std::wstring> eventLogTraceChannels();
+// 1.90: log file name of a channel: / becomes %4, plus .evtx. Pure, tested.
+std::wstring eventLogFileName(const std::wstring& channel);
+// 1.90: note line for --clean --event-logs. Pure, tested.
+std::string eventLogNote(int channels, uint64_t bytes, int failed, bool dryRun);
+// 1.90: count and size of the trace event log files on this PC. Read-only.
+int countEventLogFiles(uint64_t& bytes);
+// 1.90: clears the trace event log channels (EvtClearLog). Never Security.
+int cleanEventLogs(std::vector<std::string>& notes, bool dryRun, bool includeSystemLogs);
+
+// 1.90: browser cache folders (Edge, Chrome, Brave, Opera, Vivaldi, Chromium,
+// Firefox). Read-only.
+std::vector<std::string> browserCacheDirs(const std::string& localAppData, const std::string& appData);
+// 1.90: Firefox crash dump folders of the current user. Read-only.
+std::vector<std::string> firefoxCrashDirs(const std::string& appData);
+// 1.90: true for the AppCompat inventory DB files (DeviceCensus.db, Inventory*.db).
+// Pure, tested.
+bool isAppCompatInventoryFile(const std::string& name);
+// 1.90: last logged-on user values under Authentication\LogonUI. Pure, tested.
+std::vector<std::wstring> logonUiTraceValues();
+// 1.90: count of LogonUI last-user values and SessionData subkeys. Read-only.
+int scanLogonUiTrace();
+
 // 1.89: files that --clean --reboot-delete deletes now or schedules for the
 // next reboot (Amcache.hve and its logs, SRUM database and logs). Pure, tested.
 std::vector<std::string> rebootDeleteTargets();
@@ -221,6 +262,11 @@ std::vector<TraceRegTarget> traceRegistryTargets();
 // 1.79: dryRun counts what would be removed and deletes nothing.
 // 1.87: quarantine moves files to the quarantine folder instead of deleting.
 int cleanLauncherCaches(std::vector<std::string>& notes, bool dryRun = false,
+    CleanQuarantine* quarantine = nullptr);
+
+// 1.90: clears browser caches (Edge, Chrome, Brave, Opera, Vivaldi, Chromium,
+// Firefox). Only with traces or --clean caches, not with a plain spoof.
+int cleanBrowserCaches(std::vector<std::string>& notes, bool dryRun = false,
     CleanQuarantine* quarantine = nullptr);
 
 // 1.9: builder for the Dhcpv6DUID binary blob (14 bytes, DUID-LLT style).
