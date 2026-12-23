@@ -1475,7 +1475,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.83");
+    CHECK(std::string(versionString()) == "1.84");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -3622,7 +3622,7 @@ int main()
         CHECK(hasDir("C:\\Users\\me\\AppData\\Local\\Microsoft\\Windows\\Notifications"));
         const auto emptyDirs = traceDirTargets("", "", "", "");
         for (const std::string& d : emptyDirs) CHECK(d.rfind("\\\\", 0) != 0);
-        CHECK(emptyDirs.size() == 5);
+        CHECK(emptyDirs.size() == 21);
 
         CHECK(auditIsUserMode("trace MuiCache"));
         CHECK(auditIsUserMode("trace ShellBags"));
@@ -3647,6 +3647,84 @@ int main()
         const AuditScore noIds = auditScore(onlyTraces);
         CHECK(noIds.score == 0);
         CHECK(noIds.missing == 0);
+    }
+
+    // 1.84: trace cleanup round 3: boot logs, update logs, NVIDIA telemetry,
+    // Recycle Bin, Taskband, Search history, GameDVR, compat layers.
+    {
+        const auto dirs = traceDirTargets("C:\\Temp", "C:\\Users\\me\\AppData\\Local",
+            "C:\\Users\\me\\AppData\\Roaming", "C:\\ProgramData");
+        auto hasDir = [&dirs](const std::string& path) {
+            for (const std::string& d : dirs) if (d == path) return true;
+            return false;
+        };
+        CHECK(hasDir("C:\\Windows\\Logs\\MeasuredBoot"));
+        CHECK(hasDir("C:\\Windows\\Logs\\WindowsUpdate"));
+        CHECK(hasDir("C:\\Windows\\Logs\\waasmedic"));
+        CHECK(hasDir("C:\\Windows\\Logs\\SIH"));
+        CHECK(hasDir("C:\\Windows\\Logs\\NetSetup"));
+        CHECK(hasDir("C:\\Windows\\Logs\\WinREAgent"));
+        CHECK(hasDir("C:\\Windows\\Logs\\DISM"));
+        CHECK(hasDir("C:\\Windows\\Logs\\MoSetup"));
+        CHECK(hasDir("C:\\Windows\\Panther"));
+        CHECK(hasDir("C:\\Windows\\System32\\LogFiles"));
+        CHECK(hasDir("C:\\ProgramData\\Microsoft\\Diagnosis\\Temp"));
+        CHECK(hasDir("C:\\ProgramData\\NVIDIA Corporation\\NvTelemetry"));
+        CHECK(hasDir("C:\\ProgramData\\NVIDIA Corporation\\DisplayDriverRAS"));
+        CHECK(hasDir("C:\\ProgramData\\NVIDIA Corporation\\GameSessionTelemetry"));
+        CHECK(hasDir("C:\\ProgramData\\NVIDIA Corporation\\FrameViewSDK"));
+        CHECK(hasDir("C:\\ProgramData\\NVIDIA Corporation\\GfnRuntimeSdk"));
+        CHECK(hasDir("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\CrashDumps"));
+        CHECK(hasDir("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\Notifications"));
+        CHECK(hasDir("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\History"));
+        CHECK(hasDir("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\D3DSCache"));
+        CHECK(hasDir("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Temp"));
+        CHECK(hasDir("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Temp"));
+        const auto emptyDirs = traceDirTargets("", "", "", "");
+        CHECK(emptyDirs.size() == 21);
+        for (const std::string& d : emptyDirs) CHECK(d.rfind("\\\\", 0) != 0);
+
+        const auto regTargets = traceRegistryTargets();
+        CHECK(regTargets.size() == 13);
+        auto hasTarget = [&regTargets](const std::string& label, HKEY root, const std::wstring& path, TraceRegKind kind) {
+            for (const TraceRegTarget& t : regTargets) {
+                if (label == t.label && t.root == root && path == t.path && t.kind == kind) return true;
+            }
+            return false;
+        };
+        CHECK(hasTarget("Taskband", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Taskband", kTraceValues));
+        CHECK(hasTarget("Taskband pins", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Taskband\\AuxilliaryPins", kTraceValues));
+        CHECK(hasTarget("Search history", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Search\\JumplistData", kTraceValues));
+        CHECK(hasTarget("GameDVR last game", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\GameDVR", kTraceValue));
+        CHECK(hasTarget("GameDVR debug", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\GameDVR\\Debug", kTraceValues));
+        CHECK(hasTarget("AppCompatFlags Layers", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers", kTraceValues));
+        CHECK(hasTarget("AppCompatFlags Layers (machine)", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers", kTraceValues));
+        CHECK(hasTarget("DiagTrack event log state", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Diagnostics\\DiagTrack\\SevilleEventlogManager", kTraceValues));
+        CHECK(hasTarget("Map Network Drive MRU", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Map Network Drive MRU", kTraceMru));
+        CHECK(hasTarget("ComDlg32 FirstFolder", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32\\FirstFolder", kTraceMru));
+        CHECK(hasTarget("ComDlg32 LastVisitedPidlMRULegacy", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32\\LastVisitedPidlMRULegacy", kTraceMru));
+        CHECK(hasTarget("ComDlg32 OpenSaveMRU", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32\\OpenSaveMRU", kTraceTree));
+        CHECK(hasTarget("StartPage2", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartPage2", kTraceValues));
+        bool gameValue = false;
+        for (const TraceRegTarget& t : regTargets) {
+            if (std::string(t.label) == "GameDVR last game" && t.value && std::wstring(t.value) == L"LastGameActivity")
+                gameValue = true;
+        }
+        CHECK(gameValue);
+
+        CHECK(auditIsUserMode("trace MeasuredBoot"));
+        CHECK(auditIsUserMode("trace WindowsUpdate logs"));
+        CHECK(auditIsUserMode("trace NVIDIA telemetry"));
+        CHECK(auditIsUserMode("trace service profile"));
+        CHECK(auditIsUserMode("trace Recycle Bin"));
+        CHECK(auditIsUserMode("trace Taskband"));
+        CHECK(auditIsUserMode("trace FileExts OpenWithList"));
+        CHECK(auditIsUserMode("trace Search history"));
+        CHECK(auditIsUserMode("trace GameDVR"));
+        CHECK(auditIsUserMode("trace AppCompatFlags Layers"));
+        CHECK(auditIsUserMode("trace DiagTrack event log state"));
+        CHECK(verifyDeviceClass("trace Taskband") == "other");
+        CHECK(verifyDeviceClass("trace Recycle Bin") == "other");
     }
 
     restoreDataDir();

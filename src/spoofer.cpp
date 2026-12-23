@@ -6,6 +6,7 @@
 #include "edid.hpp"
 
 #include <winioctl.h>
+#include <shellapi.h>
 
 #include <algorithm>
 
@@ -1599,7 +1600,7 @@ SpoofReport runSpoof(const SpoofOptions& options, Backup& backup)
     // 1.3: a dry run must be side-effect free: trace cleaning is skipped and
     // only reported (research P0).
     if (options.traces && options.dryRun) {
-        report.applied.push_back("traces: would clean temp, prefetch, DNS/ARP, shell history, setupapi logs, Explorer history, jump lists, MuiCache, ShellBags and USN journal (dry run)");
+        report.applied.push_back("traces: would clean temp, prefetch, DNS/ARP, shell history, setupapi logs, Explorer history, jump lists, MuiCache, ShellBags, boot logs, update logs, NVIDIA telemetry, Recycle Bin, Taskband, Search history, GameDVR, AppCompatFlags Layers and USN journal (dry run)");
     } else if (options.traces) {
         std::vector<std::string> notes;
         const int removed = cleanTraces(notes);
@@ -2228,6 +2229,28 @@ int countRegTree(HKEY root, const std::wstring& path)
     return count;
 }
 
+// 1.84: read-only count of FileExts\*\OpenWithList values (last apps used per
+// file type).
+int countOpenWithListValues()
+{
+    const std::wstring base = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts";
+    int count = 0;
+    for (const std::wstring& ext : regSubkeys(HKEY_CURRENT_USER, base))
+        count += countRegValues(HKEY_CURRENT_USER, base + L"\\" + ext + L"\\OpenWithList");
+    return count;
+}
+
+// 1.84: clear FileExts\*\OpenWithList values. UserChoice and OpenWithProgids
+// stay, so default apps keep working.
+int clearOpenWithListHistory(bool dryRun)
+{
+    const std::wstring base = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts";
+    int entries = 0;
+    for (const std::wstring& ext : regSubkeys(HKEY_CURRENT_USER, base))
+        entries += clearAllValues(HKEY_CURRENT_USER, base + L"\\" + ext + L"\\OpenWithList", dryRun);
+    return entries;
+}
+
 } // namespace
 
 namespace {
@@ -2786,6 +2809,18 @@ std::vector<AuditEntry> collectAudit()
             { "trace CBS logs", L"C:\\Windows\\Logs\\CBS" },
             { "trace Notifications", local + L"\\Microsoft\\Windows\\Notifications" },
             { "trace History", local + L"\\Microsoft\\Windows\\History" },
+            // 1.84: boot logs, update logs, setup logs and service profile traces.
+            { "trace MeasuredBoot", L"C:\\Windows\\Logs\\MeasuredBoot" },
+            { "trace WindowsUpdate logs", L"C:\\Windows\\Logs\\WindowsUpdate" },
+            { "trace waasmedic logs", L"C:\\Windows\\Logs\\waasmedic" },
+            { "trace SIH logs", L"C:\\Windows\\Logs\\SIH" },
+            { "trace NetSetup logs", L"C:\\Windows\\Logs\\NetSetup" },
+            { "trace WinREAgent logs", L"C:\\Windows\\Logs\\WinREAgent" },
+            { "trace DISM logs", L"C:\\Windows\\Logs\\DISM" },
+            { "trace MoSetup logs", L"C:\\Windows\\Logs\\MoSetup" },
+            { "trace Panther logs", L"C:\\Windows\\Panther" },
+            { "trace System32 logs", L"C:\\Windows\\System32\\LogFiles" },
+            { "trace Diagnosis temp", L"C:\\ProgramData\\Microsoft\\Diagnosis\\Temp" },
         };
         auto countFilesIn = [](const std::wstring& path) -> int {
             const DWORD attrs = GetFileAttributesW(path.c_str());
@@ -2806,6 +2841,38 @@ std::vector<AuditEntry> collectAudit()
         for (const DirProbe& probe : dirs) {
             if (probe.path.size() <= 12) continue;
             addAuditEntry(out, probe.label, fileCountText(countFilesIn(probe.path)));
+        }
+        // 1.84: NVIDIA telemetry, service profile traces and the Recycle Bin.
+        {
+            const wchar_t* nvidiaDirs[] = {
+                L"C:\\ProgramData\\NVIDIA Corporation\\NvTelemetry",
+                L"C:\\ProgramData\\NVIDIA Corporation\\DisplayDriverRAS",
+                L"C:\\ProgramData\\NVIDIA Corporation\\GameSessionTelemetry",
+                L"C:\\ProgramData\\NVIDIA Corporation\\FrameViewSDK",
+                L"C:\\ProgramData\\NVIDIA Corporation\\GfnRuntimeSdk",
+            };
+            int nvidia = 0;
+            for (const wchar_t* dir : nvidiaDirs) {
+                const int n = countFilesIn(dir);
+                if (n > 0) nvidia += n;
+            }
+            addAuditEntry(out, "trace NVIDIA telemetry", fileCountText(nvidia));
+            const wchar_t* serviceDirs[] = {
+                L"C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\CrashDumps",
+                L"C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\Notifications",
+                L"C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\History",
+                L"C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\D3DSCache",
+                L"C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Temp",
+                L"C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Temp",
+            };
+            int service = 0;
+            for (const wchar_t* dir : serviceDirs) {
+                const int n = countFilesIn(dir);
+                if (n > 0) service += n;
+            }
+            addAuditEntry(out, "trace service profile", fileCountText(service));
+            const int bin = countFilesIn(L"C:\\$Recycle.Bin");
+            addAuditEntry(out, "trace Recycle Bin", fileCountText(bin > 0 ? bin : 0));
         }
         // 1.82: registry trace sources that --clean removes.
         // 1.83: MuiCache, ShellBags, AppCompatFlags and Jump Lists.
@@ -2845,6 +2912,34 @@ std::vector<AuditEntry> collectAudit()
             const int jumpCustom = countFilesIn(appdata + L"\\Microsoft\\Windows\\Recent\\CustomDestinations");
             const int jump = (jumpAuto > 0 ? jumpAuto : 0) + (jumpCustom > 0 ? jumpCustom : 0);
             addAuditEntry(out, "trace Jump Lists", fileCountText(jump));
+            // 1.84: Taskband, FileExts, Search history, GameDVR, compat layers
+            // and the DiagTrack event log state.
+            const int taskband = countRegValues(HKEY_CURRENT_USER,
+                    L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Taskband")
+                + countRegValues(HKEY_CURRENT_USER,
+                    L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Taskband\\AuxilliaryPins");
+            addAuditEntry(out, "trace Taskband", taskband > 0 ? entryCountText(taskband) : "");
+            const int openWith = countOpenWithListValues();
+            addAuditEntry(out, "trace FileExts OpenWithList", openWith > 0 ? entryCountText(openWith) : "");
+            const int searchHistory = countRegValues(HKEY_CURRENT_USER,
+                L"Software\\Microsoft\\Windows\\CurrentVersion\\Search\\JumplistData");
+            addAuditEntry(out, "trace Search history", searchHistory > 0 ? entryCountText(searchHistory) : "");
+            DWORD gameType = 0;
+            std::vector<uint8_t> gameData;
+            int gameDvr = countRegValues(HKEY_CURRENT_USER,
+                L"Software\\Microsoft\\Windows\\CurrentVersion\\GameDVR\\Debug");
+            if (regRead(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\GameDVR",
+                    L"LastGameActivity", gameType, gameData))
+                ++gameDvr;
+            addAuditEntry(out, "trace GameDVR", gameDvr > 0 ? entryCountText(gameDvr) : "");
+            const int layers = countRegValues(HKEY_CURRENT_USER,
+                    L"Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers")
+                + countRegValues(HKEY_LOCAL_MACHINE,
+                    L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers");
+            addAuditEntry(out, "trace AppCompatFlags Layers", layers > 0 ? entryCountText(layers) : "");
+            const int diagEventLog = countRegValues(HKEY_LOCAL_MACHINE,
+                L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Diagnostics\\DiagTrack\\SevilleEventlogManager");
+            addAuditEntry(out, "trace DiagTrack event log state", diagEventLog > 0 ? entryCountText(diagEventLog) : "");
         }
     }
 
@@ -3076,12 +3171,57 @@ std::vector<std::string> traceDirTargets(const std::string& temp, const std::str
         dirs.push_back(programData + "\\Microsoft\\Windows\\WER\\Temp");
         dirs.push_back(programData + "\\Microsoft\\Diagnosis\\ETLLogs");
         dirs.push_back(programData + "\\Microsoft\\Diagnosis\\EventTranscript");
+        // 1.84: diagnosis temp files and NVIDIA telemetry folders.
+        dirs.push_back(programData + "\\Microsoft\\Diagnosis\\Temp");
+        dirs.push_back(programData + "\\NVIDIA Corporation\\NvTelemetry");
+        dirs.push_back(programData + "\\NVIDIA Corporation\\DisplayDriverRAS");
+        dirs.push_back(programData + "\\NVIDIA Corporation\\GameSessionTelemetry");
+        dirs.push_back(programData + "\\NVIDIA Corporation\\FrameViewSDK");
+        dirs.push_back(programData + "\\NVIDIA Corporation\\GfnRuntimeSdk");
     }
     // 1.83: kernel crash dumps and CBS logs.
     dirs.push_back("C:\\Windows\\LiveKernelReports");
     dirs.push_back("C:\\Windows\\Minidump");
     dirs.push_back("C:\\Windows\\Logs\\CBS");
+    // 1.84: boot logs (WBCL), update and setup logs, service profile traces.
+    dirs.push_back("C:\\Windows\\Logs\\MeasuredBoot");
+    dirs.push_back("C:\\Windows\\Logs\\WindowsUpdate");
+    dirs.push_back("C:\\Windows\\Logs\\waasmedic");
+    dirs.push_back("C:\\Windows\\Logs\\SIH");
+    dirs.push_back("C:\\Windows\\Logs\\NetSetup");
+    dirs.push_back("C:\\Windows\\Logs\\WinREAgent");
+    dirs.push_back("C:\\Windows\\Logs\\DISM");
+    dirs.push_back("C:\\Windows\\Logs\\MoSetup");
+    dirs.push_back("C:\\Windows\\Panther");
+    dirs.push_back("C:\\Windows\\System32\\LogFiles");
+    dirs.push_back("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\CrashDumps");
+    dirs.push_back("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\Notifications");
+    dirs.push_back("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\History");
+    dirs.push_back("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\D3DSCache");
+    dirs.push_back("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Temp");
+    dirs.push_back("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Temp");
     return dirs;
+}
+
+std::vector<TraceRegTarget> traceRegistryTargets()
+{
+    return {
+        // 1.84: taskbar pins, search history, game DVR, compat layers and the
+        // DiagTrack event log state.
+        { "Taskband", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Taskband", kTraceValues, nullptr },
+        { "Taskband pins", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Taskband\\AuxilliaryPins", kTraceValues, nullptr },
+        { "Search history", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Search\\JumplistData", kTraceValues, nullptr },
+        { "GameDVR last game", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\GameDVR", kTraceValue, L"LastGameActivity" },
+        { "GameDVR debug", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\GameDVR\\Debug", kTraceValues, nullptr },
+        { "AppCompatFlags Layers", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers", kTraceValues, nullptr },
+        { "AppCompatFlags Layers (machine)", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers", kTraceValues, nullptr },
+        { "DiagTrack event log state", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Diagnostics\\DiagTrack\\SevilleEventlogManager", kTraceValues, nullptr },
+        { "Map Network Drive MRU", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Map Network Drive MRU", kTraceMru, nullptr },
+        { "ComDlg32 FirstFolder", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32\\FirstFolder", kTraceMru, nullptr },
+        { "ComDlg32 LastVisitedPidlMRULegacy", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32\\LastVisitedPidlMRULegacy", kTraceMru, nullptr },
+        { "ComDlg32 OpenSaveMRU", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32\\OpenSaveMRU", kTraceTree, nullptr },
+        { "StartPage2", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartPage2", kTraceValues, nullptr },
+    };
 }
 
 int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categories)
@@ -3170,10 +3310,38 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
                 }
             }
         }
+
+        // 1.84: Recycle Bin: deleted files can still hold old tool names and
+        // paths. Empty it with no prompt, no progress bar and no sound.
+        {
+            int binFiles = 0;
+            std::error_code ec;
+            const std::filesystem::path bin = L"C:\\$Recycle.Bin";
+            if (std::filesystem::exists(bin, ec)) {
+                std::filesystem::recursive_directory_iterator it(bin,
+                    std::filesystem::directory_options::skip_permission_denied, ec);
+                const std::filesystem::recursive_directory_iterator end;
+                for (; it != end && !ec && binFiles < 100000; it.increment(ec))
+                    if (it->is_regular_file(ec)) ++binFiles;
+            }
+            if (binFiles > 0) {
+                const std::string note = "Recycle Bin: " + std::to_string(binFiles) + (binFiles == 1 ? " file" : " files");
+                if (dryRun) {
+                    notes.push_back(note);
+                } else if (SUCCEEDED(SHEmptyRecycleBinW(nullptr, nullptr,
+                        SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND))) {
+                    notes.push_back(note);
+                    removed += binFiles;
+                }
+            }
+        }
     }
 
     if (categories & kCleanNetwork) {
-        if (!dryRun) {
+        if (dryRun) {
+            notes.push_back("DNS cache: would flush");
+            notes.push_back("ARP cache: would clear");
+        } else {
             if (runHidden(L"ipconfig /flushdns")) notes.push_back("DNS cache flushed");
             if (runHidden(L"netsh interface ip delete arpcache")) notes.push_back("ARP cache cleared");
         }
@@ -3353,6 +3521,33 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
                 else
                     notes.push_back("ShimCache (AppCompatCache): " + winError());
             }
+        }
+
+        // 1.84: Taskband, Search history, GameDVR, AppCompatFlags Layers,
+        // DiagTrack event log state and the old Explorer MRU keys.
+        for (const TraceRegTarget& target : traceRegistryTargets()) {
+            int entries = 0;
+            if (target.kind == kTraceValues) {
+                entries = clearAllValues(target.root, target.path, dryRun);
+            } else if (target.kind == kTraceMru) {
+                entries = clearMruValues(target.root, target.path, dryRun);
+            } else if (target.kind == kTraceTree) {
+                entries = deleteKeyTree(target.root, target.path, dryRun);
+            } else if (target.kind == kTraceValue && target.value) {
+                DWORD type = 0;
+                std::vector<uint8_t> data;
+                if (regRead(target.root, target.path, target.value, type, data)) {
+                    if (dryRun || regDelete(target.root, target.path, target.value)) entries = 1;
+                }
+            }
+            if (entries > 0)
+                notes.push_back(std::string(target.label) + ": " + entryCountText(entries));
+        }
+
+        // 1.84: FileExts OpenWithList: last apps used to open each file type.
+        {
+            const int entries = clearOpenWithListHistory(dryRun);
+            if (entries > 0) notes.push_back("FileExts OpenWithList: " + entryCountText(entries));
         }
     }
 

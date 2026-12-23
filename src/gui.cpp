@@ -5243,8 +5243,8 @@ int renderGui(const std::string& dir)
         appendLog(state->log, "  . skipped network adapter 3 (virtual)");
         appendLog(state->log, "  . skipped network adapter 4 (virtual)");
         appendLog(state->log, "  . skipped CPUID (off by default)");
-        appendLog(state->log, "  + cleaned 24 trace files");
-        appendLog(state->log, "  + cleared PowerShell history, MuiCache, jump lists");
+        appendLog(state->log, "  + cleaned 31 trace files, emptied Recycle Bin");
+        appendLog(state->log, "  + cleared boot logs, update logs, NVIDIA telemetry");
         appendLog(state->log, "  + cleared 7 launcher caches");
         appendLog(state->log, "[i] original values saved to C:\\ProgramData\\Spectre\\backup.json");
         updateSummaryAndControls(hwnd, *state);

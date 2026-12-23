@@ -96,6 +96,21 @@ std::vector<std::pair<std::string, std::string>> traceSystemFiles(const std::str
 std::vector<std::string> traceDirTargets(const std::string& temp, const std::string& local,
     const std::string& appdata, const std::string& programData);
 
+// 1.84: registry trace targets that --clean clears. kTraceValues clears every
+// value, kTraceMru keeps the MRU list headers, kTraceTree deletes the key tree,
+// kTraceValue deletes one named value.
+enum TraceRegKind { kTraceValues = 0, kTraceMru = 1, kTraceTree = 2, kTraceValue = 3 };
+struct TraceRegTarget {
+    const char* label;
+    HKEY root;
+    const wchar_t* path;
+    TraceRegKind kind;
+    const wchar_t* value;
+};
+// 1.84: Taskband, Search history, GameDVR, AppCompatFlags Layers, DiagTrack
+// event log state and the old Explorer MRU keys. Pure, tested.
+std::vector<TraceRegTarget> traceRegistryTargets();
+
 // 1.9: clears game launcher caches (Ubisoft, Riot, Epic, Discord, Xbox) that
 // cache machine ids. Returns files removed; notes gets one line per entry.
 // 1.79: dryRun counts what would be removed and deletes nothing.
