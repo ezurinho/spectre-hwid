@@ -2852,7 +2852,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             BS_OWNERDRAW | WS_TABSTOP, kIdTemporary);
         state->quarantine = make(L"BUTTON", L"Quarantine clean (move files, not delete)",
             BS_OWNERDRAW | WS_TABSTOP, kIdQuarantine);
-        state->allUsers = make(L"BUTTON", L"Clean other user profiles (all users)",
+        state->allUsers = make(L"BUTTON", L"Clean other user profiles (files + registry)",
             BS_OWNERDRAW | WS_TABSTOP, kIdAllUsers);
         state->summary = make(L"STATIC", L"", SS_OWNERDRAW, kIdSummary);
         state->btnSpoof = make(L"BUTTON", L"Spoof now", BS_OWNERDRAW | WS_TABSTOP, kIdSpoof);
@@ -5279,6 +5279,7 @@ int renderGui(const std::string& dir)
         appendLog(state->log, "  + cleaned 31 trace files, emptied Recycle Bin");
         appendLog(state->log, "  + cleared boot logs, update logs, NVIDIA telemetry");
         appendLog(state->log, "  + cleared EAC registry traces, 7 launcher caches");
+        appendLog(state->log, "  + cleared shader caches, WMI logs, ProgramData caches");
         appendLog(state->log, "[i] identity seed 4f2a91c0e3b1d7a2 - stable");
         appendLog(state->log, "[i] original values saved to C:\\ProgramData\\Spectre\\backup.json");
         updateSummaryAndControls(hwnd, *state);
