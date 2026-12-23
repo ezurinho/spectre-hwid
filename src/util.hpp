@@ -117,6 +117,12 @@ std::string randomUuidStyled(const std::string& original);
 // 1.94: write a plain GUID with the braces and letter case of an old value
 // (OneDrive MachineGuidCollection copy of MachineGuid). Pure, tested.
 std::string guidTextLike(const std::string& plainGuid, const std::string& original);
+// 1.95: Xbox Network Device ID shape: 16 uppercase hex digits that start with F.
+// Pure, tested.
+bool isXboxDeviceId(const std::string& text);
+// 1.95: new Xbox Network Device ID (F + 15 uppercase hex digits). Empty when
+// the old text does not have that shape. Pure, tested.
+std::string randomXboxDeviceId(const std::string& original);
 // 1.81: random text with the same length and character classes: hex stays
 // hex (same case), digits stay digits, letters stay letters, other chars
 // (dashes, braces) stay. Used for the WAT MachineId. Pure, tested.

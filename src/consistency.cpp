@@ -241,6 +241,14 @@ ConsistencyReport consistencyCheck(const ConsistencyInput& input)
         }
     }
 
+    // 1.95: Xbox Network Device ID: 16 uppercase hex digits that start with F.
+    const std::string xboxDeviceId = entryValue(input.entries, "registry XboxLive DeviceId");
+    if (!xboxDeviceId.empty()) {
+        ++report.checks;
+        if (!isXboxDeviceId(xboxDeviceId))
+            issue("xboxlive-deviceid-shape", "XboxLive DeviceId is not 16 uppercase hex digits starting with F");
+    }
+
     // 1.81: WAT MachineId is letters, digits and - _ { } only.
     const std::string watMachineId = entryValue(input.entries, "registry WAT MachineId");
     if (!watMachineId.empty()) {

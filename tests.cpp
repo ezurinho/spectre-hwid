@@ -1544,7 +1544,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.94");
+    CHECK(std::string(versionString()) == "1.95");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -3718,7 +3718,7 @@ int main()
         CHECK(hasDir("C:\\Users\\me\\AppData\\Local\\Microsoft\\Windows\\Notifications"));
         const auto emptyDirs = traceDirTargets("", "", "", "");
         for (const std::string& d : emptyDirs) CHECK(d.rfind("\\\\", 0) != 0);
-        CHECK(emptyDirs.size() == 52);
+        CHECK(emptyDirs.size() == 54);
 
         CHECK(auditIsUserMode("trace MuiCache"));
         CHECK(auditIsUserMode("trace ShellBags"));
@@ -3777,7 +3777,7 @@ int main()
         CHECK(hasDir("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Temp"));
         CHECK(hasDir("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Temp"));
         const auto emptyDirs = traceDirTargets("", "", "", "");
-        CHECK(emptyDirs.size() == 52);
+        CHECK(emptyDirs.size() == 54);
         for (const std::string& d : emptyDirs) CHECK(d.rfind("\\\\", 0) != 0);
 
         const auto regTargets = traceRegistryTargets();
@@ -4205,7 +4205,7 @@ int main()
         CHECK(hasDir("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\D3DSCache"));
         CHECK(hasDir("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\Caches"));
         const auto emptyDirs = traceDirTargets("", "", "", "");
-        CHECK(emptyDirs.size() == 52);
+        CHECK(emptyDirs.size() == 54);
         for (const std::string& d : emptyDirs) CHECK(d.rfind("\\\\", 0) != 0);
 
         const auto regTargets = traceRegistryTargets();
@@ -4912,6 +4912,155 @@ int main()
             CHECK(hasCode(b, "onedrive-machine-guid-shape"));
             CHECK(hasCode(b, "onedrive-machine-guid-mismatch"));
         }
+    }
+
+    // 1.95: Xbox Live DeviceId, Xbox/Epic/Fortnite/CrashReportClient/OneDrive/
+    // Battle.net/Diagnosis traces and the SysWOW64 Cryptnet cache.
+    {
+        auto hasPath = [](const std::vector<std::string>& list, const std::string& path) {
+            return std::find(list.begin(), list.end(), path) != list.end();
+        };
+        CHECK(isXboxDeviceId("F900F3442EFBA1E9"));
+        CHECK(isXboxDeviceId("F000000000000000"));
+        CHECK(!isXboxDeviceId(""));
+        CHECK(!isXboxDeviceId("F900F3442EFBA1E"));
+        CHECK(!isXboxDeviceId("F900F3442EFBA1E99"));
+        CHECK(!isXboxDeviceId("f900f3442efba1e9"));
+        CHECK(!isXboxDeviceId("E900F3442EFBA1E9"));
+        CHECK(!isXboxDeviceId("F900F3442EFBA1EG"));
+        const std::string xbox = randomXboxDeviceId("F900F3442EFBA1E9");
+        CHECK(xbox.size() == 16);
+        CHECK(isXboxDeviceId(xbox));
+        CHECK(xbox != "F900F3442EFBA1E9");
+        CHECK(randomXboxDeviceId("not-an-xbox-id").empty());
+        CHECK(randomXboxDeviceId("").empty());
+
+        auto hasCode = [](const ConsistencyReport& report, const char* code) {
+            for (const ConsistencyFinding& f : report.findings) if (f.code == code) return true;
+            return false;
+        };
+        {
+            ConsistencyInput in;
+            in.entries.push_back(AuditEntry{ "registry XboxLive DeviceId", "F900F3442EFBA1E9", true });
+            const ConsistencyReport ok = consistencyCheck(in);
+            CHECK(ok.clean());
+            CHECK(ok.checks == 1);
+            in.entries.clear();
+            in.entries.push_back(AuditEntry{ "registry XboxLive DeviceId", "f900f3442efba1e9", true });
+            const ConsistencyReport bad = consistencyCheck(in);
+            CHECK(hasCode(bad, "xboxlive-deviceid-shape"));
+            CHECK(bad.issues == 1);
+        }
+
+        CHECK(epicDeviceIdCacheDirs("").empty());
+        CHECK(epicDeviceIdCacheDirs("Z:\\no-such-folder-195").empty());
+        CHECK(epicWebCacheDirs("").empty());
+        CHECK(epicWebCacheDirs("Z:\\no-such-folder-195").empty());
+        CHECK(xboxCacheDirs("").empty());
+        CHECK(xboxCacheDirs("C:\\short").empty());
+        CHECK(battleNetAgentLogDirs("").empty());
+        CHECK(battleNetAgentLogDirs("Z:\\no-such-folder-195").empty());
+        CHECK(diagnosisStoreFiles("").empty());
+        CHECK(diagnosisStoreFiles("Z:\\no-such-folder-195").empty());
+
+        const std::string root = dataDir() + "\\test195";
+        std::error_code ec;
+        std::filesystem::remove_all(std::filesystem::path(widen(root)), ec);
+        const std::string local = root + "\\local";
+        const std::string roaming = root + "\\roaming";
+        const std::string programData = root + "\\programData";
+        const std::string saved = local + "\\EpicGamesLauncher\\Saved";
+        std::filesystem::create_directories(std::filesystem::path(widen(saved + "\\DeviceIdCache")), ec);
+        std::filesystem::create_directories(std::filesystem::path(widen(saved + "\\DeviceIdCache_Old")), ec);
+        std::filesystem::create_directories(std::filesystem::path(widen(saved + "\\webcache_195")), ec);
+        std::filesystem::create_directories(std::filesystem::path(widen(saved + "\\Config\\CrashReportClient")), ec);
+        std::filesystem::create_directories(std::filesystem::path(widen(local + "\\EpicGamesLauncher\\HiddenWebhelperCache")), ec);
+        const auto epicDevice = epicDeviceIdCacheDirs(local);
+        CHECK(epicDevice.size() == 2);
+        CHECK(hasPath(epicDevice, saved + "\\DeviceIdCache"));
+        CHECK(hasPath(epicDevice, saved + "\\DeviceIdCache_Old"));
+        const auto epicWeb = epicWebCacheDirs(local);
+        CHECK(epicWeb.size() == 1);
+        CHECK(hasPath(epicWeb, saved + "\\webcache_195"));
+        const auto xboxDirs = xboxCacheDirs(local);
+        CHECK(hasPath(xboxDirs, local + "\\Packages\\Microsoft.GamingServices_8wekyb3d8bbwe\\LocalState\\EBWebView"));
+        CHECK(hasPath(xboxDirs, local + "\\Packages\\Microsoft.XboxGamingOverlay_8wekyb3d8bbwe\\AC"));
+        CHECK(hasPath(xboxDirs, local + "\\Packages\\Microsoft.GamingApp_8wekyb3d8bbwe\\AC"));
+        CHECK(std::find(xboxDirs.begin(), xboxDirs.end(),
+            local + "\\Packages\\Microsoft.GamingApp_8wekyb3d8bbwe\\LocalState\\EBWebView") == xboxDirs.end());
+
+        std::filesystem::create_directories(std::filesystem::path(widen(programData + "\\Battle.net\\Agent\\Logs")), ec);
+        std::filesystem::create_directories(std::filesystem::path(widen(programData + "\\Battle.net\\Agent\\Agent.1234\\Logs")), ec);
+        std::filesystem::create_directories(std::filesystem::path(widen(programData + "\\Battle.net\\Agent\\Agent.5678\\Data")), ec);
+        const auto battleLogs = battleNetAgentLogDirs(programData);
+        CHECK(battleLogs.size() == 2);
+        CHECK(hasPath(battleLogs, programData + "\\Battle.net\\Agent\\Logs"));
+        CHECK(hasPath(battleLogs, programData + "\\Battle.net\\Agent\\Agent.1234\\Logs"));
+
+        const std::string diagnosis = programData + "\\Microsoft\\Diagnosis";
+        std::filesystem::create_directories(std::filesystem::path(widen(diagnosis)), ec);
+        for (const char* name : { "EventStore.db", "EventStore.db-wal", "events00.rbs", "events11.rbs", "other.txt", "events99.dat" }) {
+            std::ofstream out(widen(diagnosis + "\\" + name), std::ios::binary | std::ios::trunc);
+            out << "x";
+        }
+        std::filesystem::create_directories(std::filesystem::path(widen(diagnosis + "\\events22.rbs")), ec);
+        const auto store = diagnosisStoreFiles(programData);
+        CHECK(store.size() == 4);
+        CHECK(hasPath(store, diagnosis + "\\EventStore.db"));
+        CHECK(hasPath(store, diagnosis + "\\EventStore.db-wal"));
+        CHECK(hasPath(store, diagnosis + "\\events00.rbs"));
+        CHECK(hasPath(store, diagnosis + "\\events11.rbs"));
+
+        const auto acDirs = antiCheatTraceDirs(local, roaming, programData);
+        CHECK(hasPath(acDirs, saved + "\\DeviceIdCache_Old"));
+        CHECK(hasPath(acDirs, saved + "\\webcache_195"));
+        CHECK(hasPath(acDirs, saved + "\\HardwareSurvey"));
+        CHECK(hasPath(acDirs, saved + "\\Config\\CrashReportClient"));
+        CHECK(hasPath(acDirs, local + "\\EpicGamesLauncher\\HiddenWebhelperCache"));
+        CHECK(hasPath(acDirs, local + "\\FortniteGame\\Saved\\Config\\CrashReportClient"));
+        CHECK(hasPath(acDirs, local + "\\CrashReportClient\\Saved\\Logs"));
+        CHECK(hasPath(acDirs, local + "\\Packages\\Microsoft.GamingServices_8wekyb3d8bbwe\\LocalState\\EBWebView"));
+        CHECK(hasPath(acDirs, local + "\\Packages\\Microsoft.XboxGamingOverlay_8wekyb3d8bbwe\\AC"));
+        CHECK(hasPath(acDirs, roaming + "\\EAAntiCheat.Installer.Tool"));
+        CHECK(hasPath(acDirs, programData + "\\eaanticheat\\Crashdumps"));
+        CHECK(hasPath(acDirs, programData + "\\Epic\\SocialBackendCache"));
+        CHECK(hasPath(acDirs, programData + "\\Microsoft\\XboxLive\\NSALCache"));
+
+        const auto dirs = traceDirTargets("C:\\Temp", "C:\\Users\\me\\AppData\\Local",
+            "C:\\Users\\me\\AppData\\Roaming", programData);
+        CHECK(hasPath(dirs, "C:\\Users\\me\\AppData\\Local\\Microsoft\\OneDrive\\logs"));
+        CHECK(hasPath(dirs, "C:\\Users\\me\\AppData\\Local\\Microsoft\\OneDrive\\setup\\logs"));
+        CHECK(hasPath(dirs, "C:\\Windows\\SysWOW64\\config\\systemprofile\\AppData\\LocalLow\\Microsoft\\CryptnetUrlCache"));
+        CHECK(hasPath(dirs, "C:\\Windows\\System32\\LogFiles\\CloudFiles"));
+        CHECK(hasPath(dirs, programData + "\\Battle.net\\Agent\\Logs"));
+        CHECK(hasPath(dirs, programData + "\\Battle.net\\Agent\\Agent.1234\\Logs"));
+
+        const auto launcher = launcherWebCacheDirs("C:\\Users\\me\\AppData\\Local", "C:\\Users\\me\\AppData\\Roaming");
+        CHECK(hasPath(launcher, "C:\\Users\\me\\AppData\\Local\\Battle.net\\Telemetry"));
+        CHECK(hasPath(launcher, "C:\\Users\\me\\AppData\\Roaming\\Battle.net\\Telemetry"));
+
+        const auto otherTrace = otherUserTraceDirs("D:\\Users\\bob");
+        CHECK(hasPath(otherTrace, "D:\\Users\\bob\\AppData\\Local\\EpicGamesLauncher\\Saved\\HardwareSurvey"));
+        CHECK(hasPath(otherTrace, "D:\\Users\\bob\\AppData\\Local\\FortniteGame\\Saved\\Config\\CrashReportClient"));
+        CHECK(hasPath(otherTrace, "D:\\Users\\bob\\AppData\\Local\\CrashReportClient\\Saved\\Logs"));
+        CHECK(hasPath(otherTrace, "D:\\Users\\bob\\AppData\\Local\\Packages\\Microsoft.GamingServices_8wekyb3d8bbwe\\LocalState\\EBWebView"));
+        CHECK(hasPath(otherTrace, "D:\\Users\\bob\\AppData\\Local\\Microsoft\\OneDrive\\setup\\logs"));
+
+        CHECK(auditIsUserMode("registry XboxLive DeviceId"));
+        CHECK(auditIsUserMode("trace Xbox caches"));
+        CHECK(auditIsUserMode("trace Epic caches"));
+        CHECK(auditIsUserMode("trace Epic device id cache"));
+        CHECK(auditIsUserMode("trace Fortnite config"));
+        CHECK(auditIsUserMode("trace CrashReportClient logs"));
+        CHECK(auditIsUserMode("trace OneDrive logs"));
+        CHECK(auditIsUserMode("trace Battle.net logs"));
+        CHECK(auditIsUserMode("trace Diagnosis store"));
+        CHECK(auditIsUserMode("trace EA AC crashes"));
+        CHECK(verifyDeviceClass("registry XboxLive DeviceId") == "registry");
+        CHECK(verifyDeviceClass("trace Xbox caches") == "other");
+        CHECK(verifyDeviceClass("trace Diagnosis store") == "other");
+
+        std::filesystem::remove_all(std::filesystem::path(widen(root)), ec);
     }
 
     restoreDataDir();

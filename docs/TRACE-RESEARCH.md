@@ -1,10 +1,158 @@
-# Trace research notes (round 24, version 1.94)
+# Trace research notes (round 25, version 1.95)
 
 Date: 2026-12-23
 
-This file lists the public sources read for the 1.84 to 1.94 trace cleanup
+This file lists the public sources read for the 1.84 to 1.95 trace cleanup
 rounds, what spectre now clears, and what is left out on purpose.
 All checks on this PC were read-only (key and folder counts only).
+
+## 1.95 round (round 25)
+
+Sources read for 1.95:
+
+- `VixenCleanerV2` `Cleaner/Traces/HWID.h`: OneDrive `UUID` / `UMID`,
+  `WppRecorder_TraceGuid`, `ClipSVC` `LastBiosKey`, `SoftwareProtectionPlatform`,
+  `DeveloperTools` deviceId, `ComputerHardwareIds`, `HwProfileGuid`,
+  `SusClientId`, TPM WMI `WindowsAIKHash`, `MSICache` and DiagTrack
+  `SettingsRequests`.
+- `jhon2f/fortnite-ac-reversal` docs/42 `hwid_fingerprinting.md`: EAC HWID
+  fields, `InstallDate` / `InstallTime` consistency, the registry watchlist
+  and EAC attestation.
+- `jlaiii/AC-Zero` (`ac-zero.py`): `%APPDATA%\EA\AC`,
+  `%APPDATA%\EAAntiCheat.Installer.Tool`, `%APPDATA%\Battle.net\Telemetry`,
+  `%LOCALAPPDATA%\DayZ\BattlEye` and the shared BattlEye / PUBG / Wellbia
+  folders.
+- `gmh5225/HWID-Full-Hwid-Spoofer-V6` `caches.cpp` and `main.cpp`: Epic
+  `Saved\HardwareSurvey\dxdiag.txt`, `Saved\webcache*`,
+  `Saved\Config\CrashReportClient`, `HiddenWebhelperCache`, Fortnite
+  `Saved\Config\CrashReportClient`, Epic `Saved\webcache_*`,
+  `SysWOW64\config\systemprofile\AppData\LocalLow\Microsoft\CryptnetUrlCache`,
+  `Packages\Microsoft.XboxGamingOverlay_8wekyb3d8bbwe\AC`,
+  `C:\ProgramData\Microsoft\XboxLive\NSALCache` and
+  `C:\ProgramData\Microsoft\Diagnosis\EventStore.db-wal`.
+- `gmh5225` permanent spoofer (`main_permanent.c`) and `syukranDev`
+  `hwid_magic.bat`: extra device caches and delete lists.
+- `morelli690/fortnite-ac-reversal-bypass` docs/10 and docs/11: Epic
+  `Saved\DeviceIdCache*`, `C:\ProgramData\Epic\SocialBackendCache`, Fortnite
+  `Saved\Config\CrashReportClient`, standalone `CrashReportClient\Saved\Logs`
+  and `C:\Windows\System32\LogFiles\EasyAntiCheat`.
+- Xbox device id docs and Microsoft account recovery notes: the Xbox Network
+  Device ID lives in `HKLM\SOFTWARE\Microsoft\XboxLive\DeviceId` (16 characters,
+  starts with F, uppercase hex) and a copy is in the GamingServices WebView
+  history under
+  `%LOCALAPPDATA%\Packages\Microsoft.GamingServices_8wekyb3d8bbwe\LocalState\EBWebView`.
+  `LastActiveUserTime` and Xbox auth tokens are not hardware ids.
+- EA forum thread 13894318 (Apex Legends moved to EA Javelin in Sep 2026):
+  EA Javelin crash dumps are in `C:\ProgramData\eaanticheat\Crashdumps`
+  (`PACKER_*.dmp` and `GameService_*.dmp`).
+- Epic Games and Unreal docs: `Saved\DeviceIdCache`, `Saved\HardwareSurvey`,
+  `Saved\Config\CrashReportClient` and the standalone `CrashReportClient`
+  logs under `%LOCALAPPDATA%\CrashReportClient\Saved\Logs`.
+- Kudu, CCleaner and winapp2 entries: OneDrive `logs` / `setup\logs` and
+  `C:\Windows\System32\LogFiles\CloudFiles` are safe logs; Battle.net Agent
+  logs live in `C:\ProgramData\Battle.net\Agent\Logs` and `Agent.*\Logs`;
+  `EventStore.db` and `events*.rbs` are the Windows Diagnosis telemetry store
+  and Windows makes them again.
+
+Read-only counts on this PC (2026-12-23):
+
+| Target | Files or entries on this PC |
+|---|---:|
+| `HKLM\SOFTWARE\Microsoft\XboxLive\DeviceId` | `F900F3442EFBA1E9` |
+| `C:\ProgramData\Microsoft\XboxLive\NSALCache` | 3 files, 19,700 bytes (`XboxLive` folder: 6 files, 26,091 bytes) |
+| `Microsoft.GamingServices` `LocalState\EBWebView` | 170 files, 20,295,955 bytes (WebView holds the Xbox device id copy) |
+| `Microsoft.GamingServices` `LocalState\Logs` / `LocalCache` / `AC` | 6 files 22,888 bytes / 1 file 195 bytes / 0 files |
+| `Microsoft.XboxGamingOverlay` `AC` / `LocalState\DiagOutputDir` | 12 files 101,313 bytes / 15 files 5,535,586 bytes |
+| `Microsoft.GamingApp` `AC` | 42 files, 77,799 bytes (`LocalState\EBWebView` 552 files 46.9 MB and `LocalCache` 39 files 23.0 MB were already covered) |
+| `C:\Windows\SysWOW64\config\systemprofile\AppData\LocalLow\Microsoft\CryptnetUrlCache` | 12 files, 6,546 bytes |
+| `C:\ProgramData\eaanticheat\Crashdumps` / `%APPDATA%\EAAntiCheat.Installer.Tool` | empty folder / missing on this PC |
+| `%LOCALAPPDATA%\FortniteGame\Saved\Config\CrashReportClient` | 7 files, 1,813 bytes |
+| `%LOCALAPPDATA%\CrashReportClient\Saved\Logs` | 71 files, 774,536 bytes |
+| `%LOCALAPPDATA%\EpicGamesLauncher` | missing on this PC (`DeviceIdCache*`, `webcache*`, `HardwareSurvey` and crash config are targets) |
+| `C:\ProgramData\Epic` | 623 files, 6,505,059 bytes (`EpicOnlineServices` program files, left out) |
+| `C:\ProgramData\Battle.net\Agent` logs | 24 files, 8,681,457 bytes (`Agent\Logs` 1, `Agent.9700\Logs` 14, `Agent.9824\Logs` 9; the Agent binaries are left alone) |
+| `%LOCALAPPDATA%\Microsoft\OneDrive\setup\logs` / `logs` | 1 file 10,344 bytes / missing |
+| `C:\Windows\System32\LogFiles\CloudFiles` | 1 file, 4,096 bytes (`CldFlt0.etl`) |
+| `C:\ProgramData\Microsoft\Diagnosis` top-level store | 5 files, 33,726,463 bytes (32 MB): `EventStore.db` 172,032, `events00.rbs` 25,165,824, `events01.rbs` 6,375,342, `events10.rbs` 503,316, `events11.rbs` 1,509,949; all unlocked, DiagTrack stopped |
+| `--audit` | entries 200, present 157, missing 43, user-mode 191, hardware 9, realism 72/100; `trace Xbox caches` 249 files, `trace Epic caches` / `trace Epic device id cache` / `trace EA AC crashes` not set, `trace Fortnite config` 7 files, `trace CrashReportClient logs` 71 files, `trace OneDrive logs` 2 files, `trace Battle.net logs` 24 files, `trace Diagnosis store` 5 files 32 MB, `trace Cryptnet cache` 1,170 files, `trace EA AC cache` 4 files |
+| `--consistency` | 46 checks, 5 issues, 2 notes (`xboxlive-deviceid-shape` passes) |
+| `--clean --dry-run --only anticheat` | 637 files (was 310) and 13 EAC registry entries |
+| `--clean --dry-run --only files` | 92,690 files |
+| `--clean --dry-run --only caches` | 38,656 files (was 38,062) |
+| `--clean --dry-run` | 131,257 files |
+
+What 1.95 adds:
+
+- `--spoof` rotates `HKLM\SOFTWARE\Microsoft\XboxLive\DeviceId` (F + 15
+  uppercase hex digits). Missing or different shapes are skipped and
+  reported. `--list` shows `XboxLive DeviceId`; `--audit` adds
+  `registry XboxLive DeviceId`; `--consistency` adds
+  `xboxlive-deviceid-shape`; `--restore` writes the old value back.
+- `--clean` and `--traces` clear the Xbox package caches (GamingServices,
+  Xbox Game Bar overlay, Xbox app `AC`) and `ProgramData\Microsoft\XboxLive\NSALCache`.
+  `--audit` adds `trace Xbox caches`.
+- `--clean` and `--traces` clear Epic `Saved\DeviceIdCache*` (fixes a real
+  gap: `--audit` listed `DeviceIdCache` but the cleaner did not include it),
+  Epic `Saved\webcache*`, `Saved\HardwareSurvey`,
+  `Saved\Config\CrashReportClient`, `HiddenWebhelperCache`,
+  `ProgramData\Epic\SocialBackendCache`, Fortnite
+  `Saved\Config\CrashReportClient` and standalone
+  `%LOCALAPPDATA%\CrashReportClient\Saved\Logs`. `--audit` adds
+  `trace Epic caches`, `trace Fortnite config` and
+  `trace CrashReportClient logs`; `trace Epic device id cache` uses the scan.
+- `--clean`, `--traces` and `--clean --only anticheat` clear
+  `ProgramData\eaanticheat\Crashdumps` and `%APPDATA%\EAAntiCheat.Installer.Tool`.
+  `--audit` adds `trace EA AC crashes` and counts the installer tool in
+  `trace EA AC cache`.
+- `--clean` and `--traces` clear OneDrive `logs` / `setup\logs`,
+  `C:\Windows\System32\LogFiles\CloudFiles`, Battle.net Agent logs under
+  `ProgramData\Battle.net\Agent` (`Logs` and `Agent.*\Logs`),
+  `%APPDATA%\Battle.net\Telemetry`, `%LOCALAPPDATA%\Battle.net\Telemetry` and
+  the top-level Windows Diagnosis store files (`EventStore.db*`, `events*.rbs`).
+  `--audit` adds `trace OneDrive logs`, `trace Battle.net logs` and
+  `trace Diagnosis store`.
+- `--clean` and `--traces` clear the SysWOW64 `CryptnetUrlCache` too; the scan
+  now includes it and `trace Cryptnet cache` counts all five profiles.
+- `--all-users` also covers the new Epic, Xbox, CrashReportClient and OneDrive
+  folders of other profiles. `--help` and the GUI demo log list the new items.
+- `cleanLauncherCaches` now finds all Fortnite `Saved\webcache*` folders,
+  Epic `webcache*` folders and `DeviceIdCache*` folders by scan.
+
+What 1.95 leaves out on purpose:
+
+- `C:\ProgramData\Epic\EpicOnlineServices` and `EpicOnlineServicesShared`:
+  EOS program and service files (623 files, 6.2 MB), not traces.
+- Xbox `Auth` folders and tokens (`ProgramData\Microsoft\XboxLive\Auth`,
+  `Microsoft.GamingServices\LocalState\Auth`, Xbox credential tokens),
+  `HTCache.dat` and the Xbox app user databases (`ThirdPartyLibraries`,
+  `CustomLibraryManagement`, `NotificationCache`): sign-in state and user
+  data, not hardware ids.
+- `LastActiveUserTime` under `HKLM\SOFTWARE\Microsoft\XboxLive`: user activity
+  time, not a hardware id.
+- Windows Diagnosis `AggregatorStorage`, `ScenariosSqlStore`, `TenantStorage`
+  and `DownloadedSettings`: settings and stores, not the top-level event store.
+- OneDrive `HostNameCollection`, `UserDomainCollection`,
+  `UserNameCollection`: user and session hints that can change the OneDrive
+  sign-in state. Service profile OneDrive log folders were missing on this PC.
+- Battle.net `Agent.9700` / `Agent.9824` binaries, `data`, `Setup` and
+  `Uninstaller`: program files; only the Agent logs are cleared.
+- SMBIOS type 4 serial / asset / part: WMI shows `Unknown` placeholders on
+  this PC, not a unique id.
+- Fortnite `Saved\Config\WindowsClient`, `PersistentDownloadDir`, `Cloud`,
+  `Demos`, `LMS` and `AnalyticsLocalDB.json`: user game data (same as 1.94).
+- Same as 1.84 to 1.94: shadow copies, Credential Manager tokens, the WMI
+  repository, the Windows Search index, SYSTEM.LOG1/2, pagefile, hiberfil,
+  swapfile, Windows.old, Appraiser, TelemetryController, Orchestrator,
+  AppRepository, UserChoice, OpenWithProgids, Search settings, GameDVR
+  settings, TPM quote key, EAC service settings and the `Security` blob, ReFS
+  volume serial, removable drive volume serials, `SleepStudy`,
+  `StartupApproved`, `BackgroundAccessApplications`, `MountedDevices`,
+  `DeviceContainers`, `DeviceClasses`, `PendingFileRenameOperations`,
+  `Enum\DISPLAY`, `Enum\STORAGE\VolumeSnapshot`, `Enum\PCI`, `Enum\ACPI`,
+  `Enum\ROOT`, browser cookies and history,
+  `%LOCALAPPDATA%\Microsoft\Windows\Clipboard`, `WppRecorder_TraceGuid`,
+  `ClipSVC` `LastBiosKey` (activation), `DevQuery` UUID, Direct3D `WHQLClass`
+  and `SoftwareProtectionPlatform` values.
 
 ## 1.94 round (round 24)
 
