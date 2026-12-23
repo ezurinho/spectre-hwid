@@ -138,6 +138,24 @@ ConsistencyReport consistencyCheck(const ConsistencyInput& input)
         }
     }
 
+    // 1.76: InstallTime (FILETIME) and InstallDate (epoch) must point at the
+    // same second. EAC's env_worker compares them.
+    if (input.installDateEpoch > 0 && input.installTimeEpoch > 0) {
+        ++report.checks;
+        if (input.installTimeEpoch != input.installDateEpoch)
+            issue("install-time-mismatch", "InstallTime does not match InstallDate");
+    }
+
+    // 1.76: WinSqmFirstSessionStartTime is the first SQM session, minutes
+    // before the install time. A spoofed InstallDate without it leaves the
+    // real date behind.
+    if (input.installTimeEpoch > 0 && input.sqmFirstSessionEpoch > 0) {
+        ++report.checks;
+        const uint32_t sqm = input.sqmFirstSessionEpoch;
+        if (sqm > input.installTimeEpoch || input.installTimeEpoch - sqm > 86400u)
+            issue("sqm-first-session-mismatch", "WinSqmFirstSessionStartTime is not near the install time");
+    }
+
     const std::string smbiosUuid = entryValue(input.entries, "smbios System UUID");
     if (!smbiosUuid.empty()) {
         ++report.checks;
@@ -238,6 +256,32 @@ ConsistencyInput collectConsistencyInput()
     localtime_s(&local, &now);
     input.nowYear = local.tm_year + 1900;
     input.nowEpoch = static_cast<uint32_t>(now);
+
+    // 1.76: install-time stamps read straight from the registry.
+    {
+        const wchar_t* kCurrentVersion = L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
+        const wchar_t* kSqmClient = L"SOFTWARE\\Microsoft\\SQMClient";
+        DWORD type = 0;
+        std::vector<uint8_t> raw;
+        if (regRead(HKEY_LOCAL_MACHINE, kCurrentVersion, L"InstallDate", type, raw)
+            && type == REG_DWORD && raw.size() == 4) {
+            std::memcpy(&input.installDateEpoch, raw.data(), sizeof(input.installDateEpoch));
+        }
+        raw.clear();
+        if (regRead(HKEY_LOCAL_MACHINE, kCurrentVersion, L"InstallTime", type, raw)
+            && type == REG_QWORD && raw.size() == 8) {
+            uint64_t ft = 0;
+            std::memcpy(&ft, raw.data(), sizeof(ft));
+            input.installTimeEpoch = filetimeToEpoch(ft);
+        }
+        raw.clear();
+        if (regRead(HKEY_LOCAL_MACHINE, kSqmClient, L"WinSqmFirstSessionStartTime", type, raw)
+            && type == REG_QWORD && raw.size() == 8) {
+            uint64_t ft = 0;
+            std::memcpy(&ft, raw.data(), sizeof(ft));
+            input.sqmFirstSessionEpoch = filetimeToEpoch(ft);
+        }
+    }
 
     const wchar_t* kSystemInformation = L"SYSTEM\\CurrentControlSet\\Control\\SystemInformation";
     const wchar_t* kTcpip = L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters";

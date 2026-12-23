@@ -169,6 +169,9 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
 
     // 1.74: Windows InstallDate (REG_DWORD epoch). Some fingerprinters use it
     // as a weak machine id. Keep it in the past and after the original install.
+    // 1.76: InstallTime (REG_QWORD FILETIME) and the other install-time stamps
+    // (SQM first session, NIC install time, IE install date) move with it, so
+    // the dates stay consistent with each other.
     {
         DWORD type = 0;
         std::vector<uint8_t> raw;
@@ -188,6 +191,109 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
                 report.applied.push_back("registry InstallDate -> " + formatEpochDate(next));
             else
                 report.failed.push_back("registry InstallDate: " + winError());
+
+            uint64_t oldInstallTime = 0;
+            bool haveOldInstallTime = false;
+            {
+                DWORD t = 0;
+                std::vector<uint8_t> ft;
+                if (regRead(HKEY_LOCAL_MACHINE, kCurrentVersion, L"InstallTime", t, ft)
+                    && t == REG_QWORD && ft.size() == 8) {
+                    std::memcpy(&oldInstallTime, ft.data(), sizeof(oldInstallTime));
+                    haveOldInstallTime = oldInstallTime > 0;
+                }
+            }
+            int64_t delta = 0;
+            bool haveDelta = false;
+            if (haveOldInstallTime) {
+                const uint64_t newFt = installTimeForDate(next, oldInstallTime);
+                std::vector<uint8_t> ftBytes(8, 0);
+                std::memcpy(ftBytes.data(), &newFt, sizeof(newFt));
+                if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kCurrentVersion, L"InstallTime", REG_QWORD, ftBytes, opt.dryRun))
+                    report.applied.push_back("registry InstallTime -> " + formatFiletimeDate(newFt));
+                else
+                    report.failed.push_back("registry InstallTime: " + winError());
+                delta = static_cast<int64_t>(newFt - oldInstallTime);
+                haveDelta = delta != 0;
+            } else {
+                report.skipped.push_back("InstallTime: not present");
+                if (original > 0 && original <= now) {
+                    delta = static_cast<int64_t>(next - original) * 10000000LL;
+                    haveDelta = delta != 0;
+                }
+            }
+            if (haveDelta) {
+                // SQM first session start (FILETIME QWORD).
+                {
+                    DWORD t = 0;
+                    std::vector<uint8_t> v;
+                    if (regRead(HKEY_LOCAL_MACHINE, kSqmClient, L"WinSqmFirstSessionStartTime", t, v)
+                        && t == REG_QWORD && v.size() == 8) {
+                        uint64_t old = 0;
+                        std::memcpy(&old, v.data(), sizeof(old));
+                        const uint64_t shifted = shiftFiletime(old, delta);
+                        if (shifted != 0 && shifted != old) {
+                            std::vector<uint8_t> out(8, 0);
+                            std::memcpy(out.data(), &shifted, sizeof(shifted));
+                            if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kSqmClient,
+                                    L"WinSqmFirstSessionStartTime", REG_QWORD, out, opt.dryRun))
+                                report.applied.push_back("registry WinSqmFirstSessionStartTime -> " + formatFiletimeDate(shifted));
+                            else
+                                report.failed.push_back("registry WinSqmFirstSessionStartTime: " + winError());
+                        }
+                    }
+                }
+                // NIC install timestamps (FILETIME QWORD per NIC class key).
+                {
+                    int shifted = 0;
+                    for (const std::wstring& sub : regSubkeys(HKEY_LOCAL_MACHINE, kNetClass)) {
+                        if (sub.size() != 4) continue;
+                        bool digits = true;
+                        for (wchar_t c : sub) if (c < L'0' || c > L'9') digits = false;
+                        if (!digits) continue;
+                        const std::wstring path = std::wstring(kNetClass) + L"\\" + sub;
+                        DWORD t = 0;
+                        std::vector<uint8_t> v;
+                        if (!regRead(HKEY_LOCAL_MACHINE, path, L"NetworkInterfaceInstallTimestamp", t, v)
+                            || t != REG_QWORD || v.size() != 8) continue;
+                        uint64_t old = 0;
+                        std::memcpy(&old, v.data(), sizeof(old));
+                        const uint64_t nextFt = shiftFiletime(old, delta);
+                        if (nextFt == 0 || nextFt == old) continue;
+                        std::vector<uint8_t> out(8, 0);
+                        std::memcpy(out.data(), &nextFt, sizeof(nextFt));
+                        if (writeRegValue(backup, HKEY_LOCAL_MACHINE, path,
+                                L"NetworkInterfaceInstallTimestamp", REG_QWORD, out, opt.dryRun))
+                            ++shifted;
+                        else
+                            report.failed.push_back("registry NetworkInterfaceInstallTimestamp: " + winError());
+                    }
+                    if (shifted > 0)
+                        report.applied.push_back("registry NetworkInterfaceInstallTimestamp -> "
+                            + std::to_string(shifted) + " adapter(s)");
+                }
+                // IE install date (REG_BINARY 8-byte FILETIME).
+                {
+                    const wchar_t* kIeMigration = L"SOFTWARE\\Microsoft\\Internet Explorer\\Migration";
+                    DWORD t = 0;
+                    std::vector<uint8_t> v;
+                    if (regRead(HKEY_LOCAL_MACHINE, kIeMigration, L"IE Installed Date", t, v)
+                        && t == REG_BINARY && v.size() == 8) {
+                        uint64_t old = 0;
+                        std::memcpy(&old, v.data(), sizeof(old));
+                        const uint64_t nextFt = shiftFiletime(old, delta);
+                        if (nextFt != 0 && nextFt != old) {
+                            std::vector<uint8_t> out(8, 0);
+                            std::memcpy(out.data(), &nextFt, sizeof(nextFt));
+                            if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kIeMigration,
+                                    L"IE Installed Date", REG_BINARY, out, opt.dryRun))
+                                report.applied.push_back("registry IE Installed Date -> " + formatFiletimeDate(nextFt));
+                            else
+                                report.failed.push_back("registry IE Installed Date: " + winError());
+                        }
+                    }
+                }
+            }
         } else {
             report.skipped.push_back("InstallDate: not present");
         }
@@ -1250,6 +1356,18 @@ void printIdentifiers()
     }
     {
         DWORD type = 0;
+        std::vector<uint8_t> raw;
+        if (regRead(HKEY_LOCAL_MACHINE, kCurrentVersion, L"InstallTime", type, raw)
+            && type == REG_QWORD && raw.size() == 8) {
+            uint64_t ft = 0;
+            std::memcpy(&ft, raw.data(), sizeof(ft));
+            std::printf("  %-20s: %s\n", "InstallTime", formatFiletimeDate(ft).c_str());
+        } else {
+            std::printf("  %-20s: (not set)\n", "InstallTime");
+        }
+    }
+    {
+        DWORD type = 0;
         std::vector<uint8_t> key;
         if (regRead(HKEY_LOCAL_MACHINE, kCurrentVersion, L"DigitalProductId", type, key) && !key.empty())
             std::printf("  %-20s: present (%zu bytes)\n", "DigitalProductId", key.size());
@@ -1409,6 +1527,29 @@ std::vector<AuditEntry> collectAudit()
             addAuditEntry(out, "registry InstallDate", formatEpochDate(epoch));
         } else {
             addAuditEntry(out, "registry InstallDate", "");
+        }
+    }
+    // 1.76: InstallTime (FILETIME) and the SQM first session time must agree
+    // with InstallDate.
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> raw;
+        if (regRead(HKEY_LOCAL_MACHINE, kCurrentVersion, L"InstallTime", type, raw)
+            && type == REG_QWORD && raw.size() == 8) {
+            uint64_t ft = 0;
+            std::memcpy(&ft, raw.data(), sizeof(ft));
+            addAuditEntry(out, "registry InstallTime", formatFiletimeDate(ft));
+        } else {
+            addAuditEntry(out, "registry InstallTime", "");
+        }
+        raw.clear();
+        if (regRead(HKEY_LOCAL_MACHINE, kSqmClient, L"WinSqmFirstSessionStartTime", type, raw)
+            && type == REG_QWORD && raw.size() == 8) {
+            uint64_t ft = 0;
+            std::memcpy(&ft, raw.data(), sizeof(ft));
+            addAuditEntry(out, "registry SQM FirstSession", formatFiletimeDate(ft));
+        } else {
+            addAuditEntry(out, "registry SQM FirstSession", "");
         }
     }
     {

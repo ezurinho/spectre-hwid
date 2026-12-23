@@ -1460,7 +1460,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.75");
+    CHECK(std::string(versionString()) == "1.76");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -2913,6 +2913,59 @@ int main()
         const ConsistencyReport biosBadReport = consistencyCheck(biosBad);
         CHECK(!biosBadReport.clean());
         CHECK(hasCode(biosBadReport, "bios-date-mismatch"));
+    }
+
+    // 1.76: InstallTime and the other install-time stamps.
+    {
+        const uint64_t realFt = 134368535395871817ULL; // 2026-10-19 03:18:59.5871817 UTC
+        CHECK(filetimeToEpoch(realFt) == 1792379939u);
+        CHECK(filetimeToEpoch(0) == 0);
+        CHECK(filetimeToEpoch(12345) == 0);
+        CHECK(filetimeToEpoch(11644473600ULL * 10000000ULL) == 0);
+        CHECK(installTimeForDate(1792379939u, realFt) == realFt);
+        CHECK(installTimeForDate(1700000000u, 0) == (1700000000ULL + 11644473600ULL) * 10000000ULL);
+        CHECK(installTimeForDate(1700000000u, 1234567ULL)
+            == (1700000000ULL + 11644473600ULL) * 10000000ULL + 1234567ULL);
+        CHECK(filetimeToEpoch(installTimeForDate(1700000000u, realFt)) == 1700000000u);
+        CHECK(shiftFiletime(realFt, 10000000LL) == realFt + 10000000ULL);
+        CHECK(shiftFiletime(realFt, -10000000LL) == realFt - 10000000ULL);
+        CHECK(shiftFiletime(0, 10000000LL) == 0);
+        CHECK(shiftFiletime(100, -200) == 0);
+        CHECK(shiftFiletime(200, -100) == 100);
+        CHECK(formatFiletimeDate(realFt) == "2026-10-19 03:18:59");
+        CHECK(formatFiletimeDate(0).empty());
+        CHECK(formatFiletimeDate(12345).empty());
+
+        auto hasCode = [](const ConsistencyReport& report, const char* code) {
+            for (const ConsistencyFinding& f : report.findings) if (f.code == code) return true;
+            return false;
+        };
+        ConsistencyInput base;
+        base.nowYear = 2026;
+        base.entries.push_back(AuditEntry{ "registry InstallDate", "2026-10-19", true });
+        base.installDateEpoch = 1792379939u;
+        base.installTimeEpoch = 1792379939u;
+        base.sqmFirstSessionEpoch = 1792379829u; // 110 s before
+        const ConsistencyReport okReport = consistencyCheck(base);
+        CHECK(okReport.clean());
+        CHECK(okReport.issues == 0);
+        ConsistencyInput badTime = base;
+        badTime.installTimeEpoch = 1792379938u;
+        const ConsistencyReport badTimeReport = consistencyCheck(badTime);
+        CHECK(!badTimeReport.clean());
+        CHECK(hasCode(badTimeReport, "install-time-mismatch"));
+        ConsistencyInput badSqm = base;
+        badSqm.sqmFirstSessionEpoch = 1792379939u - 86400u * 30u;
+        const ConsistencyReport badSqmReport = consistencyCheck(badSqm);
+        CHECK(!badSqmReport.clean());
+        CHECK(hasCode(badSqmReport, "sqm-first-session-mismatch"));
+        ConsistencyInput futureSqm = base;
+        futureSqm.sqmFirstSessionEpoch = 1792379939u + 60u;
+        CHECK(hasCode(consistencyCheck(futureSqm), "sqm-first-session-mismatch"));
+        ConsistencyInput noTime = base;
+        noTime.installTimeEpoch = 0;
+        noTime.sqmFirstSessionEpoch = 0;
+        CHECK(consistencyCheck(noTime).clean());
     }
 
     restoreDataDir();

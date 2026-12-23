@@ -31,6 +31,9 @@ struct ConsistencyInput {
     std::string activeComputerName; // 1.74: ActiveComputerName value (boot-time name)
     int nowYear = 2026;
     uint32_t nowEpoch = 0; // 1.74: current epoch seconds (0 = skip future checks)
+    uint32_t installDateEpoch = 0; // 1.76: InstallDate raw epoch (0 = skip)
+    uint32_t installTimeEpoch = 0; // 1.76: InstallTime as epoch seconds (0 = skip)
+    uint32_t sqmFirstSessionEpoch = 0; // 1.76: WinSqmFirstSessionStartTime as epoch seconds (0 = skip)
 };
 
 struct ConsistencyFinding {
