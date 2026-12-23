@@ -107,6 +107,23 @@ std::string randomDiskSerialLike(const std::string& original);
 // the digits with newSerial (same length and case). False when the page does
 // not have that shape. Pure, tested.
 bool patchDeviceIdentifierPage(std::vector<uint8_t>& page, const std::string& newSerial);
+// 1.81: plain GUID with the same version and variant nibble as the original
+// (DeveloperTools\HardwareCache Uuid is a v1 UUID). Empty when the text is
+// not a plain GUID. Pure, tested.
+std::string randomUuidLike(const std::string& original);
+// 1.81: random text with the same length and character classes: hex stays
+// hex (same case), digits stay digits, letters stay letters, other chars
+// (dashes, braces) stay. Used for the WAT MachineId. Pure, tested.
+std::string randomTextLike(const std::string& original);
+// 1.81: WAT MachineId shape: non-empty text with only letters, digits and
+// - _ { } characters. Pure, tested.
+bool isMachineIdShape(const std::string& text);
+// 1.81: MachineGuid.txt file text: UTF-16LE "{GUID}". Returns the GUID text
+// (braced, as written) or empty when the bytes do not have that shape. Pure, tested.
+std::string parseMachineGuidFile(const std::vector<uint8_t>& bytes);
+// 1.81: bytes for MachineGuid.txt from a plain GUID (braced uppercase,
+// UTF-16LE, no newline). Empty when the GUID is not plain hex. Pure, tested.
+std::vector<uint8_t> machineGuidFileBytes(const std::string& plainGuid);
 // 1.70: random CHID in the real Windows shape: uppercase UUID v5 in braces.
 std::string randomChid();
 // 1.70: count entries in a REG_MULTI_SZ ComputerHardwareIds value. Empty or

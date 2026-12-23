@@ -1,8 +1,35 @@
 # spectre
 
-[![Download spectre 1.80](https://img.shields.io/badge/Download-v1.80-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.81](https://img.shields.io/badge/Download-v1.81-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.81 changes
+
+- **HardwareCache ids.** Windows Developer Tools keeps a cache under
+  `HKCU\SOFTWARE\Microsoft\DeveloperTools\HardwareCache` with the disk serial
+  (`HardDriveSerialNumber`), a `MachineGuid` and a `Uuid`. `--spoof` now changes all three
+  when they exist: the serial keeps its groups and case, the GUIDs keep their shape (the
+  `Uuid` keeps its version and variant nibble). Backed up and restored like the other values.
+- **MachineGuid.txt.** `C:\Windows\System32\restore\MachineGuid.txt` keeps a copy of the
+  MachineGuid from setup (UTF-16LE `{GUID}`). `--spoof` writes the same new MachineGuid there
+  (braced uppercase) so the file matches the registry. The backup file has a new `files` list
+  with the original bytes, and `--restore` writes them back.
+- **WAT MachineId.** `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows Activation
+  Technologies\AdminObject\Store\MachineId` (EAC reads it) gets new text with the same length
+  and character classes. Only when the value exists (Windows 10 and older builds).
+- **Trace cleanup.** `--clean` and `--traces` now also clear:
+  - the Compatibility Assistant store (`AppCompatFlags\Compatibility Assistant\Store`, one
+    value per program the user ran);
+  - ShimCache (`Session Manager\AppCompatCache\AppCompatCache`, Windows rebuilds it at boot);
+  - the NTFS USN change journal on the system volume (Windows recreates it).
+- **Audit, list and consistency.** `--audit` shows `registry HardwareCache disk serial`,
+  `registry HardwareCache MachineGuid`, `registry HardwareCache Uuid`, `registry WAT MachineId`
+  and `file MachineGuid.txt`. `--list` shows `HWCache disk serial`, `HWCache MachineGuid`,
+  `HWCache Uuid`, `WAT MachineId` and `MachineGuid.txt`. `--consistency` has new checks
+  `hwcache-disk-serial-shape`, `hwcache-guid-shape`, `wat-machine-id-shape`,
+  `machine-guid-file-shape` and `machine-guid-file-mismatch`.
+- **Tests.** 2740 checks, 0 failures. Renders at docs/renders/spectre-1.81-*.png.
 
 ## What 1.80 changes
 
@@ -878,6 +905,9 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 | Disk serial cache | `HKLM\HARDWARE\DEVICEMAP\Scsi\Scsi Port <n>\Scsi Bus <n>\Target Id <n>\Logical Unit Id <n>` | `SerialNumber` gets new hex digits with the same groups and case (`0025_3856_3190_CA9F.`); `DeviceIdentifierPage` (`eui.` + the same digits) follows, header kept; volatile cache, best effort |
 | BIOS date caches | `HKLM\HARDWARE\DESCRIPTION\System\BIOS\BIOSReleaseDate`, `HKLM\SYSTEM\HardwareConfig\Current\BIOSReleaseDate` | same new date as the registry `BIOSReleaseDate` and the SMBIOS type 0 string |
 | HardwareConfig GUID | `HKLM\SYSTEM\HardwareConfig\{GUID}` + `LastConfig` | profile key copied to a new GUID, old key removed, `LastConfig` moved; `--restore` moves the key back |
+| HardwareCache ids | `HKCU\SOFTWARE\Microsoft\DeveloperTools\HardwareCache` | `HardDriveSerialNumber` gets new hex digits (same groups and case); `MachineGuid` and `Uuid` get new GUIDs (same shape, version and variant nibble kept) |
+| MachineGuid.txt | `C:\Windows\System32\restore\MachineGuid.txt` | same new MachineGuid as the registry, braced uppercase UTF-16LE; original bytes saved in the backup `files` list |
+| WAT MachineId | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows Activation Technologies\AdminObject\Store\MachineId` | new text with the same length and character classes, when the value exists |
 | Monitor EDID serial | `HKLM\SYSTEM\CurrentControlSet\Enum\DISPLAY\*\*\Device Parameters\EDID` | new numeric serial (`0x0C..0x0F`) and `0xFF` serial text (same shape), base block checksum fixed; timings and model stay |
 | `SusClientId` / `SusClientIdValidation` | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate` | new GUID when the value exists |
 | SMBIOS UUID | `HKLM\SYSTEM\CurrentControlSet\Services\mssmbios\Data\SMBiosData` | 16-byte version-4 UUID in place, SMBIOS byte order |
@@ -945,7 +975,7 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.80** (disk serial cache, BIOS date caches, HardwareConfig GUID, consistency checks). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.81** (HardwareCache ids, MachineGuid.txt, WAT MachineId, trace cleanup, consistency checks). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 0/1/2/3/4/11/17), the validator,
   audit helpers, the HTML report, the auto-rotate task XML, the restore preview, the system
   volume guard, the CHID count parser, the hostname shape, UUID v4/v5 shape and vectors, MAC OUI
@@ -954,4 +984,4 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   against a throwaway `SPECTRE_DATA_DIR` under `%TEMP%`.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
 - Release assets are built by `.github/workflows/release.yml` on every `v*` tag: `spectre.exe`, `SHA256SUMS.txt` and the signed `SHA256SUMS.txt.sig`. The root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe`).
-- Test count: `build\spectre-tests.exe` prints `2661 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `2740 checks, 0 failures`.

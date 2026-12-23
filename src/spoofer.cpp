@@ -134,6 +134,65 @@ std::string macWithColons(const std::string& hex)
     return out;
 }
 
+// 1.81: C:\Windows\System32\restore\MachineGuid.txt keeps a copy of the
+// MachineGuid from setup.
+std::wstring machineGuidFilePath()
+{
+    wchar_t dir[MAX_PATH]{};
+    const UINT n = GetWindowsDirectoryW(dir, MAX_PATH);
+    std::wstring path = n ? std::wstring(dir, n) : std::wstring(L"C:\\Windows");
+    path += L"\\System32\\restore\\MachineGuid.txt";
+    return path;
+}
+
+bool readFileBytes(const std::wstring& path, std::vector<uint8_t>& bytes)
+{
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    return true;
+}
+
+bool writeFileBytes(const std::wstring& path, const std::vector<uint8_t>& bytes)
+{
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    out.flush();
+    return out.good();
+}
+
+// 1.81: deletes the NTFS USN change journal on one volume (file activity
+// history that anti-cheat scanners read). Windows recreates it. dryRun only
+// checks that a journal exists. Returns false with error "no journal" when
+// the volume has no active journal.
+bool deleteUsnJournal(wchar_t letter, bool dryRun, std::string& error)
+{
+    const std::wstring volume = std::wstring(L"\\\\.\\") + letter + L":";
+    HANDLE handle = CreateFileW(volume.c_str(), dryRun ? GENERIC_READ : (GENERIC_READ | GENERIC_WRITE),
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        error = winError();
+        return false;
+    }
+    USN_JOURNAL_DATA_V0 journal{};
+    DWORD bytes = 0;
+    const bool active = DeviceIoControl(handle, FSCTL_QUERY_USN_JOURNAL, nullptr, 0,
+        &journal, sizeof(journal), &bytes, nullptr) != FALSE;
+    if (dryRun || !active) {
+        CloseHandle(handle);
+        if (!active) { error = "no journal"; return false; }
+        return true;
+    }
+    DELETE_USN_JOURNAL_DATA del{};
+    del.UsnJournalID = journal.UsnJournalID;
+    del.DeleteFlags = USN_DELETE_FLAG_DELETE;
+    const bool ok = DeviceIoControl(handle, FSCTL_DELETE_USN_JOURNAL, &del, sizeof(del), nullptr, 0, &bytes, nullptr) != FALSE;
+    if (!ok) error = winError();
+    CloseHandle(handle);
+    return ok;
+}
+
 void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& report,
     const std::string& biosDate)
 {
@@ -155,8 +214,10 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
     // HwProfileGuid and SQM MachineId keep braces. DigitalProductId is left
     // alone by default because rewriting it can break activation; it is only
     // (still) backed up when present.
+    // 1.81: the new MachineGuid is also written to MachineGuid.txt below.
+    const std::string newMachineGuid = randomGuidPlain();
     const std::vector<Entry> entries = {
-        textEntry(kCryptography, L"MachineGuid", randomGuidPlain(), false),
+        textEntry(kCryptography, L"MachineGuid", newMachineGuid, false),
         textEntry(kHwProfiles, L"HwProfileGuid", randomGuid(), false),
         textEntry(kCurrentVersion, L"ProductId", randomProductId(), false),
         textEntry(kSqmClient, L"MachineId", randomGuid(), false),
@@ -428,6 +489,89 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
             }
         } else {
             report.skipped.push_back("HardwareConfig GUID: not present");
+        }
+    }
+    // 1.81: DeveloperTools\HardwareCache (HKCU). Windows Developer Tools
+    // caches the disk serial, the MachineGuid and a UUID here. Anti-cheat
+    // scanners read it, so it must follow the new values.
+    {
+        const wchar_t* kHardwareCache = L"SOFTWARE\\Microsoft\\DeveloperTools\\HardwareCache";
+        int changed = 0;
+        std::wstring value;
+        if (regReadString(HKEY_CURRENT_USER, kHardwareCache, L"HardDriveSerialNumber", value)) {
+            const std::string next = randomDiskSerialLike(utf8(value));
+            if (!next.empty()) {
+                if (writeRegValue(backup, HKEY_CURRENT_USER, kHardwareCache, L"HardDriveSerialNumber", REG_SZ,
+                        stringBytes(widen(next)), opt.dryRun))
+                    ++changed;
+                else
+                    report.failed.push_back("registry HardwareCache disk serial: " + winError());
+            }
+        }
+        if (regReadString(HKEY_CURRENT_USER, kHardwareCache, L"MachineGuid", value)) {
+            const std::string next = randomGuidLike(utf8(value));
+            if (!next.empty()) {
+                if (writeRegValue(backup, HKEY_CURRENT_USER, kHardwareCache, L"MachineGuid", REG_SZ,
+                        stringBytes(widen(next)), opt.dryRun))
+                    ++changed;
+                else
+                    report.failed.push_back("registry HardwareCache MachineGuid: " + winError());
+            }
+        }
+        if (regReadString(HKEY_CURRENT_USER, kHardwareCache, L"Uuid", value)) {
+            const std::string next = randomUuidLike(utf8(value));
+            if (!next.empty()) {
+                if (writeRegValue(backup, HKEY_CURRENT_USER, kHardwareCache, L"Uuid", REG_SZ,
+                        stringBytes(widen(next)), opt.dryRun))
+                    ++changed;
+                else
+                    report.failed.push_back("registry HardwareCache Uuid: " + winError());
+            }
+        }
+        if (changed > 0)
+            report.applied.push_back("registry HardwareCache ids -> " + std::to_string(changed) + " value(s)");
+        else
+            report.skipped.push_back("HardwareCache ids: not present");
+    }
+    // 1.81: Windows Activation Technologies MachineId (EAC GetMachineId reads
+    // it). Only exists on Windows 10 and older builds; new text with the same
+    // length and character classes.
+    {
+        const wchar_t* kWatStore = L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows Activation Technologies\\AdminObject\\Store";
+        std::wstring value;
+        if (regReadString(HKEY_LOCAL_MACHINE, kWatStore, L"MachineId", value)) {
+            const std::string next = randomTextLike(utf8(value));
+            if (!next.empty()) {
+                if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kWatStore, L"MachineId", REG_SZ,
+                        stringBytes(widen(next)), opt.dryRun))
+                    report.applied.push_back("registry WAT MachineId -> " + next);
+                else
+                    report.failed.push_back("registry WAT MachineId: " + winError());
+            }
+        } else {
+            report.skipped.push_back("WAT MachineId: not present");
+        }
+    }
+    // 1.81: MachineGuid.txt keeps a copy of the MachineGuid from setup. Write
+    // the same new GUID (braced uppercase, UTF-16LE) so the file matches.
+    {
+        const std::wstring path = machineGuidFilePath();
+        std::vector<uint8_t> bytes;
+        if (readFileBytes(path, bytes)) {
+            const std::string current = parseMachineGuidFile(bytes);
+            const std::vector<uint8_t> next = machineGuidFileBytes(newMachineGuid);
+            if (!current.empty() && !next.empty()) {
+                backup.recordFile(path, bytes);
+                const std::string nextText = parseMachineGuidFile(next);
+                if (opt.dryRun || writeFileBytes(path, next))
+                    report.applied.push_back("file MachineGuid.txt -> " + nextText);
+                else
+                    report.failed.push_back("file MachineGuid.txt: " + winError());
+            } else {
+                report.skipped.push_back("MachineGuid.txt: not a GUID");
+            }
+        } else {
+            report.skipped.push_back("MachineGuid.txt: not present");
         }
     }
 
@@ -1120,6 +1264,22 @@ void restoreRenamedKeys(Backup& backup, SpoofReport& report)
     }
 }
 
+// 1.81: writes back files changed by the spoof (MachineGuid.txt).
+void restoreFiles(Backup& backup, SpoofReport& report)
+{
+    if (!backup.data.contains("files") || !backup.data["files"].is_array()) return;
+    for (const auto& entry : backup.data["files"]) {
+        const std::wstring path = widen(entry.value("path", ""));
+        if (path.empty()) continue;
+        const std::vector<uint8_t> bytes = hexDecode(entry.value("data", ""));
+        if (!writeFileBytes(path, bytes)) {
+            report.failed.push_back("restore file " + utf8(path) + ": " + winError());
+            continue;
+        }
+        report.applied.push_back("restored file " + utf8(path));
+    }
+}
+
 void restoreRegistry(Backup& backup, SpoofReport& report)
 {
     for (const auto& entry : backup.data["registry"]) {
@@ -1609,6 +1769,7 @@ SpoofReport runRestore(Backup& backup)
     }
     backup.loadOrCreate();
     restoreRenamedKeys(backup, report);
+    restoreFiles(backup, report);
     restoreRegistry(backup, report);
     restoreBootSectors(backup, report);
     restoreHostname(backup, report);
@@ -1712,6 +1873,18 @@ SpoofReport previewRestore(Backup& backup)
                 report.applied.push_back("would restore key " + utf8(from));
             else
                 report.skipped.push_back("already original key " + utf8(from));
+        }
+    }
+    if (backup.data.contains("files") && backup.data["files"].is_array()) {
+        for (const auto& entry : backup.data["files"]) {
+            const std::wstring path = widen(entry.value("path", ""));
+            if (path.empty()) continue;
+            const std::vector<uint8_t> original = hexDecode(entry.value("data", ""));
+            std::vector<uint8_t> current;
+            if (readFileBytes(path, current) && current == original)
+                report.skipped.push_back("already original file " + utf8(path));
+            else
+                report.applied.push_back("would restore file " + utf8(path));
         }
     }
     for (const auto& entry : backup.data["boot_sectors"]) {
@@ -1839,6 +2012,16 @@ void printIdentifiers()
     printValue("BIOS cache date", HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\BIOS", L"BIOSReleaseDate");
     printValue("HWConfig BIOS date", HKEY_LOCAL_MACHINE, L"SYSTEM\\HardwareConfig\\Current", L"BIOSReleaseDate");
     printValue("HWConfig GUID", HKEY_LOCAL_MACHINE, L"SYSTEM\\HardwareConfig", L"LastConfig");
+    printValue("HWCache disk serial", HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\DeveloperTools\\HardwareCache", L"HardDriveSerialNumber");
+    printValue("HWCache MachineGuid", HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\DeveloperTools\\HardwareCache", L"MachineGuid");
+    printValue("HWCache Uuid", HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\DeveloperTools\\HardwareCache", L"Uuid");
+    printValue("WAT MachineId", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows Activation Technologies\\AdminObject\\Store", L"MachineId");
+    {
+        std::vector<uint8_t> bytes;
+        const std::string text = readFileBytes(machineGuidFilePath(), bytes) ? parseMachineGuidFile(bytes) : std::string();
+        if (!text.empty()) std::printf("  %-20s: %s\n", "MachineGuid.txt", text.c_str());
+        else std::printf("  %-20s: (not set)\n", "MachineGuid.txt");
+    }
     {
         DWORD type = 0;
         std::vector<uint8_t> raw;
@@ -2106,6 +2289,16 @@ std::vector<AuditEntry> collectAudit()
     regString("registry BIOS cache date", HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\BIOS", L"BIOSReleaseDate");
     regString("registry HardwareConfig BIOS date", HKEY_LOCAL_MACHINE, L"SYSTEM\\HardwareConfig\\Current", L"BIOSReleaseDate");
     regString("registry HardwareConfig GUID", HKEY_LOCAL_MACHINE, L"SYSTEM\\HardwareConfig", L"LastConfig");
+    // 1.81: HardwareCache (HKCU), WAT MachineId and MachineGuid.txt.
+    regString("registry HardwareCache disk serial", HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\DeveloperTools\\HardwareCache", L"HardDriveSerialNumber");
+    regString("registry HardwareCache MachineGuid", HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\DeveloperTools\\HardwareCache", L"MachineGuid");
+    regString("registry HardwareCache Uuid", HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\DeveloperTools\\HardwareCache", L"Uuid");
+    regString("registry WAT MachineId", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows Activation Technologies\\AdminObject\\Store", L"MachineId");
+    {
+        std::vector<uint8_t> bytes;
+        const std::string text = readFileBytes(machineGuidFilePath(), bytes) ? parseMachineGuidFile(bytes) : std::string();
+        addAuditEntry(out, "file MachineGuid.txt", text);
+    }
     {
         const wchar_t* kScsi = L"HARDWARE\\DEVICEMAP\\Scsi";
         for (const std::wstring& port : regSubkeys(HKEY_LOCAL_MACHINE, kScsi)) {
@@ -2867,6 +3060,49 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun)
             const int entries = deleteKeyTree(target.root, target.path, dryRun);
             if (entries > 0)
                 notes.push_back(std::string(target.label) + ": " + std::to_string(entries) + " entries");
+        }
+    }
+
+    // 1.81: Compatibility Assistant store: one value per program the user ran.
+    {
+        struct StoreTarget { const char* label; HKEY root; const wchar_t* path; };
+        const StoreTarget stores[] = {
+            { "Compatibility Assistant store", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Compatibility Assistant\\Store" },
+            { "Compatibility Assistant store (machine)", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Compatibility Assistant\\Store" },
+        };
+        for (const StoreTarget& s : stores) {
+            const int entries = clearAllValues(s.root, s.path, dryRun);
+            if (entries > 0)
+                notes.push_back(std::string(s.label) + ": " + std::to_string(entries) + " entries");
+        }
+    }
+
+    // 1.81: ShimCache (AppCompatCache): one blob of programs that ran. Windows
+    // rebuilds it at boot.
+    {
+        const wchar_t* kShim = L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\AppCompatCache";
+        DWORD type = 0;
+        std::vector<uint8_t> blob;
+        if (regRead(HKEY_LOCAL_MACHINE, kShim, L"AppCompatCache", type, blob)) {
+            if (dryRun)
+                notes.push_back("ShimCache (AppCompatCache): 1 entry");
+            else if (regDelete(HKEY_LOCAL_MACHINE, kShim, L"AppCompatCache"))
+                notes.push_back("ShimCache (AppCompatCache) cleared");
+            else
+                notes.push_back("ShimCache (AppCompatCache): " + winError());
+        }
+    }
+
+    // 1.81: NTFS USN change journal on the system volume: file activity
+    // history that anti-cheat scanners read. Windows recreates it.
+    {
+        std::string error;
+        const wchar_t sys = systemVolumeLetter();
+        if (deleteUsnJournal(sys, dryRun, error)) {
+            notes.push_back(std::string("USN journal on ") + static_cast<char>(sys)
+                + (dryRun ? ": 1 journal" : ": deleted"));
+        } else if (error != "no journal" && !error.empty()) {
+            notes.push_back("USN journal: " + error);
         }
     }
 
