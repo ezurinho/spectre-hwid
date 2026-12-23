@@ -1,2 +1,2 @@
-# Release asset checksums are generated at release time; this file mirrors the v1.94 assets.
-55c3e18d097ba0b3fc8d23c36c6772b91897e14ea243b1de07711cca48873664 *spectre.exe
+# Release asset checksums are generated at release time; this file mirrors the v1.95 assets.
+54144252646317ae9d4b9a5cbf6d957557d36bfad2e0a4f4ea6cf4e021cbe2ae *spectre.exe
