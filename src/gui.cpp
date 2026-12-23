@@ -73,6 +73,8 @@ constexpr int kIdRotateTask = 140; // 1.69: install / remove the Windows auto-ro
 constexpr int kIdAllowSystem = 141; // 1.70: allow raw write to the running Windows volume
 constexpr int kIdConsistency = 142; // 1.71: run the identity consistency check
 constexpr int kIdTemporary = 143; // 1.74: restore the original IDs at the next logon
+constexpr int kIdQuarantine = 144; // 1.87: clean moves files to quarantine instead of deleting
+constexpr int kIdAllUsers = 145; // 1.87: clean file traces of other user profiles
 constexpr int kIdSlotCombo = 126;
 constexpr int kIdSlotSave = 127;
 constexpr int kIdSlotRestore = 128;
@@ -225,6 +227,8 @@ struct GuiState {
     HWND dryRun = nullptr;
     HWND allowSystem = nullptr; // 1.70
     HWND temporary = nullptr; // 1.74
+    HWND quarantine = nullptr; // 1.87
+    HWND allUsers = nullptr; // 1.87
     HWND summary = nullptr;
     HWND log = nullptr;
     HWND btnSpoof = nullptr;
@@ -464,7 +468,8 @@ void createFonts(GuiState& state)
 void applyFonts(HWND hwnd, GuiState& state)
 {
     HWND controls[] = {
-        state.title, state.profileLabel, state.profile, state.dryRun, state.allowSystem, state.temporary, state.summary, state.log,
+        state.title, state.profileLabel, state.profile, state.dryRun, state.allowSystem, state.temporary,
+        state.quarantine, state.allUsers, state.summary, state.log,
         state.btnSpoof, state.btnPreview, state.btnClean, state.btnRestore,
         state.btnRefresh, state.btnUpdate, state.btnUpdateApply,
         state.btnCopyLog, state.btnReport, state.btnMasked, state.btnSaveLog, state.btnSaveReport, state.btnElevate, state.btnExit,
@@ -2513,6 +2518,8 @@ void updateSummaryAndControls(HWND hwnd, GuiState& state)
     show(state.dryRun, adv);
     show(state.allowSystem, adv);
     show(state.temporary, adv);
+    show(state.quarantine, adv);
+    show(state.allUsers, adv);
     show(state.btnRefresh, adv);
     show(state.btnUpdate, adv);
     // 1.17: the update button is only visible while a newer release is known to exist.
@@ -2689,8 +2696,12 @@ void runAction(HWND hwnd, GuiState& state, const std::string& kind)
         }
     } else if (kind == "clean") {
         std::vector<std::string> notes;
-        const int removed = cleanTraces(notes);
-        appendLog(state.log, "[clean] removed " + std::to_string(removed) + " files");
+        const bool quarantine = isCheckboxOn(state.quarantine);
+        const bool allUsers = isCheckboxOn(state.allUsers);
+        std::string quarantineId;
+        const int removed = cleanTraces(notes, false, kCleanAll, allUsers, quarantine, false, &quarantineId);
+        appendLog(state.log, std::string("[clean] ") + (quarantine ? "moved " : "removed ")
+            + std::to_string(removed) + " files" + (allUsers ? " (all users)" : ""));
         appendSpoofHistory(timestamp(), "clean", "traces", "");
         for (const std::string& note : notes) appendLog(state.log, "  + " + note);
     } else if (kind == "restore") {
@@ -2839,6 +2850,10 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             BS_OWNERDRAW | WS_TABSTOP, kIdAllowSystem);
         state->temporary = make(L"BUTTON", L"Restore on next logon (temporary)",
             BS_OWNERDRAW | WS_TABSTOP, kIdTemporary);
+        state->quarantine = make(L"BUTTON", L"Quarantine clean (move files, not delete)",
+            BS_OWNERDRAW | WS_TABSTOP, kIdQuarantine);
+        state->allUsers = make(L"BUTTON", L"Clean other user profiles (all users)",
+            BS_OWNERDRAW | WS_TABSTOP, kIdAllUsers);
         state->summary = make(L"STATIC", L"", SS_OWNERDRAW, kIdSummary);
         state->btnSpoof = make(L"BUTTON", L"Spoof now", BS_OWNERDRAW | WS_TABSTOP, kIdSpoof);
         state->btnPreview = make(L"BUTTON", L"Preview (dry run)", BS_OWNERDRAW | WS_TABSTOP, kIdPreview);
@@ -3374,7 +3389,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         const DRAWITEMSTRUCT* item = reinterpret_cast<const DRAWITEMSTRUCT*>(lp);
         if (!state || !item) break;
         if (item->CtlType == ODT_BUTTON) {
-            if (item->CtlID == kIdDryRun || item->CtlID == kIdRotateToggle || item->CtlID == kIdAllowSystem || item->CtlID == kIdTemporary) drawCheckbox(item, *state);
+            if (item->CtlID == kIdDryRun || item->CtlID == kIdRotateToggle || item->CtlID == kIdAllowSystem || item->CtlID == kIdTemporary || item->CtlID == kIdQuarantine || item->CtlID == kIdAllUsers) drawCheckbox(item, *state);
             else drawButton(item, *state);
             return TRUE;
         }
@@ -3650,6 +3665,16 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (id == kIdTemporary) {
             setCheckboxOn(state->temporary, !isCheckboxOn(state->temporary));
+            updateSummaryAndControls(hwnd, *state);
+            return 0;
+        }
+        if (id == kIdQuarantine) {
+            setCheckboxOn(state->quarantine, !isCheckboxOn(state->quarantine));
+            updateSummaryAndControls(hwnd, *state);
+            return 0;
+        }
+        if (id == kIdAllUsers) {
+            setCheckboxOn(state->allUsers, !isCheckboxOn(state->allUsers));
             updateSummaryAndControls(hwnd, *state);
             return 0;
         }
@@ -4240,6 +4265,10 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
             cy += S(scale, 26) + gap;
             placeBody(state.temporary, innerX, cy, innerW, S(scale, 26));
             cy += S(scale, 26) + gap;
+            placeBody(state.quarantine, innerX, cy, innerW, S(scale, 26));
+            cy += S(scale, 26) + gap;
+            placeBody(state.allUsers, innerX, cy, innerW, S(scale, 26));
+            cy += S(scale, 26) + gap;
         }
         const int primaryH = S(scale, 42);
         const int secondaryH = S(scale, 34);
@@ -4577,6 +4606,8 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         hide(state.dryRun);
         hide(state.allowSystem);
         hide(state.temporary);
+        hide(state.quarantine);
+        hide(state.allUsers);
         hide(state.btnRefresh);
         hide(state.btnUpdate);
         hide(state.btnElevate);
@@ -4764,7 +4795,8 @@ std::vector<int> guiControlIds()
         kIdPreview, kIdUpdateApply, kIdTitle, kIdProfileLabel, kIdMode, kIdRgb, kIdTheme,
         kIdRotateToggle, kIdRotateHours, kIdRotateNow, kIdRotateStatus, kIdRotateTask,
         kIdVerifyNow, kIdVerifyStatus, kIdExportCsv, kIdDoctor, kIdConsistency, kIdStream, kIdAccent,
-        kIdSlotCombo, kIdSlotSave, kIdSlotRestore, kIdSlotDelete, kIdSlotStatus, kIdAllowSystem, kIdTemporary
+        kIdSlotCombo, kIdSlotSave, kIdSlotRestore, kIdSlotDelete, kIdSlotStatus, kIdAllowSystem, kIdTemporary,
+        kIdQuarantine, kIdAllUsers
     };
 }
 
@@ -5210,6 +5242,7 @@ int renderGui(const std::string& dir)
         };
         appendLog(state->log, "[i] spectre " + std::string(versionString()) + " ready - Windows 11 24H2");
         appendLog(state->log, "[i] backup verified 4f2a91c0e3b1.. - 34 registry, 1 boot sector");
+        appendLog(state->log, "[i] preflight: no anti-cheat running");
         appendLog(state->log, "[spoof] profile full");
         appendLog(state->log, "  + registry MachineGuid");
         appendLog(state->log, "  + registry HwProfileGuid");
@@ -5236,7 +5269,7 @@ int renderGui(const std::string& dir)
         appendLog(state->log, "  + smbios Memory serial");
         appendLog(state->log, "  + smbios BIOS release date");
         appendLog(state->log, "  + monitor EDID serial");
-        appendLog(state->log, "  + volume C: serial");
+        appendLog(state->log, "  + volume C: serial 0EF4D367 -> 77CE9573 (NTFS)");
         appendLog(state->log, "  + mac adapter 1");
         appendLog(state->log, "  + hostname DESKTOP-7F3K");
         appendLog(state->log, "  . skipped network adapter 2 (virtual)");

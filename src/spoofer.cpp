@@ -4,6 +4,8 @@
 
 #include "smbios.hpp"
 #include "edid.hpp"
+#include "volume.hpp"
+#include "quarantine.hpp"
 
 #include <winioctl.h>
 #include <shellapi.h>
@@ -1007,26 +1009,40 @@ struct VolumeInfo {
     uint32_t serial = 0;
     uint32_t disk = 0;
     uint64_t offset = 0;
-    std::vector<uint8_t> sector; // 512 byte boot sector
+    std::string fs;              // 1.87: NTFS, FAT12/16, FAT32 or exFAT
+    uint32_t sectorSize = 512;   // 1.87: 512 or 4096 (4Kn)
+    size_t serialOffset = 0;     // 1.87: filesystem serial offset
+    std::vector<uint8_t> sector; // full boot sector (512 or 4096 bytes)
 };
 
-bool readVolumeInfo(wchar_t letter, VolumeInfo& out, std::string& error)
+// 1.87: forWrite opens the volume with write access (only --spoof needs it);
+// read-only callers (--list, --audit, --doctor) open with GENERIC_READ only.
+bool readVolumeInfo(wchar_t letter, VolumeInfo& out, std::string& error, bool forWrite = false)
 {
     const std::wstring volume = std::wstring(L"\\\\.\\") + letter + L":";
-    // 1.6: try read/write first (needed by --spoof), then fall back to a
-    // read-only handle so --list can report volume serials without elevation.
-    HANDLE handle = CreateFileW(volume.c_str(), GENERIC_READ | GENERIC_WRITE,
+    HANDLE handle = CreateFileW(volume.c_str(), forWrite ? (GENERIC_READ | GENERIC_WRITE) : GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) {
-        handle = CreateFileW(volume.c_str(), GENERIC_READ,
-            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, nullptr);
-    }
     if (handle == INVALID_HANDLE_VALUE) {
         error = "open " + utf8(std::wstring(1, letter)) + ": " + winError();
         return false;
     }
 
-    alignas(4096) uint8_t buffer[512]{};
+    // 1.87: ask the volume for its logical sector size (4Kn drives use 4096).
+    uint32_t sectorSize = 512;
+    {
+        std::vector<uint8_t> geometry(sizeof(DISK_GEOMETRY_EX) + 64, 0);
+        DWORD returned = 0;
+        if (DeviceIoControl(handle, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, nullptr, 0,
+                geometry.data(), static_cast<DWORD>(geometry.size()), &returned, nullptr)
+            && returned >= sizeof(DISK_GEOMETRY_EX)) {
+            DISK_GEOMETRY_EX geo{};
+            std::memcpy(&geo, geometry.data(), sizeof(geo));
+            const uint32_t bytes = geo.Geometry.BytesPerSector;
+            if (bytes == 512 || bytes == 1024 || bytes == 2048 || bytes == 4096) sectorSize = bytes;
+        }
+    }
+
+    alignas(4096) uint8_t buffer[4096]{};
 
     // Disk number and partition offset, used by the physical-drive fallback.
     uint8_t extents[1024]{};
@@ -1048,69 +1064,72 @@ bool readVolumeInfo(wchar_t letter, VolumeInfo& out, std::string& error)
     LARGE_INTEGER zero{};
     SetFilePointerEx(handle, zero, nullptr, FILE_BEGIN);
     DWORD got = 0;
-    const bool readOk = ReadFile(handle, buffer, 512, &got, nullptr) && got == 512;
+    const bool readOk = ReadFile(handle, buffer, sectorSize, &got, nullptr) && got == sectorSize;
     CloseHandle(handle);
     if (!readOk) {
         error = "read " + utf8(std::wstring(1, letter)) + ": " + winError();
         return false;
     }
 
-    // NTFS boot sector: OEM id at 0x03, serial at 0x48, 0x55AA signature at 0x1FE.
-    if (std::memcmp(buffer + 3, "NTFS    ", 8) != 0) {
-        error = utf8(std::wstring(1, letter)) + ": not NTFS, skipped";
-        return false;
-    }
-    if (buffer[510] != 0x55 || buffer[511] != 0xAA) {
-        error = utf8(std::wstring(1, letter)) + ": boot sector signature is invalid";
+    std::vector<uint8_t> sector(buffer, buffer + sectorSize);
+    VolumeBootInfo boot;
+    std::string parseError;
+    if (!parseVolumeBootSector(sector, boot, parseError)) {
+        error = utf8(std::wstring(1, letter)) + ": " + parseError;
         return false;
     }
 
     out.letter = letter;
-    out.serial = 0;
-    std::memcpy(&out.serial, buffer + 0x48, sizeof(out.serial));
+    out.serial = boot.serial;
     out.disk = disk;
     out.offset = offset;
-    out.sector.assign(buffer, buffer + 512);
+    out.fs = boot.fs;
+    out.sectorSize = sectorSize;
+    out.serialOffset = boot.serialOffset;
+    out.sector = std::move(sector);
     return true;
 }
 
-bool readAlignedSector(HANDLE handle, uint64_t offset, std::vector<uint8_t>& sector)
+bool readAlignedSector(HANDLE handle, uint64_t offset, uint32_t size, std::vector<uint8_t>& sector)
 {
-    alignas(4096) uint8_t buffer[512]{};
+    if (size != 512 && size != 1024 && size != 2048 && size != 4096) return false;
+    alignas(4096) uint8_t buffer[4096]{};
     LARGE_INTEGER position{};
     position.QuadPart = static_cast<LONGLONG>(offset);
     if (!SetFilePointerEx(handle, position, nullptr, FILE_BEGIN)) return false;
     DWORD got = 0;
-    if (!ReadFile(handle, buffer, 512, &got, nullptr) || got != 512) return false;
-    sector.assign(buffer, buffer + 512);
+    if (!ReadFile(handle, buffer, size, &got, nullptr) || got != size) return false;
+    sector.assign(buffer, buffer + size);
     return true;
 }
 
 bool writeAlignedSector(HANDLE handle, uint64_t offset, const std::vector<uint8_t>& sector)
 {
-    alignas(4096) uint8_t buffer[512]{};
-    std::memcpy(buffer, sector.data(), 512);
+    const size_t size = sector.size();
+    if (size != 512 && size != 1024 && size != 2048 && size != 4096) return false;
+    alignas(4096) uint8_t buffer[4096]{};
+    std::memcpy(buffer, sector.data(), size);
     LARGE_INTEGER position{};
     position.QuadPart = static_cast<LONGLONG>(offset);
     if (!SetFilePointerEx(handle, position, nullptr, FILE_BEGIN)) return false;
     DWORD written = 0;
-    if (!WriteFile(handle, buffer, 512, &written, nullptr) || written != 512) return false;
+    if (!WriteFile(handle, buffer, static_cast<DWORD>(size), &written, nullptr) || written != size) return false;
     FlushFileBuffers(handle);
     // Read the sector back so a silent short write or a driver that ignored
     // the request is reported instead of counted as success.
     std::vector<uint8_t> check;
-    if (!readAlignedSector(handle, offset, check)) return false;
-    return check.size() == 512 && std::memcmp(check.data(), sector.data(), 512) == 0;
+    if (!readAlignedSector(handle, offset, static_cast<uint32_t>(size), check)) return false;
+    return check.size() == size && std::memcmp(check.data(), sector.data(), size) == 0;
 }
 
-// Writes the 512 byte boot sector back. Prefers a locked volume write; when the
-// volume is the running system disk and cannot be locked, writes the same
-// sector through the physical disk at the partition offset.
+// Writes the boot sector back (512 or 4096 bytes). Prefers a locked volume
+// write; when the volume is the running system disk and cannot be locked,
+// writes the same sector through the physical disk at the partition offset.
 bool writeBootSector(wchar_t letter, uint32_t disk, uint64_t offset,
     const std::vector<uint8_t>& sector, std::string& error)
 {
-    if (sector.size() != 512) {
-        error = "sector is not 512 bytes";
+    if (sector.size() != 512 && sector.size() != 1024 && sector.size() != 2048 && sector.size() != 4096) {
+        error = "sector size is not supported";
         return false;
     }
 
@@ -1160,7 +1179,7 @@ void spoofVolume(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
 
         VolumeInfo info;
         std::string error;
-        if (!readVolumeInfo(letter, info, error)) {
+        if (!readVolumeInfo(letter, info, error, true)) {
             report.skipped.push_back("volume " + error);
             continue;
         }
@@ -1173,8 +1192,8 @@ void spoofVolume(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
 
         const std::string label = utf8(std::wstring(1, letter)) + ":";
         if (opt.dryRun) {
-            char text[96]{};
-            std::snprintf(text, sizeof(text), "%08X -> %08X", info.serial, next);
+            char text[128]{};
+            std::snprintf(text, sizeof(text), "%08X -> %08X (%s)", info.serial, next, info.fs.c_str());
             report.applied.push_back("volume " + label + " serial " + text + " (dry run)");
             continue;
         }
@@ -1192,13 +1211,18 @@ void spoofVolume(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
         // since the first read, stop instead of overwriting it blindly.
         VolumeInfo current;
         std::string currentError;
-        if (!readVolumeInfo(letter, current, currentError) || current.sector != info.sector) {
+        if (!readVolumeInfo(letter, current, currentError, true) || current.sector != info.sector) {
             report.failed.push_back("volume " + label + ": boot sector changed while preparing the write");
             continue;
         }
 
         std::vector<uint8_t> patched = info.sector;
-        std::memcpy(patched.data() + 0x48, &next, sizeof(next));
+        VolumeBootInfo boot;
+        std::string patchError;
+        if (!patchVolumeBootSector(patched, next, boot, patchError)) {
+            report.failed.push_back("volume " + label + ": " + patchError);
+            continue;
+        }
         std::string writeError;
         if (!writeBootSector(letter, info.disk, info.offset, patched, writeError)) {
             report.failed.push_back("volume " + label + ": " + writeError);
@@ -1211,8 +1235,8 @@ void spoofVolume(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
             report.failed.push_back("volume " + label + ": write did not stick (" + verifyError + ")");
             continue;
         }
-        char text[96]{};
-        std::snprintf(text, sizeof(text), "%08X -> %08X", info.serial, next);
+        char text[128]{};
+        std::snprintf(text, sizeof(text), "%08X -> %08X (%s)", info.serial, next, info.fs.c_str());
         report.applied.push_back("volume " + label + " serial " + text + " (visible after reboot/remount)");
     }
 }
@@ -1311,7 +1335,8 @@ void restoreBootSectors(Backup& backup, SpoofReport& report)
         const uint64_t offset = entry.value("offset", 0);
         const std::vector<uint8_t> sector = hexDecode(entry.value("sector", ""));
         std::string error;
-        if (sector.size() != 512 || !writeBootSector(volume[0], disk, offset, sector, error)) {
+        const bool sizeOk = sector.size() == 512 || sector.size() == 1024 || sector.size() == 2048 || sector.size() == 4096;
+        if (!sizeOk || !writeBootSector(volume[0], disk, offset, sector, error)) {
             report.failed.push_back("restore volume " + volume + ": " + (error.empty() ? "bad backup" : error));
             continue;
         }
@@ -1408,7 +1433,7 @@ void printVolumeSerials()
         VolumeInfo info;
         std::string error;
         if (!readVolumeInfo(letter, info, error)) continue;
-        std::printf("  Volume %c: serial      : %08X\n", static_cast<char>(letter), info.serial);
+        std::printf("  Volume %c: serial      : %08X (%s)\n", static_cast<char>(letter), info.serial, info.fs.c_str());
         any = true;
     }
     if (!any) std::printf("  Volume serials      : none readable\n");
@@ -1515,6 +1540,20 @@ std::string randomBiosDate(const std::string& original, uint8_t r0, uint8_t r1, 
 SpoofReport runSpoof(const SpoofOptions& options, Backup& backup)
 {
     SpoofReport report;
+    // 1.87: refuse a real spoof while an anti-cheat process or service is
+    // running. --force skips the check; dry run writes nothing and is allowed.
+    if (!options.dryRun && !options.force) {
+        const std::vector<std::string> running = runningAntiCheatItems();
+        if (!running.empty()) {
+            std::string list;
+            for (size_t i = 0; i < running.size(); ++i) {
+                if (i) list += ", ";
+                list += running[i];
+            }
+            report.failed.push_back("anti-cheat running: " + list + " - close the game first, or pass --force");
+            return report;
+        }
+    }
     // 1.11: deterministic identity. Real hardware keeps the same anchors across
     // sessions; rotating every value on each spoof looks like a wholesale
     // rotation to a composite HWID scorer. The seed lives on disk; --new-identity
@@ -2785,9 +2824,10 @@ std::vector<AuditEntry> collectAudit()
         }
     }
 
-    // Volume serials (NTFS boot sector, read-only fallback) + physical disk
-    // storage descriptor (vendor / product / revision). The storage descriptor
-    // comes from the drive firmware and is what kernel spoofers filter.
+    // Volume serials (boot sector, read-only) + physical disk storage
+    // descriptor (vendor / product / revision). The storage descriptor comes
+    // from the drive firmware and is what kernel spoofers filter. 1.87: shows
+    // the filesystem and the cached serial next to the raw one.
     {
         const DWORD mask = GetLogicalDrives();
         for (wchar_t letter = L'C'; letter <= L'Z'; ++letter) {
@@ -2796,12 +2836,11 @@ std::vector<AuditEntry> collectAudit()
             if (GetDriveTypeW(root.c_str()) != DRIVE_FIXED) continue;
             VolumeInfo info;
             std::string error;
-            std::string value;
-            if (readVolumeInfo(letter, info, error)) {
-                char buf[24]{};
-                std::snprintf(buf, sizeof(buf), "%08X", info.serial);
-                value = buf;
-            }
+            const bool hasRaw = readVolumeInfo(letter, info, error);
+            DWORD cachedSerial = 0;
+            const bool hasCached = GetVolumeInformationW(root.c_str(), nullptr, 0, &cachedSerial,
+                nullptr, nullptr, nullptr, 0) != FALSE;
+            const std::string value = volumeAuditText(hasRaw, info.serial, info.fs, hasCached, cachedSerial);
             addAuditEntry(out, std::string("Volume ") + static_cast<char>(letter) + ":", value);
         }
     }
@@ -3169,6 +3208,30 @@ std::vector<AuditEntry> collectAudit()
                 }
             }
             addAuditEntry(out, "trace Explorer startup logs", fileCountText(startupLogs));
+            // 1.87: monitor display cache and other user profiles.
+            int displayEntries = 0;
+            for (const std::wstring& path : displayCacheTargets())
+                displayEntries += countRegTree(HKEY_LOCAL_MACHINE, path);
+            addAuditEntry(out, "trace Display cache", displayEntries > 0 ? entryCountText(displayEntries) : "");
+            {
+                wchar_t userBuf[256]{};
+                const DWORD userLen = GetEnvironmentVariableW(L"USERNAME", userBuf, 256);
+                const std::string currentUser = userLen ? utf8(std::wstring(userBuf, userLen)) : std::string();
+                const std::vector<std::string> profiles = otherUserProfileDirs("C:\\Users", currentUser);
+                int otherFiles = 0;
+                for (const std::string& profile : profiles) {
+                    const int temp = countFilesIn(std::wstring(widen(profile)) + L"\\AppData\\Local\\Temp");
+                    const int recent = countFilesIn(std::wstring(widen(profile)) + L"\\AppData\\Roaming\\Microsoft\\Windows\\Recent");
+                    if (temp > 0) otherFiles += temp;
+                    if (recent > 0) otherFiles += recent;
+                }
+                std::string value;
+                if (!profiles.empty()) {
+                    value = std::to_string(profiles.size()) + (profiles.size() == 1 ? " profile" : " profiles");
+                    if (otherFiles > 0) value += ", " + std::to_string(otherFiles) + (otherFiles == 1 ? " file" : " files");
+                }
+                addAuditEntry(out, "trace other users", value);
+            }
         }
     }
 
@@ -3234,7 +3297,32 @@ std::vector<uint8_t> randomDuids(size_t size)
     return out;
 }
 
-int cleanLauncherCaches(std::vector<std::string>& notes, bool dryRun)
+namespace {
+
+// 1.87: delete a file, or move it into the quarantine session when one is
+// active. Returns true when the file was removed or moved.
+bool cleanRemoveFile(const std::filesystem::path& path, bool dryRun, CleanQuarantine* quarantine, std::error_code& ec)
+{
+    if (dryRun) return true;
+    if (quarantine && quarantine->active) {
+        std::string stored, error;
+        uint64_t size = 0;
+        const std::string original = utf8(path.wstring());
+        if (!quarantineMoveFile(quarantine->id, original, stored, size, error)) {
+            ++quarantine->failed;
+            ec = std::make_error_code(std::errc::io_error);
+            return false;
+        }
+        quarantine->files.push_back({ original, stored, size });
+        ++quarantine->moved;
+        return true;
+    }
+    return std::filesystem::remove(path, ec);
+}
+
+} // namespace
+
+int cleanLauncherCaches(std::vector<std::string>& notes, bool dryRun, CleanQuarantine* quarantine)
 {
     auto envPath = [](const wchar_t* name) {
         wchar_t buffer[MAX_PATH]{};
@@ -3280,7 +3368,7 @@ int cleanLauncherCaches(std::vector<std::string>& notes, bool dryRun)
             std::error_code removeEc;
             if (!it->is_regular_file(removeEc)) continue;
             if (dryRun) { ++inDir; continue; }
-            if (std::filesystem::remove(it->path(), removeEc)) ++inDir;
+            if (cleanRemoveFile(it->path(), dryRun, quarantine, removeEc)) ++inDir;
         }
         if (inDir > 0) notes.push_back(dir + ": " + std::to_string(inDir) + " files");
         removed += inDir;
@@ -3294,7 +3382,7 @@ int cleanLauncherCaches(std::vector<std::string>& notes, bool dryRun)
                 notes.push_back(file + ": 1 file");
                 ++removed;
             }
-        } else if (std::filesystem::remove(path, ec)) {
+        } else if (cleanRemoveFile(path, dryRun, quarantine, ec)) {
             notes.push_back(file + ": 1 file");
             ++removed;
         }
@@ -3342,12 +3430,14 @@ std::string cleanCategoryList(unsigned categories)
     return out.empty() ? "none" : out;
 }
 
-std::string cleanJson(bool dryRun, unsigned categories, int removed, const std::vector<std::string>& notes)
+std::string cleanJson(bool dryRun, unsigned categories, int removed, const std::vector<std::string>& notes,
+    const std::string& quarantineId)
 {
     std::string out = "{\"dryRun\":";
     out += dryRun ? "true" : "false";
     out += ",\"categories\":\"" + jsonEscape(cleanCategoryList(categories)) + "\"";
     out += ",\"removed\":" + std::to_string(removed);
+    if (!quarantineId.empty()) out += ",\"quarantine\":\"" + jsonEscape(quarantineId) + "\"";
     out += ",\"notes\":[";
     for (size_t i = 0; i < notes.size(); ++i) {
         if (i) out += ",";
@@ -3355,6 +3445,118 @@ std::string cleanJson(bool dryRun, unsigned categories, int removed, const std::
     }
     out += "]}";
     return out;
+}
+
+// 1.87: other user profile names. Skips the current user and the system
+// profiles that are not real user folders. Pure, tested.
+std::vector<std::string> otherUserProfileNames(const std::vector<std::string>& names,
+    const std::string& currentUser)
+{
+    auto lower = [](std::string text) {
+        for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return text;
+    };
+    const std::string current = lower(currentUser);
+    static const char* kSkip[] = {
+        "public", "default", "default user", "all users", "defaultuser0",
+        "wsiaccount", "wsiuser", "systemprofile", "localservice", "networkservice"
+    };
+    std::vector<std::string> out;
+    for (const std::string& name : names) {
+        if (name.empty()) continue;
+        const std::string l = lower(name);
+        if (l == current) continue;
+        bool skip = false;
+        for (const char* s : kSkip) {
+            if (l == s) { skip = true; break; }
+        }
+        if (skip) continue;
+        out.push_back(name);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+std::vector<std::string> otherUserProfileDirs(const std::string& usersRoot, const std::string& currentUser)
+{
+    std::vector<std::string> names;
+    std::error_code ec;
+    const std::filesystem::path root = std::filesystem::path(widen(usersRoot));
+    if (std::filesystem::exists(root, ec)) {
+        for (const auto& entry : std::filesystem::directory_iterator(root,
+                std::filesystem::directory_options::skip_permission_denied, ec)) {
+            if (entry.is_directory(ec)) names.push_back(utf8(entry.path().filename().wstring()));
+        }
+    }
+    std::vector<std::string> out;
+    for (const std::string& name : otherUserProfileNames(names, currentUser))
+        out.push_back(usersRoot + "\\" + name);
+    return out;
+}
+
+std::vector<std::string> otherUserTraceDirs(const std::string& profileDir)
+{
+    std::vector<std::string> dirs;
+    if (profileDir.size() < 4) return dirs;
+    const std::string local = profileDir + "\\AppData\\Local";
+    const std::string roaming = profileDir + "\\AppData\\Roaming";
+    dirs.push_back(local + "\\Temp");
+    dirs.push_back(local + "\\D3DSCache");
+    dirs.push_back(local + "\\CrashDumps");
+    dirs.push_back(local + "\\Microsoft\\Windows\\WER\\ReportArchive");
+    dirs.push_back(local + "\\Microsoft\\Windows\\WER\\ReportQueue");
+    dirs.push_back(local + "\\Microsoft\\Windows\\History");
+    dirs.push_back(local + "\\Microsoft\\Windows\\Notifications");
+    dirs.push_back(local + "\\ConnectedDevicesPlatform");
+    dirs.push_back(roaming + "\\Microsoft\\Windows\\Recent");
+    return dirs;
+}
+
+std::vector<std::string> otherUserCacheDirs(const std::string& profileDir)
+{
+    std::vector<std::string> dirs;
+    if (profileDir.size() < 4) return dirs;
+    const std::string local = profileDir + "\\AppData\\Local";
+    const std::string roaming = profileDir + "\\AppData\\Roaming";
+    dirs.push_back(local + "\\Microsoft\\Windows\\INetCache");
+    dirs.push_back(local + "\\Microsoft\\Windows\\INetCookies");
+    dirs.push_back(local + "\\Microsoft\\Windows\\WebCache");
+    dirs.push_back(local + "\\Microsoft\\Windows\\Caches");
+    dirs.push_back(local + "\\FortniteGame\\Saved\\Logs");
+    dirs.push_back(local + "\\FortniteGame\\Saved\\Crashes");
+    dirs.push_back(local + "\\FortniteGame\\Saved\\WebCache");
+    dirs.push_back(local + "\\EpicGamesLauncher\\Saved\\Logs");
+    dirs.push_back(local + "\\EpicGamesLauncher\\Saved\\WebCache");
+    dirs.push_back(local + "\\EasyAntiCheat_EOS\\Cache");
+    dirs.push_back(local + "\\Discord\\Cache");
+    dirs.push_back(local + "\\NVIDIA Corporation\\GfeSDK");
+    dirs.push_back(local + "\\Microsoft\\Feeds");
+    dirs.push_back(local + "\\Microsoft\\Feeds Cache");
+    dirs.push_back(local + "\\UbisoftGameLauncher\\cache");
+    dirs.push_back(local + "\\Riot Games\\Riot Client\\Cache");
+    dirs.push_back(local + "\\Packages\\Microsoft.XboxApp_8wekyb3d8bbwe\\LocalState\\Cache");
+    dirs.push_back(roaming + "\\Discord\\Cache");
+    dirs.push_back(roaming + "\\Discord\\Code Cache");
+    return dirs;
+}
+
+std::vector<std::string> otherUserTraceFiles(const std::string& profileDir)
+{
+    std::vector<std::string> files;
+    if (profileDir.size() < 4) return files;
+    files.push_back(profileDir + "\\AppData\\Roaming\\Microsoft\\Windows\\PowerShell\\PSReadLine\\ConsoleHost_history.txt");
+    files.push_back(profileDir + "\\AppData\\Local\\Microsoft\\XboxLive\\AuthStateCache.dat");
+    files.push_back(profileDir + "\\AppData\\Local\\IconCache.db");
+    return files;
+}
+
+std::vector<std::wstring> displayCacheTargets()
+{
+    return {
+        L"SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers\\Configuration",
+        L"SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers\\Connectivity",
+        L"SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers\\ScaleFactors",
+    };
 }
 
 std::vector<std::pair<std::string, std::string>> traceFileTargets(const std::string& appdata)
@@ -3503,7 +3705,8 @@ std::vector<TraceRegTarget> traceRegistryTargets()
     };
 }
 
-int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categories)
+int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categories,
+    bool allUsers, bool quarantine, bool displayCache, std::string* quarantineId)
 {
     auto envPath = [](const wchar_t* name) {
         wchar_t buffer[MAX_PATH]{};
@@ -3513,6 +3716,23 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
     const std::string local = envPath(L"LOCALAPPDATA");
     const std::string appdata = envPath(L"APPDATA");
     const std::string programData = envPath(L"ProgramData");
+
+    // 1.87: --clean --quarantine moves files into a session folder instead of
+    // deleting them. Dry run never creates a session.
+    CleanQuarantine q;
+    if (quarantine && !dryRun) {
+        q.active = true;
+        const std::string base = timestamp();
+        q.id = base;
+        int suffix = 1;
+        std::error_code idEc;
+        while (std::filesystem::exists(std::filesystem::path(widen(quarantineRoot() + "\\" + q.id)), idEc))
+            q.id = base + "-" + std::to_string(++suffix);
+        q.created = base;
+    }
+    auto removeFile = [&](const std::filesystem::path& path, std::error_code& ec) {
+        return cleanRemoveFile(path, dryRun, q.active ? &q : nullptr, ec);
+    };
 
     int removed = 0;
     if (categories & kCleanFiles) {
@@ -3541,7 +3761,7 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
                 std::error_code removeEc;
                 if (!it->is_regular_file(removeEc)) continue;
                 if (dryRun) { ++inDir; continue; }
-                if (std::filesystem::remove(it->path(), removeEc)) ++inDir;
+                if (removeFile(it->path(), removeEc)) ++inDir;
             }
             if (inDir > 0) notes.push_back(dir + ": " + std::to_string(inDir) + (inDir == 1 ? " file" : " files"));
             removed += inDir;
@@ -3565,7 +3785,7 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
                     if (!cache && !startup) continue;
                     if (dryRun) { if (cache) ++inDir; else ++startupLogs; continue; }
                     std::error_code removeEc;
-                    if (std::filesystem::remove(entry.path(), removeEc)) {
+                    if (removeFile(entry.path(), removeEc)) {
                         if (cache) ++inDir; else ++startupLogs;
                     }
                 }
@@ -3587,7 +3807,7 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
                     std::error_code ec;
                     const std::filesystem::path path = std::filesystem::path(widen(file.second));
                     if (!std::filesystem::is_regular_file(path, ec)) continue;
-                    if (!dryRun && !std::filesystem::remove(path, ec)) continue;
+                    if (!dryRun && !removeFile(path, ec)) continue;
                     ++count;
                 }
                 if (count > 0) {
@@ -3611,7 +3831,8 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
                     if (it->is_regular_file(ec)) ++binFiles;
             }
             if (binFiles > 0) {
-                const std::string note = "Recycle Bin: " + std::to_string(binFiles) + (binFiles == 1 ? " file" : " files");
+                const std::string note = "Recycle Bin: " + std::to_string(binFiles) + (binFiles == 1 ? " file" : " files")
+                    + (q.active ? " (emptied, not quarantined)" : "");
                 if (dryRun) {
                     notes.push_back(note);
                 } else if (SUCCEEDED(SHEmptyRecycleBinW(nullptr, nullptr,
@@ -3621,6 +3842,75 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
                 }
             }
         }
+    }
+
+    // 1.87: --clean --all-users: file traces of the other user profiles.
+    // Registry hives of other users are not loaded, so only files are cleared.
+    if (allUsers && (categories & (kCleanFiles | kCleanCaches))) {
+        wchar_t userBuf[256]{};
+        const DWORD userLen = GetEnvironmentVariableW(L"USERNAME", userBuf, 256);
+        const std::string currentUser = userLen ? utf8(std::wstring(userBuf, userLen)) : std::string();
+        const std::vector<std::string> profiles = otherUserProfileDirs("C:\\Users", currentUser);
+        int profilesWithFiles = 0;
+        for (const std::string& profile : profiles) {
+            std::vector<std::string> dirs;
+            if (categories & kCleanFiles) {
+                const std::vector<std::string> traceDirs = otherUserTraceDirs(profile);
+                dirs.insert(dirs.end(), traceDirs.begin(), traceDirs.end());
+            }
+            if (categories & kCleanCaches) {
+                const std::vector<std::string> cacheDirs = otherUserCacheDirs(profile);
+                dirs.insert(dirs.end(), cacheDirs.begin(), cacheDirs.end());
+            }
+            int inProfile = 0;
+            for (const std::string& dir : dirs) {
+                std::error_code ec;
+                const std::filesystem::path root = std::filesystem::path(widen(dir));
+                if (!std::filesystem::exists(root, ec)) continue;
+                std::filesystem::recursive_directory_iterator it(root,
+                    std::filesystem::directory_options::skip_permission_denied, ec);
+                const std::filesystem::recursive_directory_iterator end;
+                for (; it != end && !ec; it.increment(ec)) {
+                    std::error_code removeEc;
+                    if (!it->is_regular_file(removeEc)) continue;
+                    if (dryRun) { ++inProfile; continue; }
+                    if (removeFile(it->path(), removeEc)) ++inProfile;
+                }
+            }
+            if (categories & kCleanFiles) {
+                for (const std::string& file : otherUserTraceFiles(profile)) {
+                    std::error_code ec;
+                    const std::filesystem::path path = std::filesystem::path(widen(file));
+                    if (!std::filesystem::is_regular_file(path, ec)) continue;
+                    if (dryRun) { ++inProfile; continue; }
+                    if (removeFile(path, ec)) ++inProfile;
+                }
+                const std::filesystem::path explorerDir = std::filesystem::path(widen(profile))
+                    / L"AppData" / L"Local" / L"Microsoft" / L"Windows" / L"Explorer";
+                std::error_code ec;
+                if (std::filesystem::exists(explorerDir, ec)) {
+                    for (const auto& entry : std::filesystem::directory_iterator(explorerDir,
+                            std::filesystem::directory_options::skip_permission_denied, ec)) {
+                        const std::wstring name = entry.path().filename().wstring();
+                        const bool cache = (name.rfind(L"thumbcache_", 0) == 0 || name.rfind(L"iconcache_", 0) == 0)
+                            && entry.path().extension() == L".db";
+                        const bool startup = name.rfind(L"ExplorerStartupLog", 0) == 0
+                            && entry.path().extension() == L".etl";
+                        if (!cache && !startup) continue;
+                        if (dryRun) { ++inProfile; continue; }
+                        std::error_code removeEc;
+                        if (removeFile(entry.path(), removeEc)) ++inProfile;
+                    }
+                }
+            }
+            if (inProfile > 0) {
+                const std::string name = utf8(std::filesystem::path(widen(profile)).filename().wstring());
+                notes.push_back("other user " + name + ": " + std::to_string(inProfile) + (inProfile == 1 ? " file" : " files"));
+                ++profilesWithFiles;
+                removed += inProfile;
+            }
+        }
+        if (profilesWithFiles == 0) notes.push_back("other users: no files to remove");
     }
 
     if (categories & kCleanNetwork) {
@@ -3740,12 +4030,12 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
                 if (entries > 0)
                     notes.push_back(std::string(target.label) + ": " + entryCountText(entries));
             }
-            const ClearTarget mruTargets[] = {
+            const ClearTarget comDlgMruTargets[] = {
                 { "ComDlg32 CIDSizeMRU", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32\\CIDSizeMRU" },
                 { "ComDlg32 LastVisitedPidlMRU", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ComDlg32\\LastVisitedPidlMRU" },
                 { "WordWheelQuery", L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\WordWheelQuery" },
             };
-            for (const ClearTarget& target : mruTargets) {
+            for (const ClearTarget& target : comDlgMruTargets) {
                 const int entries = clearMruValues(HKEY_CURRENT_USER, target.path, dryRun);
                 if (entries > 0)
                     notes.push_back(std::string(target.label) + ": " + entryCountText(entries));
@@ -3859,6 +4149,18 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
             }
             if (entries > 0) notes.push_back("Office MRU: " + entryCountText(entries));
         }
+
+        // 1.87: monitor display cache (GraphicsDrivers Configuration,
+        // Connectivity, ScaleFactors). Subkeys only; the parent keys stay.
+        // Opt-in: the monitor layout resets after a reboot.
+        if (displayCache) {
+            int entries = 0;
+            for (const std::wstring& path : displayCacheTargets()) {
+                for (const std::wstring& sub : regSubkeys(HKEY_LOCAL_MACHINE, path))
+                    entries += deleteKeyTree(HKEY_LOCAL_MACHINE, path + L"\\" + sub, dryRun);
+            }
+            if (entries > 0) notes.push_back("Display cache: " + entryCountText(entries));
+        }
     }
 
     // NetworkList: one key per network profile / signature seen by the machine
@@ -3923,7 +4225,25 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
     // 1.85: launcher caches (Ubisoft, Riot, Epic, Discord, Xbox) and the
     // browser / IE caches that hold machine ids.
     if (categories & kCleanCaches) {
-        removed += cleanLauncherCaches(notes, dryRun);
+        removed += cleanLauncherCaches(notes, dryRun, q.active ? &q : nullptr);
+    }
+
+    // 1.87: write the quarantine manifest so --quarantine-restore can put the
+    // files back. Dry run never creates a session.
+    if (q.active) {
+        if (!q.files.empty()) {
+            std::string error;
+            if (quarantineWriteManifest(q.id, q.created, q.files, error)) {
+                notes.push_back("quarantine " + q.id + ": " + std::to_string(q.moved)
+                    + " files moved - restore with --quarantine-restore " + q.id);
+                if (quarantineId) *quarantineId = q.id;
+            } else {
+                notes.push_back("quarantine " + q.id + ": " + error);
+            }
+        } else {
+            std::error_code ec;
+            std::filesystem::remove_all(std::filesystem::path(widen(quarantineRoot() + "\\" + q.id)), ec);
+        }
     }
     return removed;
 }

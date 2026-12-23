@@ -1,8 +1,9 @@
-# FEATURE-COMPARISON: spectre 1.13 vs popular HWID spoofers (2026-12)
+# FEATURE-COMPARISON: spectre 1.87 vs popular HWID spoofers (2026-12)
 
-Research snapshot (GitHub API + READMEs, Dec 2026). Stars and licenses as read from
-the GitHub API on 2026-12-19. Goal: list every feature the popular open-source tools
-cover and show which ones spectre covers in user mode (no driver, no kernel).
+Research snapshot (GitHub API + READMEs, Dec 2026; updated for 1.87 on 2026-12-23).
+Stars and licenses as read from the GitHub API on 2026-12-19. Goal: list every
+feature the popular open-source tools cover and show which ones spectre covers in
+user mode (no driver, no kernel).
 
 ## Tools surveyed
 
@@ -36,11 +37,16 @@ cover and show which ones spectre covers in user mode (no driver, no kernel).
 | SMBIOS type 4 CPUID | yes | **opt-in** (`--cpu-id`) | random CPUID is a fake signal |
 | BIOS release date | some (Plox) | **yes** | registry mirror, random date |
 | SystemManufacturer / SystemProductName | no | **yes** | registry mirror (audit + spoof) |
-| NTFS volume serial | yes | **yes** | write + verify, physical fallback |
+| Volume serial (NTFS, FAT12/16, FAT32, exFAT) | yes | **yes** | NTFS, FAT12/16, FAT32, exFAT; 512 or 4096 byte sectors (4Kn); write + verify, physical fallback; ReFS skipped (1.87) |
 | MAC override (vendor OUI kept) | yes | **yes** | real Ethernet/Wi-Fi only, virtual/VPN skipped |
 | Hostname + Tcpip Hostname / NV Hostname | yes | **yes** | full mirror set |
 | Launcher caches (Ubisoft, Riot, Epic, Discord, Xbox) | yes (Plox) | **yes** | `cleanLauncherCaches`, `--clean --only caches` (1.85) |
-| Trace cleaner (temp, prefetch, DNS/ARP, MRU, BAM, NetworkList, event logs) | yes | **yes** | plus thumbcache/iconcache, service profile traces, MEMORY.DMP, EAC registry (1.85), BAM/DAM, Office MRU, portable devices, Explorer startup logs (1.86) |
+| Trace cleaner (temp, prefetch, DNS/ARP, MRU, BAM, NetworkList, event logs) | yes | **yes** | plus thumbcache/iconcache, service profile traces, MEMORY.DMP, EAC registry (1.85), BAM/DAM, Office MRU, portable devices, Explorer startup logs (1.86), all user profiles and display cache (1.87) |
+| Reversible clean (quarantine + restore) | some (AwareCheats, Apex spoofer) | **yes** | `--clean --quarantine` moves files to `%ProgramData%\Spectre\quarantine\<id>`; `--quarantine-list`, `--quarantine-restore ID`, `--quarantine-delete ID` (1.87) |
+| All user profiles file traces | some | **yes** | `--clean --all-users` clears Temp, Recent, caches and history files of the other profiles (1.87) |
+| Anti-cheat running preflight | some (HwidSpoofer) | **yes** | `--spoof` refuses while an anti-cheat process or service runs (`--force` skips); `--doctor` adds the check (1.87) |
+| Security posture in preflight | some (AwareCheats) | **yes** | `--doctor` shows secure boot, VBS, HVCI, TPM and driver blocklist (1.87) |
+| Monitor display cache cleanup | some | **yes** | `--clean --display-cache` clears `GraphicsDrivers\Configuration`, `Connectivity`, `ScaleFactors` subkeys (1.87) |
 | NetworkList Wi-Fi profiles | some | **yes** | profiles + signatures |
 | Audit of user vs hardware identifiers | no | **yes** | `--audit`, firmware-vs-cache |
 | Audit JSON + realism score | no | **yes** | `--audit-json`, 0-100 score + verdict (1.13) |
@@ -65,9 +71,11 @@ cover and show which ones spectre covers in user mode (no driver, no kernel).
 
 - spectre covers **every user-mode identifier** that the popular user-mode tools cover
   (PloxSpoofer, heartcardinalroad/hwid-spoofer) plus SMBIOS type 11/17, UUID v5 CHID,
-  OUI-preserving MAC, Dhcpv6DUID, BIOS date and launcher caches, and it adds an audit
-  mode, dry run, atomic backup/restore, profiles, dark GUI and verified auto-update that
-  none of the surveyed user-mode tools ship together.
+  OUI-preserving MAC, Dhcpv6DUID, BIOS date, launcher caches, volume serials on NTFS,
+  FAT12/16, FAT32 and exFAT (512 or 4096 byte sectors), quarantine clean, all-user file
+  traces and an anti-cheat/security preflight, and it adds an audit mode, dry run, atomic
+  backup/restore, profiles, dark GUI and verified auto-update that none of the surveyed
+  user-mode tools ship together.
 - Kernel/EFI tools cover **firmware-backed** identifiers spectre cannot touch in user
   mode: live SMBIOS table, disk firmware serial, GPU, TPM, EDID, EFI NVRAM. Those are
   also the ones that require a driver (unsigned/test-signed is a strong detection

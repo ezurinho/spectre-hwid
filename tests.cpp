@@ -2,6 +2,9 @@
 #include "smbios.hpp"
 #include "edid.hpp"
 #include "audit.hpp"
+#include "volume.hpp"
+#include "quarantine.hpp"
+#include "spoofer.hpp"
 #include <fstream>
 #include "config.hpp"
 #include "consistency.hpp"
@@ -1541,7 +1544,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.86");
+    CHECK(std::string(versionString()) == "1.87");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -3892,6 +3895,248 @@ int main()
         CHECK(auditIsUserMode("trace Explorer startup logs"));
         CHECK(verifyDeviceClass("trace BAM") == "other");
         CHECK(verifyDeviceClass("trace Office MRU") == "other");
+    }
+
+    // 1.87: volume boot sector helpers (NTFS, FAT12/16, FAT32, exFAT, 4Kn).
+    {
+        auto makeSector = [](size_t size, const char* oem, const char* label36, const char* label52) {
+            std::vector<uint8_t> s(size, 0);
+            if (oem) std::memcpy(s.data() + 3, oem, 8);
+            if (label36) std::memcpy(s.data() + 0x36, label36, 8);
+            if (label52) std::memcpy(s.data() + 0x52, label52, 8);
+            s[510] = 0x55;
+            s[511] = 0xAA;
+            return s;
+        };
+        VolumeBootInfo info;
+        std::string error;
+        std::vector<uint8_t> ntfs = makeSector(512, "NTFS    ", nullptr, nullptr);
+        ntfs[0x48] = 0x67; ntfs[0x49] = 0xD3; ntfs[0x4A] = 0xF4; ntfs[0x4B] = 0x0E;
+        CHECK(parseVolumeBootSector(ntfs, info, error));
+        CHECK(info.fs == "NTFS");
+        CHECK(info.serial == 0x0EF4D367u);
+        CHECK(info.serialOffset == 0x48);
+        CHECK(info.sectorSize == 512);
+        std::vector<uint8_t> patched = ntfs;
+        VolumeBootInfo patchedInfo;
+        CHECK(patchVolumeBootSector(patched, 0x11223344u, patchedInfo, error));
+        CHECK(patchedInfo.serial == 0x11223344u);
+        CHECK(patched[0x48] == 0x44 && patched[0x49] == 0x33 && patched[0x4A] == 0x22 && patched[0x4B] == 0x11);
+        int changed = 0;
+        for (size_t i = 0; i < ntfs.size(); ++i) if (ntfs[i] != patched[i]) ++changed;
+        CHECK(changed == 4);
+        std::vector<uint8_t> ntfs4k = makeSector(4096, "NTFS    ", nullptr, nullptr);
+        ntfs4k[0x48] = 0x78; ntfs4k[0x49] = 0x56; ntfs4k[0x4A] = 0x34; ntfs4k[0x4B] = 0x12;
+        CHECK(parseVolumeBootSector(ntfs4k, info, error));
+        CHECK(info.fs == "NTFS" && info.serial == 0x12345678u && info.sectorSize == 4096);
+        std::vector<uint8_t> fat16 = makeSector(512, "MSDOS5.0", "FAT16   ", nullptr);
+        fat16[0x27] = 0x01; fat16[0x28] = 0x02; fat16[0x29] = 0x03; fat16[0x2A] = 0x04;
+        CHECK(parseVolumeBootSector(fat16, info, error));
+        CHECK(info.fs == "FAT12/16" && info.serial == 0x04030201u && info.serialOffset == 0x27);
+        std::vector<uint8_t> fat32 = makeSector(512, "MSDOS5.0", nullptr, "FAT32   ");
+        fat32[0x43] = 0xAA; fat32[0x44] = 0xBB; fat32[0x45] = 0xCC; fat32[0x46] = 0xDD;
+        CHECK(parseVolumeBootSector(fat32, info, error));
+        CHECK(info.fs == "FAT32" && info.serial == 0xDDCCBBAAu && info.serialOffset == 0x43);
+        std::vector<uint8_t> exfat = makeSector(512, "EXFAT   ", nullptr, nullptr);
+        exfat[0x64] = 0x10; exfat[0x65] = 0x20; exfat[0x66] = 0x30; exfat[0x67] = 0x40;
+        CHECK(parseVolumeBootSector(exfat, info, error));
+        CHECK(info.fs == "exFAT" && info.serial == 0x40302010u && info.serialOffset == 0x64);
+        std::vector<uint8_t> bpb = makeSector(512, "MSDOS5.0", nullptr, nullptr);
+        bpb[0x0B] = 0x00; bpb[0x0C] = 0x02;
+        bpb[0x0D] = 0x08;
+        bpb[0x0E] = 0x01; bpb[0x0F] = 0x00;
+        bpb[0x10] = 0x02;
+        bpb[0x11] = 0x00; bpb[0x12] = 0x02;
+        bpb[0x15] = 0xF8;
+        bpb[0x27] = 0xEF; bpb[0x28] = 0xBE; bpb[0x29] = 0xAD; bpb[0x2A] = 0xDE;
+        CHECK(parseVolumeBootSector(bpb, info, error));
+        CHECK(info.fs == "FAT12/16" && info.serial == 0xDEADBEEFu);
+        std::vector<uint8_t> bpb32 = makeSector(512, "MSDOS5.0", nullptr, nullptr);
+        bpb32[0x0B] = 0x00; bpb32[0x0C] = 0x02;
+        bpb32[0x0D] = 0x08;
+        bpb32[0x0E] = 0x20; bpb32[0x0F] = 0x00;
+        bpb32[0x10] = 0x02;
+        bpb32[0x11] = 0x00; bpb32[0x12] = 0x00;
+        bpb32[0x15] = 0xF8;
+        bpb32[0x43] = 0x11; bpb32[0x44] = 0x22; bpb32[0x45] = 0x33; bpb32[0x46] = 0x44;
+        CHECK(parseVolumeBootSector(bpb32, info, error));
+        CHECK(info.fs == "FAT32" && info.serial == 0x44332211u);
+        std::vector<uint8_t> refs = makeSector(512, "ReFS    ", nullptr, nullptr);
+        CHECK(!parseVolumeBootSector(refs, info, error));
+        CHECK(error.find("ReFS") != std::string::npos);
+        std::vector<uint8_t> badSig = makeSector(512, "NTFS    ", nullptr, nullptr);
+        badSig[510] = 0;
+        CHECK(!parseVolumeBootSector(badSig, info, error));
+        CHECK(error.find("signature") != std::string::npos);
+        std::vector<uint8_t> shortSector(256, 0);
+        CHECK(!parseVolumeBootSector(shortSector, info, error));
+        std::vector<uint8_t> unknown = makeSector(512, "ABCDEFGH", nullptr, nullptr);
+        CHECK(!parseVolumeBootSector(unknown, info, error));
+        CHECK(error.find("unknown") != std::string::npos);
+        CHECK(volumeAuditText(true, 0x0EF4D367u, "NTFS", true, 0x0EF4D367u) == "0EF4D367 (NTFS, cache 0EF4D367)");
+        CHECK(volumeAuditText(true, 0x0EF4D367u, "NTFS", true, 0x11223344u) == "0EF4D367 (NTFS, cache 11223344 differs)");
+        CHECK(volumeAuditText(true, 0x0EF4D367u, "exFAT", false, 0) == "0EF4D367 (exFAT)");
+        CHECK(volumeAuditText(false, 0, "", true, 0x11223344u) == "(not readable, cache 11223344)");
+        CHECK(volumeAuditText(false, 0, "", false, 0).empty());
+    }
+
+    // 1.87: anti-cheat preflight and security posture helpers.
+    {
+        CHECK(isAntiCheatName("EasyAntiCheat.exe"));
+        CHECK(isAntiCheatName("EasyAntiCheat_EOS"));
+        CHECK(isAntiCheatName("EasyAntiCheat_EOS.exe"));
+        CHECK(isAntiCheatName("BEService.exe"));
+        CHECK(isAntiCheatName("BEService_x64.exe"));
+        CHECK(isAntiCheatName("vgc.exe"));
+        CHECK(isAntiCheatName("vgtray.exe"));
+        CHECK(isAntiCheatName("vgk"));
+        CHECK(isAntiCheatName("Riot Vanguard"));
+        CHECK(isAntiCheatName("FaceitClient.exe"));
+        CHECK(isAntiCheatName("ACE-BASE"));
+        CHECK(isAntiCheatName("ACE-Guard Client.exe"));
+        CHECK(isAntiCheatName("SGuard64.exe"));
+        CHECK(isAntiCheatName("x3.xem"));
+        CHECK(isAntiCheatName("GameMon.des"));
+        CHECK(isAntiCheatName("GameGuard.des"));
+        CHECK(isAntiCheatName("EAAntiCheatService.exe"));
+        CHECK(isAntiCheatName("BEDaisy"));
+        CHECK(!isAntiCheatName("notepad.exe"));
+        CHECK(!isAntiCheatName("explorer.exe"));
+        CHECK(!isAntiCheatName("svchost.exe"));
+        CHECK(!isAntiCheatName("chrome.exe"));
+        CHECK(!isAntiCheatName("steam.exe"));
+        CHECK(!isAntiCheatName("FortniteClient-Win64-Shipping.exe"));
+        CHECK(!isAntiCheatName(""));
+        CHECK(antiCheatDoctorLine({}) == "none running");
+        CHECK(antiCheatDoctorLine({"EasyAntiCheat (service)"}) == "EasyAntiCheat (service) is running - close the game first");
+        CHECK(antiCheatDoctorLine({"vgc (service)", "BEService.exe (process)"}).find("are running") != std::string::npos);
+        SecurityPosture posture;
+        CHECK(securityPostureLine(posture) == "secure boot off, vbs off, hvci off, tpm absent, driver blocklist not set");
+        posture.secureBoot = true; posture.vbs = true; posture.hvci = true; posture.tpm = true;
+        posture.blocklistKnown = true; posture.blocklist = true;
+        CHECK(securityPostureLine(posture) == "secure boot on, vbs on, hvci on, tpm present, driver blocklist on");
+        posture.blocklist = false;
+        CHECK(securityPostureLine(posture).find("driver blocklist off") != std::string::npos);
+        CHECK(!SpoofOptions{}.force);
+        const std::vector<DoctorCheck> checks = collectDoctorChecks();
+        bool acCheck = false, sbCheck = false, vbsCheck = false, hvciCheck = false, tpmCheck = false, blCheck = false;
+        for (const auto& c : checks) {
+            if (c.name == "anti-cheat") acCheck = true;
+            if (c.name == "secure boot") sbCheck = true;
+            if (c.name == "vbs") vbsCheck = true;
+            if (c.name == "hvci") hvciCheck = true;
+            if (c.name == "tpm") tpmCheck = true;
+            if (c.name == "driver blocklist") blCheck = true;
+        }
+        CHECK(acCheck && sbCheck && vbsCheck && hvciCheck && tpmCheck && blCheck);
+    }
+
+    // 1.87: other user profiles and display cache targets.
+    {
+        const std::vector<std::string> names = { "Administrator", "Public", "Default", "Default User", "All Users", "RobloxFix", "edesc", "defaultuser0", "WsiAccount" };
+        const std::vector<std::string> others = otherUserProfileNames(names, "Administrator");
+        CHECK(others.size() == 2);
+        CHECK(others[0] == "RobloxFix" && others[1] == "edesc");
+        CHECK(otherUserProfileNames({ "Administrator" }, "administrator").empty());
+        CHECK(otherUserProfileNames({ "Alice" }, "").size() == 1);
+        const std::string profile = "C:\\Users\\Alice";
+        const auto dirs = otherUserTraceDirs(profile);
+        auto has = [](const std::vector<std::string>& list, const std::string& path) {
+            return std::find(list.begin(), list.end(), path) != list.end();
+        };
+        CHECK(has(dirs, profile + "\\AppData\\Local\\Temp"));
+        CHECK(has(dirs, profile + "\\AppData\\Local\\D3DSCache"));
+        CHECK(has(dirs, profile + "\\AppData\\Local\\CrashDumps"));
+        CHECK(has(dirs, profile + "\\AppData\\Roaming\\Microsoft\\Windows\\Recent"));
+        CHECK(has(dirs, profile + "\\AppData\\Local\\Microsoft\\Windows\\WER\\ReportArchive"));
+        CHECK(otherUserTraceDirs("").empty());
+        const auto caches = otherUserCacheDirs(profile);
+        CHECK(has(caches, profile + "\\AppData\\Local\\Microsoft\\Windows\\INetCache"));
+        CHECK(has(caches, profile + "\\AppData\\Local\\Microsoft\\Windows\\WebCache"));
+        CHECK(has(caches, profile + "\\AppData\\Local\\FortniteGame\\Saved\\Logs"));
+        CHECK(has(caches, profile + "\\AppData\\Local\\Discord\\Cache"));
+        CHECK(has(caches, profile + "\\AppData\\Roaming\\Discord\\Code Cache"));
+        CHECK(otherUserCacheDirs("").empty());
+        const auto files = otherUserTraceFiles(profile);
+        CHECK(has(files, profile + "\\AppData\\Roaming\\Microsoft\\Windows\\PowerShell\\PSReadLine\\ConsoleHost_history.txt"));
+        CHECK(has(files, profile + "\\AppData\\Local\\Microsoft\\XboxLive\\AuthStateCache.dat"));
+        CHECK(has(files, profile + "\\AppData\\Local\\IconCache.db"));
+        CHECK(otherUserTraceFiles("").empty());
+        const std::string root = dataDir() + "\\users-test";
+        std::filesystem::create_directories(std::filesystem::path(widen(root + "\\Alice")));
+        std::filesystem::create_directories(std::filesystem::path(widen(root + "\\Bob")));
+        std::filesystem::create_directories(std::filesystem::path(widen(root + "\\Public")));
+        std::filesystem::create_directories(std::filesystem::path(widen(root + "\\Default")));
+        const auto found = otherUserProfileDirs(root, "Alice");
+        CHECK(found.size() == 1 && found[0] == root + "\\Bob");
+        std::error_code ec;
+        std::filesystem::remove_all(std::filesystem::path(widen(root)), ec);
+        const auto dc = displayCacheTargets();
+        CHECK(dc.size() == 3);
+        CHECK(dc[0] == L"SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers\\Configuration");
+        CHECK(dc[1] == L"SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers\\Connectivity");
+        CHECK(dc[2] == L"SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers\\ScaleFactors");
+    }
+
+    // 1.87: quarantine clean helpers.
+    {
+        CHECK(validQuarantineId("20261223-120000"));
+        CHECK(validQuarantineId("20261223-120000-2"));
+        CHECK(validQuarantineId("1234_5678"));
+        CHECK(!validQuarantineId(""));
+        CHECK(!validQuarantineId("1234567"));
+        CHECK(!validQuarantineId("20261223-120000-extra-long-id-123456"));
+        CHECK(!validQuarantineId("2026/12/23"));
+        CHECK(!validQuarantineId("2026 12 23"));
+        CHECK(!validQuarantineId("--------"));
+        CHECK(quarantineIdForEpoch(0) == "19700101-000000");
+        CHECK(quarantineIdForEpoch(1700000000) == "20231114-221320");
+        CHECK(quarantineStoredRel("C:\\Users\\a\\b.txt") == "C\\Users\\a\\b.txt");
+        CHECK(quarantineStoredRel("C:\\") == "C");
+        CHECK(quarantineStoredRel("\\\\server\\share\\x") == "server\\share\\x");
+        CHECK(quarantineStoredRel("C:\\a\\..\\b") == "C\\a\\_up_\\b");
+        CHECK(quarantineStoredPath("C:\\q", "20261223-120000", "C:\\a\\b.txt") == "C:\\q\\20261223-120000\\files\\C\\a\\b.txt");
+        const std::string id = "20261223-120000";
+        const std::string srcDir = dataDir() + "\\qsrc";
+        std::filesystem::create_directories(std::filesystem::path(widen(srcDir)));
+        const std::string srcFile = srcDir + "\\trace.txt";
+        { std::ofstream out(widen(srcFile), std::ios::binary | std::ios::trunc); out << "hello"; }
+        std::string stored, error;
+        uint64_t size = 0;
+        CHECK(quarantineMoveFile(id, srcFile, stored, size, error));
+        CHECK(size == 5);
+        CHECK(stored == quarantineStoredRel(srcFile));
+        CHECK(!std::filesystem::exists(std::filesystem::path(widen(srcFile))));
+        CHECK(std::filesystem::exists(std::filesystem::path(widen(quarantineStoredPath(quarantineRoot(), id, srcFile)))));
+        std::vector<QuarantineFile> files = { { srcFile, stored, size } };
+        CHECK(quarantineWriteManifest(id, "20261223-120000", files, error));
+        const auto listed = quarantineList();
+        CHECK(listed.size() == 1);
+        CHECK(listed[0].id == id && listed[0].files == 1 && listed[0].bytes == 5);
+        CHECK(quarantineEntryLine(listed[0]).find("1 file") != std::string::npos);
+        CHECK(quarantineEntryLine(listed[0]).find("1 MB") != std::string::npos);
+        std::vector<std::string> notes;
+        CHECK(quarantineRestore(id, notes, true, error));
+        CHECK(!std::filesystem::exists(std::filesystem::path(widen(srcFile))));
+        CHECK(notes.size() == 1 && notes[0].find("would restore 1 files") != std::string::npos);
+        notes.clear();
+        CHECK(quarantineRestore(id, notes, false, error));
+        CHECK(std::filesystem::exists(std::filesystem::path(widen(srcFile))));
+        CHECK(quarantineList().empty());
+        { std::ofstream out(widen(srcFile), std::ios::binary | std::ios::trunc); out << "bye"; }
+        CHECK(quarantineMoveFile(id, srcFile, stored, size, error));
+        CHECK(quarantineWriteManifest(id, "20261223-120000", { { srcFile, stored, size } }, error));
+        CHECK(quarantineDelete(id, error));
+        CHECK(quarantineList().empty());
+        CHECK(!quarantineDelete(id, error));
+        CHECK(!quarantineRestore("bad/id", notes, false, error));
+        CHECK(!quarantineMoveFile("bad/id", srcFile, stored, size, error));
+        std::error_code ec;
+        std::filesystem::remove_all(std::filesystem::path(widen(srcDir)), ec);
+        std::filesystem::remove_all(std::filesystem::path(widen(quarantineRoot())), ec);
+        const std::string qj = cleanJson(false, kCleanAll, 2, { "quarantine 20261223-120000: 2 files moved" }, "20261223-120000");
+        CHECK(qj.find("\"quarantine\":\"20261223-120000\"") != std::string::npos);
+        CHECK(cleanJson(false, kCleanAll, 2, {}).find("\"quarantine\"") == std::string::npos);
     }
 
     restoreDataDir();
