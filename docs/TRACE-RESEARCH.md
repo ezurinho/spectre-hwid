@@ -1,10 +1,72 @@
-# Trace research notes (round 15, version 1.85)
+# Trace research notes (round 16, version 1.86)
 
 Date: 2026-12-23
 
-This file lists the public sources read for the 1.84 and 1.85 trace cleanup
-rounds, what spectre now clears, and what is left out on purpose. All checks on
-this PC were read-only (key and folder counts only).
+This file lists the public sources read for the 1.84, 1.85 and 1.86 trace
+cleanup rounds, what spectre now clears, and what is left out on purpose. All
+checks on this PC were read-only (key and folder counts only).
+
+## 1.86 round (round 16)
+
+Sources read for 1.86:
+
+- `artefacts.help/windows_registry_bam_dam.html`: BAM and DAM registry paths
+  (`bam\State\UserSettings`, `bam\UserSettings`, `dam\State\UserSettings`,
+  `dam\UserSettings`). DAM holds data on connected standby devices.
+- `DFIDwiz-sketch/dfir-handbook`, `docs/windows/registry-keys.md`: registry
+  keys for DFIR: BAM/DAM, Search `RecentApps`, Office MRU (`File MRU`,
+  `Place MRU`, `Reading Locations`, `Trusted Documents\TrustRecords`),
+  `Windows Portable Devices\Devices`, `EMDMgmt` (ReadyBoost) and
+  `ApplicationAssociationToasts`.
+- `hwidspoofer.com/help/seeds`: "one seed per identity", seed list, create and
+  select a seed. 1.86 adds named seed slots (`--seed-save`, `--seed-use`,
+  `--seed-delete`, `--seed-list`, `--seed-show`).
+- `EntityRealm/EACKernelReversal`, `EAC_Complete_Spoofing_Guide.md`: EAC
+  collection paths (disk IOCTLs, SMBIOS physical memory, permanent MAC, EDID,
+  TPM EK, GPU ContainerID, volume, CPUID). Confirms the user-mode limits.
+- `gmh5225/apex-spoofer` DeepWiki, trace cleaning subsystem: stop processes,
+  purge files, purge registry, clear logs.
+- `boshyxd/HWIDInspector`: MachineGuid, HwProfileGuid, MAC, BIOS serial,
+  "Launch With Spoof" (spectre has `--temporary`).
+- `HarperZ9/phantom`: audit, generate, apply, validate, revert; deterministic
+  vendor-consistent profiles.
+- `TheHolyOneZ/ZHWID`: Linux identity switch (not Windows).
+
+Read-only counts on this PC (2026-12-23):
+
+| Target | Files or entries on this PC |
+|---|---:|
+| `bam\State\UserSettings` | 6 SIDs, 137 values |
+| `bam\UserSettings`, `dam\State\UserSettings`, `dam\UserSettings` | not present (standard on older / connected standby PCs) |
+| `ApplicationAssociationToasts` | 432 values |
+| Office 16.0 Word `File MRU` / `Place MRU` / `Reading Locations` / `TrustRecords` | 2 / 2 / 25 subkeys / 6 values |
+| Office 16.0 Excel `File MRU` | 2 values |
+| `Windows Portable Devices\Devices` | 8 subkeys (USB serials in names) |
+| `EMDMgmt` | not present |
+| `Search\RecentApps` | not present |
+| `StreamMRU` | not present |
+| `ExplorerStartupLog*.etl` | 2 files (909 KB + 40 KB) |
+| `NVIDIA App\Logs` / `SessionLogs` | 4 / 2 files |
+| LocalService `Microsoft\Windows\Caches` | 2 files |
+
+What 1.86 leaves out on purpose:
+
+- `Enum\USBSTOR` / `Enum\USB` purge: device history, but deleting Enum keys
+  can break device recognition and some keys need SYSTEM rights.
+- `MountedDevices`: drive letters, boot-critical.
+- `DeviceContainers` / `DeviceClasses`: device container GUIDs; deleting them
+  breaks device associations.
+- `DeviceMetadataCache`: device icons and metadata from Windows Update, not
+  user activity.
+- `SoftwareDistribution\Download`: update cache, not user activity.
+- `systemprofile\PowerShell`: module cache and startup profile, not command
+  history.
+- The `Windows Portable Devices\Devices` key itself: only subkeys are deleted.
+- Same as 1.84/1.85: Amcache.hve, SRUDB.dat, Windows.edb, SYSTEM.LOG1/2,
+  pagefile, hiberfil, swapfile, Windows.old, event logs beyond Application and
+  System, Appraiser, TelemetryController, Orchestrator, AppRepository,
+  UserChoice, OpenWithProgids, Search settings, GameDVR settings, TPM quote key,
+  EAC service settings and the `Security` blob.
 
 ## 1.85 round (round 15)
 

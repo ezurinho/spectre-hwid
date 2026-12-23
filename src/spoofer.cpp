@@ -1628,9 +1628,9 @@ std::string identitySeedPath()
 
 namespace {
 
-bool readIdentitySeedFile(uint64_t& out)
+bool readSeedFile(const std::string& path, uint64_t& out)
 {
-    std::ifstream in(identitySeedPath());
+    std::ifstream in(widen(path));
     if (!in) return false;
     std::string text;
     in >> text;
@@ -1649,10 +1649,10 @@ bool readIdentitySeedFile(uint64_t& out)
     return true;
 }
 
-bool writeIdentitySeedFile(uint64_t seed)
+bool writeSeedFile(const std::string& path, uint64_t seed)
 {
     if (!ensureDir(dataDir())) return false;
-    const std::wstring tmp = widen(identitySeedPath() + ".tmp");
+    const std::wstring tmp = widen(path + ".tmp");
     {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
         if (!out) return false;
@@ -1666,12 +1666,22 @@ bool writeIdentitySeedFile(uint64_t seed)
             return false;
         }
     }
-    if (!MoveFileExW(tmp.c_str(), widen(identitySeedPath()).c_str(),
+    if (!MoveFileExW(tmp.c_str(), widen(path).c_str(),
             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         DeleteFileW(tmp.c_str());
         return false;
     }
     return true;
+}
+
+bool readIdentitySeedFile(uint64_t& out)
+{
+    return readSeedFile(identitySeedPath(), out);
+}
+
+bool writeIdentitySeedFile(uint64_t seed)
+{
+    return writeSeedFile(identitySeedPath(), seed);
 }
 
 } // namespace
@@ -1753,6 +1763,109 @@ bool setIdentitySeedHex(const std::string& text, std::string& error)
         error = "cannot store the identity seed";
         return false;
     }
+    return true;
+}
+
+bool validSeedName(const std::string& name)
+{
+    if (name.empty() || name.size() > 32) return false;
+    for (char c : name) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+            || (c >= '0' && c <= '9') || c == '-' || c == '_';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+std::string seedSlotPath(const std::string& name)
+{
+    return dataDir() + "\\seeds\\" + name + ".seed";
+}
+
+bool saveIdentitySeedSlot(const std::string& name, std::string& error)
+{
+    if (!validSeedName(name)) {
+        error = "seed name must be 1-32 letters, digits, - or _";
+        return false;
+    }
+    uint64_t seed = 0;
+    if (!readIdentitySeedFile(seed)) {
+        error = "no identity seed yet - run --spoof or --seed HEX first";
+        return false;
+    }
+    if (!ensureDir(dataDir() + "\\seeds") || !writeSeedFile(seedSlotPath(name), seed)) {
+        error = "cannot store the seed";
+        return false;
+    }
+    return true;
+}
+
+bool useIdentitySeedSlot(const std::string& name, std::string& error)
+{
+    if (!validSeedName(name)) {
+        error = "seed name must be 1-32 letters, digits, - or _";
+        return false;
+    }
+    uint64_t seed = 0;
+    if (!readSeedFile(seedSlotPath(name), seed)) {
+        error = "no saved seed named " + name;
+        return false;
+    }
+    if (!writeIdentitySeedFile(seed)) {
+        error = "cannot store the identity seed";
+        return false;
+    }
+    return true;
+}
+
+bool deleteIdentitySeedSlot(const std::string& name, std::string& error)
+{
+    if (!validSeedName(name)) {
+        error = "seed name must be 1-32 letters, digits, - or _";
+        return false;
+    }
+    if (!DeleteFileW(widen(seedSlotPath(name)).c_str())) {
+        error = "no saved seed named " + name;
+        return false;
+    }
+    return true;
+}
+
+std::vector<std::string> listIdentitySeedSlots()
+{
+    std::vector<std::string> names;
+    std::error_code ec;
+    const std::filesystem::path dir = std::filesystem::path(widen(dataDir() + "\\seeds"));
+    if (!std::filesystem::exists(dir, ec)) return names;
+    for (const auto& entry : std::filesystem::directory_iterator(dir,
+            std::filesystem::directory_options::skip_permission_denied, ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        if (entry.path().extension() != L".seed") continue;
+        const std::string name = utf8(entry.path().stem().wstring());
+        if (validSeedName(name)) names.push_back(name);
+    }
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
+bool readIdentitySeedSlotHex(const std::string& name, std::string& hex)
+{
+    if (!validSeedName(name)) return false;
+    uint64_t seed = 0;
+    if (!readSeedFile(seedSlotPath(name), seed)) return false;
+    char buffer[32]{};
+    std::snprintf(buffer, sizeof(buffer), "%016llx", static_cast<unsigned long long>(seed));
+    hex = buffer;
+    return true;
+}
+
+bool currentIdentitySeedHex(std::string& hex)
+{
+    uint64_t seed = 0;
+    if (!readIdentitySeedFile(seed)) return false;
+    char buffer[32]{};
+    std::snprintf(buffer, sizeof(buffer), "%016llx", static_cast<unsigned long long>(seed));
+    hex = buffer;
     return true;
 }
 
@@ -2296,6 +2409,33 @@ void addAuditEntry(std::vector<AuditEntry>& out, const std::string& label, const
     entry.value = value;
     entry.present = !value.empty();
     out.push_back(entry);
+}
+
+// 1.86: read-only count of values under every subkey of one key (BAM/DAM).
+int countSubkeyValues(HKEY root, const std::wstring& path)
+{
+    int count = 0;
+    for (const std::wstring& sub : regSubkeys(root, path))
+        count += countRegValues(root, path + L"\\" + sub);
+    return count;
+}
+
+// 1.86: Office MRU keys under HKCU\Software\Microsoft\Office\<ver>\<app>.
+// Each entry is { path, tree }: tree keys are deleted, others clear values.
+std::vector<std::pair<std::wstring, bool>> officeMruTargets()
+{
+    std::vector<std::pair<std::wstring, bool>> out;
+    const std::wstring root = L"Software\\Microsoft\\Office";
+    for (const std::wstring& ver : regSubkeys(HKEY_CURRENT_USER, root)) {
+        for (const std::wstring& app : regSubkeys(HKEY_CURRENT_USER, root + L"\\" + ver)) {
+            const std::wstring base = root + L"\\" + ver + L"\\" + app;
+            out.push_back({ base + L"\\File MRU", false });
+            out.push_back({ base + L"\\Place MRU", false });
+            out.push_back({ base + L"\\Reading Locations", true });
+            out.push_back({ base + L"\\Security\\Trusted Documents\\TrustRecords", false });
+        }
+    }
+    return out;
 }
 
 } // namespace
@@ -2891,6 +3031,9 @@ std::vector<AuditEntry> collectAudit()
                 L"C:\\ProgramData\\NVIDIA Corporation\\GameSessionTelemetry",
                 L"C:\\ProgramData\\NVIDIA Corporation\\FrameViewSDK",
                 L"C:\\ProgramData\\NVIDIA Corporation\\GfnRuntimeSdk",
+                // 1.86: NVIDIA App logs and session logs.
+                L"C:\\ProgramData\\NVIDIA Corporation\\NVIDIA App\\Logs",
+                L"C:\\ProgramData\\NVIDIA Corporation\\NVIDIA App\\SessionLogs",
             };
             int nvidia = 0;
             for (const wchar_t* dir : nvidiaDirs) {
@@ -2911,6 +3054,8 @@ std::vector<AuditEntry> collectAudit()
                 L"C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\ConnectedDevicesPlatform",
                 L"C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Microsoft\\Windows\\History",
                 L"C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\History",
+                // 1.86: LocalService icon cache.
+                L"C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Microsoft\\Windows\\Caches",
             };
             int service = 0;
             for (const wchar_t* dir : serviceDirs) {
@@ -2987,6 +3132,43 @@ std::vector<AuditEntry> collectAudit()
             const int diagEventLog = countRegValues(HKEY_LOCAL_MACHINE,
                 L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Diagnostics\\DiagTrack\\SevilleEventlogManager");
             addAuditEntry(out, "trace DiagTrack event log state", diagEventLog > 0 ? entryCountText(diagEventLog) : "");
+            // 1.86: BAM/DAM, app toasts, Office MRU, portable devices, ReadyBoost,
+            // Search recent apps, StreamMRU and Explorer startup logs.
+            const int bam = countSubkeyValues(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\bam\\State\\UserSettings")
+                + countSubkeyValues(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\bam\\UserSettings")
+                + countSubkeyValues(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\dam\\State\\UserSettings")
+                + countSubkeyValues(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\dam\\UserSettings");
+            addAuditEntry(out, "trace BAM", bam > 0 ? entryCountText(bam) : "");
+            const int toasts = countRegValues(HKEY_CURRENT_USER,
+                L"Software\\Microsoft\\Windows\\CurrentVersion\\ApplicationAssociationToasts");
+            addAuditEntry(out, "trace ApplicationAssociationToasts", toasts > 0 ? entryCountText(toasts) : "");
+            int office = 0;
+            for (const auto& target : officeMruTargets()) {
+                office += target.second ? countRegTree(HKEY_CURRENT_USER, target.first)
+                                        : countRegValues(HKEY_CURRENT_USER, target.first);
+            }
+            addAuditEntry(out, "trace Office MRU", office > 0 ? entryCountText(office) : "");
+            const int wpd = countRegTree(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows Portable Devices\\Devices");
+            addAuditEntry(out, "trace Portable devices", wpd > 0 ? entryCountText(wpd) : "");
+            const int emd = countRegTree(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\EMDMgmt");
+            addAuditEntry(out, "trace ReadyBoost history", emd > 0 ? entryCountText(emd) : "");
+            const int recentApps = countRegTree(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Search\\RecentApps");
+            addAuditEntry(out, "trace Search recent apps", recentApps > 0 ? entryCountText(recentApps) : "");
+            const int streamMru = countRegValues(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StreamMRU");
+            addAuditEntry(out, "trace StreamMRU", streamMru > 0 ? entryCountText(streamMru) : "");
+            int startupLogs = 0;
+            {
+                std::error_code ec;
+                const std::filesystem::path dir = std::filesystem::path(local + L"\\Microsoft\\Windows\\Explorer");
+                if (std::filesystem::exists(dir, ec)) {
+                    for (const auto& entry : std::filesystem::directory_iterator(dir,
+                            std::filesystem::directory_options::skip_permission_denied, ec)) {
+                        const std::wstring name = entry.path().filename().wstring();
+                        if (name.rfind(L"ExplorerStartupLog", 0) == 0 && entry.path().extension() == L".etl") ++startupLogs;
+                    }
+                }
+            }
+            addAuditEntry(out, "trace Explorer startup logs", fileCountText(startupLogs));
         }
     }
 
@@ -3160,6 +3342,21 @@ std::string cleanCategoryList(unsigned categories)
     return out.empty() ? "none" : out;
 }
 
+std::string cleanJson(bool dryRun, unsigned categories, int removed, const std::vector<std::string>& notes)
+{
+    std::string out = "{\"dryRun\":";
+    out += dryRun ? "true" : "false";
+    out += ",\"categories\":\"" + jsonEscape(cleanCategoryList(categories)) + "\"";
+    out += ",\"removed\":" + std::to_string(removed);
+    out += ",\"notes\":[";
+    for (size_t i = 0; i < notes.size(); ++i) {
+        if (i) out += ",";
+        out += "\"" + jsonEscape(notes[i]) + "\"";
+    }
+    out += "]}";
+    return out;
+}
+
 std::vector<std::pair<std::string, std::string>> traceFileTargets(const std::string& appdata)
 {
     std::vector<std::pair<std::string, std::string>> files;
@@ -3231,6 +3428,9 @@ std::vector<std::string> traceDirTargets(const std::string& temp, const std::str
         dirs.push_back(programData + "\\NVIDIA Corporation\\GameSessionTelemetry");
         dirs.push_back(programData + "\\NVIDIA Corporation\\FrameViewSDK");
         dirs.push_back(programData + "\\NVIDIA Corporation\\GfnRuntimeSdk");
+        // 1.86: NVIDIA App logs and session logs.
+        dirs.push_back(programData + "\\NVIDIA Corporation\\NVIDIA App\\Logs");
+        dirs.push_back(programData + "\\NVIDIA Corporation\\NVIDIA App\\SessionLogs");
     }
     // 1.83: kernel crash dumps and CBS logs.
     dirs.push_back("C:\\Windows\\LiveKernelReports");
@@ -3259,6 +3459,10 @@ std::vector<std::string> traceDirTargets(const std::string& temp, const std::str
     dirs.push_back("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\History");
     dirs.push_back("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\Caches");
     dirs.push_back("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\INetCache");
+    // 1.86: LocalService icon cache and the service profile IE caches.
+    dirs.push_back("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Microsoft\\Windows\\Caches");
+    dirs.push_back("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Microsoft\\Windows\\INetCache");
+    dirs.push_back("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\INetCache");
     return dirs;
 }
 
@@ -3289,6 +3493,13 @@ std::vector<TraceRegTarget> traceRegistryTargets()
         { "EAC registry (WOW64)", HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\EasyAntiCheat", kTraceValues, nullptr },
         { "EAC user registry", HKEY_CURRENT_USER, L"Software\\EasyAntiCheat", kTraceValues, nullptr },
         { "EAC service attestation", HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\EasyAntiCheat\\Attestation", kTraceValues, nullptr },
+        // 1.86: app toasts, media MRU, old Search recent apps, ReadyBoost
+        // volume history and portable device history.
+        { "ApplicationAssociationToasts", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\ApplicationAssociationToasts", kTraceValues, nullptr },
+        { "StreamMRU", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StreamMRU", kTraceValues, nullptr },
+        { "Search recent apps", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Search\\RecentApps", kTraceTree, nullptr },
+        { "ReadyBoost history", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\EMDMgmt", kTraceTree, nullptr },
+        { "Portable devices", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows Portable Devices\\Devices", kTraceSubkeys, nullptr },
     };
 }
 
@@ -3336,24 +3547,31 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
             removed += inDir;
         }
 
-        // Explorer thumbnail / icon cache: only the cache files, not the directory.
+        // Explorer thumbnail / icon cache and startup logs: only the files, not the directory.
         if (local.size() > 10) {
             const std::filesystem::path explorerDir = std::filesystem::path(widen(local)) / L"Microsoft" / L"Windows" / L"Explorer";
             std::error_code ec;
             if (std::filesystem::exists(explorerDir, ec)) {
                 int inDir = 0;
+                int startupLogs = 0;
                 for (const auto& entry : std::filesystem::directory_iterator(explorerDir,
                         std::filesystem::directory_options::skip_permission_denied, ec)) {
                     const std::wstring name = entry.path().filename().wstring();
                     const bool cache = (name.rfind(L"thumbcache_", 0) == 0 || name.rfind(L"iconcache_", 0) == 0)
                         && entry.path().extension() == L".db";
-                    if (!cache) continue;
-                    if (dryRun) { ++inDir; continue; }
+                    // 1.86: Explorer startup logs (ETL).
+                    const bool startup = name.rfind(L"ExplorerStartupLog", 0) == 0
+                        && entry.path().extension() == L".etl";
+                    if (!cache && !startup) continue;
+                    if (dryRun) { if (cache) ++inDir; else ++startupLogs; continue; }
                     std::error_code removeEc;
-                    if (std::filesystem::remove(entry.path(), removeEc)) ++inDir;
+                    if (std::filesystem::remove(entry.path(), removeEc)) {
+                        if (cache) ++inDir; else ++startupLogs;
+                    }
                 }
                 if (inDir > 0) notes.push_back("thumbnail cache: " + std::to_string(inDir) + (inDir == 1 ? " file" : " files"));
-                removed += inDir;
+                if (startupLogs > 0) notes.push_back("Explorer startup logs: " + std::to_string(startupLogs) + (startupLogs == 1 ? " file" : " files"));
+                removed += inDir + startupLogs;
             }
         }
 
@@ -3458,13 +3676,22 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
             if (entries > 0) notes.push_back("UserAssist history cleared");
         }
 
-        // BAM (Background Activity Moderator): last-executed binaries per user SID.
+        // BAM / DAM (Background / Desktop Activity Moderator): last-executed
+        // binaries per user SID. 1.86: also the old bam\UserSettings path and
+        // the DAM keys (connected standby devices).
         {
-            const std::wstring path = L"SYSTEM\\CurrentControlSet\\Services\\bam\\State\\UserSettings";
+            const wchar_t* bamPaths[] = {
+                L"SYSTEM\\CurrentControlSet\\Services\\bam\\State\\UserSettings",
+                L"SYSTEM\\CurrentControlSet\\Services\\bam\\UserSettings",
+                L"SYSTEM\\CurrentControlSet\\Services\\dam\\State\\UserSettings",
+                L"SYSTEM\\CurrentControlSet\\Services\\dam\\UserSettings",
+            };
             int entries = 0;
-            for (const std::wstring& sid : regSubkeys(HKEY_LOCAL_MACHINE, path))
-                entries += clearAllValues(HKEY_LOCAL_MACHINE, path + L"\\" + sid, dryRun);
-            if (entries > 0) notes.push_back("BAM history: " + entryCountText(entries));
+            for (const wchar_t* path : bamPaths) {
+                for (const std::wstring& sid : regSubkeys(HKEY_LOCAL_MACHINE, path))
+                    entries += clearAllValues(HKEY_LOCAL_MACHINE, std::wstring(path) + L"\\" + sid, dryRun);
+            }
+            if (entries > 0) notes.push_back("BAM/DAM history: " + entryCountText(entries));
         }
 
         // 1.79: telemetry / defrag / volume history keys (btbd/hwid list).
@@ -3601,6 +3828,10 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
                 entries = clearMruValues(target.root, target.path, dryRun);
             } else if (target.kind == kTraceTree) {
                 entries = deleteKeyTree(target.root, target.path, dryRun);
+            } else if (target.kind == kTraceSubkeys) {
+                const std::wstring base = target.path;
+                for (const std::wstring& sub : regSubkeys(target.root, base))
+                    entries += deleteKeyTree(target.root, base + L"\\" + sub, dryRun);
             } else if (target.kind == kTraceValue && target.value) {
                 DWORD type = 0;
                 std::vector<uint8_t> data;
@@ -3616,6 +3847,17 @@ int cleanTraces(std::vector<std::string>& notes, bool dryRun, unsigned categorie
         {
             const int entries = clearOpenWithListHistory(dryRun);
             if (entries > 0) notes.push_back("FileExts OpenWithList: " + entryCountText(entries));
+        }
+
+        // 1.86: Office MRU: recent documents, places, reading positions and
+        // trusted documents.
+        {
+            int entries = 0;
+            for (const auto& target : officeMruTargets()) {
+                entries += target.second ? deleteKeyTree(HKEY_CURRENT_USER, target.first, dryRun)
+                                         : clearAllValues(HKEY_CURRENT_USER, target.first, dryRun);
+            }
+            if (entries > 0) notes.push_back("Office MRU: " + entryCountText(entries));
         }
     }
 

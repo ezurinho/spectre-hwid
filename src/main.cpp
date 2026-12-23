@@ -85,6 +85,11 @@ void usage()
         "  spectre --export FILE          export the identity seed bundle (portable, v1)\n"
         "  spectre --import FILE          import an identity seed bundle written by --export\n"
         "  spectre --seed HEX             set the stable identity seed (16 hex chars) for the next spoof\n"
+        "  spectre --seed-show            print the current identity seed (16 hex chars)\n"
+        "  spectre --seed-save NAME       save the current seed under a name (one seed per identity)\n"
+        "  spectre --seed-use NAME        switch to a saved seed (run --spoof after)\n"
+        "  spectre --seed-delete NAME     remove a saved seed\n"
+        "  spectre --seed-list            list saved seeds with their hex value\n"
         "  spectre --verify-update        check + download + verify the signed SHA256 of the latest exe, write nothing\n"
         "  spectre --spoof [options]      randomize IDs (backup is written first)\n"
         "      --profile <name>           full | quick | stealth | security | guard (ignored when --only is given)\n"
@@ -149,6 +154,7 @@ void usage()
         "                                 launcher caches\n"
         "                                 (--only files,registry,network,logs,caches: pick what to clear)\n"
         "                                 (--dry-run: show what would be removed, delete nothing)\n"
+        "                                 (--json: machine output)\n"
         "\n"
         "Registry IDs: MachineGuid, HwProfileGuid, ProductId, Setup\\Pid, SQM MachineId,\n"
         "SusClientId(+Validation), DigitalProductId (only when present).\n"
@@ -431,11 +437,15 @@ bool doRestore(bool force, bool dryRun = false)
     return false;
 }
 
-bool doClean(bool dryRun = false, unsigned categories = kCleanAll)
+bool doClean(bool dryRun = false, unsigned categories = kCleanAll, bool jsonOut = false)
 {
     std::vector<std::string> notes;
     const int removed = cleanTraces(notes, dryRun, categories);
     if (!dryRun) appendSpoofHistory(timestamp(), "clean", "traces", "");
+    if (jsonOut) {
+        std::printf("%s\n", cleanJson(dryRun, categories, removed, notes).c_str());
+        return true;
+    }
     std::printf("\n[%s]\n  %s\n", dryRun ? "clean dry run" : "clean",
         cleanSummaryLine(removed, dryRun).c_str());
     if (categories != kCleanAll)
@@ -899,6 +909,11 @@ int main(int argc, char** argv)
     std::string exportPath;
     std::string importPath;
     std::string seedHex; // 1.85
+    std::string seedSaveName; // 1.86
+    std::string seedUseName;
+    std::string seedDeleteName;
+    bool flagSeedList = false;
+    bool flagSeedShow = false;
     std::string profileSave;
     std::string profileDelete;
     std::string profileExport;
@@ -1064,6 +1079,20 @@ int main(int argc, char** argv)
             if (i + 1 >= argc) { std::printf("[!] --seed needs 16 hex chars\n"); return 1; }
             seedHex = argv[++i];
         }
+        else if (std::strcmp(arg, "--seed-show") == 0) flagSeedShow = true;
+        else if (std::strcmp(arg, "--seed-list") == 0) flagSeedList = true;
+        else if (std::strcmp(arg, "--seed-save") == 0) {
+            if (i + 1 >= argc) { std::printf("[!] --seed-save needs a name\n"); return 1; }
+            seedSaveName = argv[++i];
+        }
+        else if (std::strcmp(arg, "--seed-use") == 0) {
+            if (i + 1 >= argc) { std::printf("[!] --seed-use needs a name\n"); return 1; }
+            seedUseName = argv[++i];
+        }
+        else if (std::strcmp(arg, "--seed-delete") == 0) {
+            if (i + 1 >= argc) { std::printf("[!] --seed-delete needs a name\n"); return 1; }
+            seedDeleteName = argv[++i];
+        }
         else if (std::strcmp(arg, "--profile") == 0) {
             if (i + 1 >= argc) { std::printf("[!] --profile needs a name (full, quick, stealth, security)\n"); return 1; }
             profile = argv[++i];
@@ -1182,6 +1211,108 @@ int main(int argc, char** argv)
             std::printf("[seed] identity seed set to %s\n", seedText);
         }
         if (mode.empty()) return 0;
+    }
+
+    // 1.86: named identity seeds (one seed per identity).
+    if (flagSeedShow || flagSeedList || !seedSaveName.empty() || !seedDeleteName.empty() || !seedUseName.empty()) {
+        if (!seedHex.empty()) {
+            std::printf("[!] use --seed or --seed-use, not both\n");
+            return 1;
+        }
+        if (!seedSaveName.empty() || !seedDeleteName.empty() || flagSeedList || flagSeedShow) {
+            if (!mode.empty()) {
+                std::printf("[!] use --seed-show, --seed-list, --seed-save or --seed-delete alone\n");
+                return 1;
+            }
+        }
+        if (flagSeedShow) {
+            std::string hex;
+            if (currentIdentitySeedHex(hex)) std::printf("[seed] identity seed %s\n", hex.c_str());
+            else std::printf("[seed] no identity seed yet\n");
+            return 0;
+        }
+        if (flagSeedList) {
+            const std::vector<std::string> names = listIdentitySeedSlots();
+            std::printf("[seed] saved seeds:\n");
+            if (names.empty()) std::printf("  (none)\n");
+            for (const std::string& name : names) {
+                std::string hex;
+                if (!readIdentitySeedSlotHex(name, hex)) hex = "(unreadable)";
+                std::printf("  %s  %s\n", name.c_str(), hex.c_str());
+            }
+            return 0;
+        }
+        if (!seedSaveName.empty()) {
+            if (!validSeedName(seedSaveName)) {
+                std::printf("[!] bad seed name: %s (use 1-32 letters, digits, - or _)\n", seedSaveName.c_str());
+                return 1;
+            }
+            std::string hex;
+            if (!currentIdentitySeedHex(hex)) {
+                std::printf("[!] no identity seed yet - run --spoof or --seed HEX first\n");
+                return 1;
+            }
+            if (flagDryRun) {
+                std::printf("[seed] would save identity seed %s as %s (dry run)\n", hex.c_str(), seedSaveName.c_str());
+                return 0;
+            }
+            std::string error;
+            if (!saveIdentitySeedSlot(seedSaveName, error)) {
+                std::printf("[!] %s\n", error.c_str());
+                return 1;
+            }
+            std::printf("[seed] saved identity seed %s as %s\n", hex.c_str(), seedSaveName.c_str());
+            return 0;
+        }
+        if (!seedDeleteName.empty()) {
+            if (!validSeedName(seedDeleteName)) {
+                std::printf("[!] bad seed name: %s (use 1-32 letters, digits, - or _)\n", seedDeleteName.c_str());
+                return 1;
+            }
+            std::string hex;
+            if (!readIdentitySeedSlotHex(seedDeleteName, hex)) {
+                std::printf("[!] no saved seed named %s\n", seedDeleteName.c_str());
+                return 1;
+            }
+            if (flagDryRun) {
+                std::printf("[seed] would delete saved seed %s (dry run)\n", seedDeleteName.c_str());
+                return 0;
+            }
+            std::string error;
+            if (!deleteIdentitySeedSlot(seedDeleteName, error)) {
+                std::printf("[!] %s\n", error.c_str());
+                return 1;
+            }
+            std::printf("[seed] deleted saved seed %s\n", seedDeleteName.c_str());
+            return 0;
+        }
+        if (!seedUseName.empty()) {
+            if (opt.newIdentity || opt.guard) {
+                std::printf("[!] use --seed-use without --new-identity or --guard\n");
+                return 1;
+            }
+            if (!validSeedName(seedUseName)) {
+                std::printf("[!] bad seed name: %s (use 1-32 letters, digits, - or _)\n", seedUseName.c_str());
+                return 1;
+            }
+            std::string hex;
+            if (!readIdentitySeedSlotHex(seedUseName, hex)) {
+                std::printf("[!] no saved seed named %s\n", seedUseName.c_str());
+                return 1;
+            }
+            if (flagDryRun) {
+                std::printf("[seed] would use saved seed %s (%s) (dry run)\n", seedUseName.c_str(), hex.c_str());
+                if (mode.empty()) return 0;
+            } else {
+                std::string error;
+                if (!useIdentitySeedSlot(seedUseName, error)) {
+                    std::printf("[!] %s\n", error.c_str());
+                    return 1;
+                }
+                std::printf("[seed] using saved seed %s (%s)\n", seedUseName.c_str(), hex.c_str());
+                if (mode.empty()) return 0;
+            }
+        }
     }
 
     if (mode == "version") {
@@ -1688,6 +1819,6 @@ int main(int argc, char** argv)
                         spoofReportFile) ? 0 : 1;
     if (mode == "backup-status") return doBackupStatus(flagJson) ? 0 : 1;
     if (mode == "restore") return doRestore(flagForce) ? 0 : 1;
-    if (mode == "clean") return doClean(flagDryRun, cleanCategories) ? 0 : 1;
+    if (mode == "clean") return doClean(flagDryRun, cleanCategories, flagJson) ? 0 : 1;
     return 0;
 }
