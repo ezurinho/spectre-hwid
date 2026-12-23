@@ -5246,6 +5246,7 @@ int renderGui(const std::string& dir)
         appendLog(state->log, "  + cleaned 31 trace files, emptied Recycle Bin");
         appendLog(state->log, "  + cleared boot logs, update logs, NVIDIA telemetry");
         appendLog(state->log, "  + cleared EAC registry traces, 7 launcher caches");
+        appendLog(state->log, "[i] identity seed 4f2a91c0e3b1d7a2 - stable");
         appendLog(state->log, "[i] original values saved to C:\\ProgramData\\Spectre\\backup.json");
         updateSummaryAndControls(hwnd, *state);
     }

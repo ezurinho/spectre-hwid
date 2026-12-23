@@ -1,8 +1,38 @@
 # spectre
 
-[![Download spectre 1.85](https://img.shields.io/badge/Download-v1.85-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.86](https://img.shields.io/badge/Download-v1.86-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.86 changes
+
+- **Named identity seeds.** Keep one seed per identity:
+  - `--seed-save NAME` saves the current seed under a name (1-32 letters, digits, `-` or `_`);
+  - `--seed-use NAME` switches the stable identity to a saved seed (run `--spoof` after);
+  - `--seed-delete NAME` removes a saved seed;
+  - `--seed-list` lists saved seeds with their hex value;
+  - `--seed-show` prints the current identity seed.
+  Seeds are stored in `%ProgramData%\Spectre\seeds\<name>.seed`. `--dry-run` prints what would
+  happen and writes nothing.
+- **`--clean --json`.** `--clean` and `--clean --dry-run` now print one JSON line
+  (`dryRun`, `categories`, `removed`, `notes`) for scripts.
+- **More trace cleanup.** `--clean` and `--traces` now also clear:
+  - BAM/DAM history: the old `bam\UserSettings` path and the `dam\State\UserSettings` /
+    `dam\UserSettings` keys (connected standby devices);
+  - `ApplicationAssociationToasts` (app-file associations), `StreamMRU`, Search `RecentApps`,
+    ReadyBoost `EMDMgmt`, and the `Windows Portable Devices\Devices` subkeys (USB serials in
+    key names; the key itself stays);
+  - Office MRU: `File MRU`, `Place MRU`, `Reading Locations` and
+    `Security\Trusted Documents\TrustRecords` for every Office version and app;
+  - `ExplorerStartupLog*.etl` in the Explorer folder, NVIDIA App `Logs` and `SessionLogs`,
+    and the LocalService icon cache plus LocalService / NetworkService IE caches.
+- **Audit.** `--audit` adds `trace BAM`, `trace ApplicationAssociationToasts`, `trace Office MRU`,
+  `trace Portable devices`, `trace ReadyBoost history`, `trace Search recent apps`,
+  `trace StreamMRU` and `trace Explorer startup logs`; `trace NVIDIA telemetry` and
+  `trace service profile` include the new folders.
+- **GUI.** The demo log shows the stable identity seed line.
+- **Research.** `docs/TRACE-RESEARCH.md` has the round 16 sources and what is left out.
+- **Tests.** 3044 checks, 0 failures. Renders at docs/renders/spectre-1.86-*.png.
 
 ## What 1.85 changes
 
@@ -748,6 +778,9 @@ spectre                        open the Windows GUI (default)
 - `spectre --seed HEX` (1.85): set the stable identity seed directly (16 hex chars, `0x`
   prefix allowed, zero rejected). `--seed` alone sets the seed and exits; with `--spoof` it
   sets the seed first; with `--dry-run` it prints the seed and writes nothing.
+- Named seeds (1.86): `--seed-save NAME`, `--seed-use NAME`, `--seed-delete NAME`,
+  `--seed-list` and `--seed-show` keep one seed per identity in
+  `%ProgramData%\Spectre\seeds\<name>.seed`. Names are 1-32 letters, digits, `-` or `_`.
 - `spectre --verify-update`: runs the full update path (check, download, SHA256 verify)
   and writes nothing to disk, so you can confirm a release before applying it.
 - Tests: 1438 checks, 0 failures.
@@ -1039,12 +1072,12 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 | Volume serial | NTFS boot sector, offset `0x48` | new 32-bit serial, verified by re-reading the sector |
 | MAC address | `NetworkAddress` on real Ethernet/Wi-Fi NIC class entries only | real vendor OUI kept for universal NICs, last 3 bytes randomized; when `PermanentAddress` is missing the live adapter MAC is read by `NetCfgInstanceId`; LAA NICs keep the LAA bit; virtual/VPN/Bluetooth/debug adapters skipped |
 | Hostname (opt-in, `--hostname`) | `SetComputerNameExW` | `DESKTOP-XXXXXXX` |
-| Traces (`--traces`) | `%TEMP%`, `%LOCALAPPDATA%\Temp`, `C:\Windows\Temp`, `Prefetch`, `%LOCALAPPDATA%\D3DSCache`, `CrashDumps`, WER report archive/queue + `WER\Temp`, `Recent` + Jump Lists (`AutomaticDestinations`, `CustomDestinations`), `%LOCALAPPDATA%\Microsoft\Windows\Explorer\thumbcache_*.db` + `iconcache_*.db`, `%LOCALAPPDATA%\IconCache.db`, `%LOCALAPPDATA%\Microsoft\Windows\Caches`, `ConnectedDevicesPlatform`, `Windows\History`, `Windows\Notifications`, `LiveKernelReports`, `Minidump`, `MEMORY.DMP`, `Diagnosis\ETLLogs` + `EventTranscript`, `Logs\CBS`, `RecentFileCache.bcf`, service profile traces, PowerShell history, setupapi logs, DNS, ARP, USN journal, launcher caches | best-effort delete + cache flush; `--clean --only files,registry,network,logs,caches` picks what to clear |
-| Registry traces | `RunMRU`, `RecentDocs`, `UserAssist`, `MountPoints2`, `bam\State\UserSettings\*`, `DiagTrack\SettingsRequests`, `Dfrg\Statistics`, `BitBucket\Volume` + `LastEnum`, `MountPoints2\CPC\Volume`, `Compatibility Assistant\Store` + `Persisted`, `FeatureUsage`, `ComDlg32`, `TypedPaths`, `WordWheelQuery`, `MuiCache`, `ShellBags` (`BagMRU` + `Bags`), `AppCompatFlags\Custom` + `InstalledSDB`, ShimCache, EAC registry values (`EasyAntiCheat_EOS`, `EasyAntiCheat`, service `Attestation`) | values / keys removed (backup not needed, they are usage history); TPM quote key and service settings stay |
+| Traces (`--traces`) | `%TEMP%`, `%LOCALAPPDATA%\Temp`, `C:\Windows\Temp`, `Prefetch`, `%LOCALAPPDATA%\D3DSCache`, `CrashDumps`, WER report archive/queue + `WER\Temp`, `Recent` + Jump Lists (`AutomaticDestinations`, `CustomDestinations`), `%LOCALAPPDATA%\Microsoft\Windows\Explorer\thumbcache_*.db` + `iconcache_*.db` + `ExplorerStartupLog*.etl`, `%LOCALAPPDATA%\IconCache.db`, `%LOCALAPPDATA%\Microsoft\Windows\Caches`, `ConnectedDevicesPlatform`, `Windows\History`, `Windows\Notifications`, `LiveKernelReports`, `Minidump`, `MEMORY.DMP`, `Diagnosis\ETLLogs` + `EventTranscript`, `Logs\CBS`, `RecentFileCache.bcf`, service profile traces, NVIDIA App `Logs` + `SessionLogs`, PowerShell history, setupapi logs, DNS, ARP, USN journal, launcher caches | best-effort delete + cache flush; `--clean --only files,registry,network,logs,caches` picks what to clear; `--clean --json` prints machine output |
+| Registry traces | `RunMRU`, `RecentDocs`, `UserAssist`, `MountPoints2`, `bam\State\UserSettings\*` + `bam\UserSettings` + `dam\State\UserSettings` + `dam\UserSettings`, `DiagTrack\SettingsRequests`, `Dfrg\Statistics`, `BitBucket\Volume` + `LastEnum`, `MountPoints2\CPC\Volume`, `Compatibility Assistant\Store` + `Persisted`, `FeatureUsage`, `ComDlg32`, `TypedPaths`, `WordWheelQuery`, `MuiCache`, `ShellBags` (`BagMRU` + `Bags`), `AppCompatFlags\Custom` + `InstalledSDB`, ShimCache, EAC registry values (`EasyAntiCheat_EOS`, `EasyAntiCheat`, service `Attestation`), `ApplicationAssociationToasts`, `StreamMRU`, Search `RecentApps`, ReadyBoost `EMDMgmt`, `Windows Portable Devices\Devices` subkeys, Office MRU (`File MRU`, `Place MRU`, `Reading Locations`, `TrustRecords`) | values / keys removed (backup not needed, they are usage history); TPM quote key and service settings stay |
 | Network history | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkList\Profiles`, `Signatures\Unmanaged`, `Signatures\Managed` | subkeys removed (SSID / gateway MAC / timestamps); the machine reconnects as a new network profile. Not restored by `--restore` |
 | Event logs | Application, System | `ClearEventLog` best effort (Security is skipped; it needs extra rights) |
 
-Options: `--profile full,quick,stealth,security,guard`, `--only registry,smbios,edid,mac,volume,hostname`, `--skip registry,smbios,edid,mac,volume,hostname,traces,caches`, `--dry-run`, `--allow-system-volume`, `--temporary`, `--traces`, `--new-identity`, `--seed HEX`, `--tune-bounds`, `--guard`, `--cpu-id`, `--no-caches`, `--silent`. `--clean --only files,registry,network,logs,caches` picks what to clear.
+Options: `--profile full,quick,stealth,security,guard`, `--only registry,smbios,edid,mac,volume,hostname`, `--skip registry,smbios,edid,mac,volume,hostname,traces,caches`, `--dry-run`, `--allow-system-volume`, `--temporary`, `--traces`, `--new-identity`, `--seed HEX`, `--seed-show`, `--seed-save NAME`, `--seed-use NAME`, `--seed-delete NAME`, `--seed-list`, `--tune-bounds`, `--guard`, `--cpu-id`, `--no-caches`, `--silent`. `--clean --only files,registry,network,logs,caches` picks what to clear; `--clean --json` prints machine output.
 Auto-rotate: `--rotate-enable --rotate-hours N`, `--rotate-disable`, `--rotate-status`, `--rotate-run`, `--rotate-task-install`, `--rotate-task-remove`, `--rotate-task-status`.
 Restore preview: `--restore --dry-run` (reads only, writes nothing).
 Read-only: `--list`, `--audit`, `--audit-json`, `--audit-html FILE`, `--consistency`, `--doctor`, `--verify`, `--backup-status`, `--rotate-status`, `--clean --dry-run`.
@@ -1090,7 +1123,7 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.85** (EAC registry traces, --clean --only caches, --seed HEX, service profile traces, MEMORY.DMP, audit fixes). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.86** (named identity seeds, --clean --json, BAM/DAM, Office MRU, portable devices, Explorer startup logs, NVIDIA App logs). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 0/1/2/3/4/11/17), the validator,
   audit helpers, the HTML report, the auto-rotate task XML, the restore preview, the system
   volume guard, the CHID count parser, the hostname shape, UUID v4/v5 shape and vectors, MAC OUI

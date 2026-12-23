@@ -1479,6 +1479,48 @@ int main()
         CHECK(loadOrCreateIdentitySeed(false, nullptr) == 0x0123456789abcdefull);
         clearIdentitySeed();
     }
+    // 1.86: named identity seeds (seed slots).
+    {
+        CHECK(validSeedName("work"));
+        CHECK(validSeedName("alt-1"));
+        CHECK(validSeedName("a_b"));
+        CHECK(validSeedName("A1"));
+        CHECK(!validSeedName(""));
+        CHECK(!validSeedName("."));
+        CHECK(!validSeedName(".."));
+        CHECK(!validSeedName("a/b"));
+        CHECK(!validSeedName("a\\b"));
+        CHECK(!validSeedName("a b"));
+        CHECK(!validSeedName("a.b"));
+        CHECK(!validSeedName(std::string(33, 'a')));
+        CHECK(seedSlotPath("work") == dataDir() + "\\seeds\\work.seed");
+        std::string error;
+        CHECK(!saveIdentitySeedSlot("work", error)); // no current seed yet
+        CHECK(setIdentitySeedHex("1111222233334444", error));
+        CHECK(saveIdentitySeedSlot("work", error));
+        CHECK(setIdentitySeedHex("aaaabbbbccccdddd", error));
+        CHECK(saveIdentitySeedSlot("alt", error));
+        const std::vector<std::string> names = listIdentitySeedSlots();
+        CHECK(names.size() == 2);
+        CHECK(names[0] == "alt" && names[1] == "work");
+        std::string hex;
+        CHECK(readIdentitySeedSlotHex("work", hex) && hex == "1111222233334444");
+        CHECK(readIdentitySeedSlotHex("alt", hex) && hex == "aaaabbbbccccdddd");
+        CHECK(!readIdentitySeedSlotHex("missing", hex));
+        CHECK(currentIdentitySeedHex(hex) && hex == "aaaabbbbccccdddd");
+        CHECK(useIdentitySeedSlot("work", error));
+        CHECK(currentIdentitySeedHex(hex) && hex == "1111222233334444");
+        CHECK(loadOrCreateIdentitySeed(false, nullptr) == 0x1111222233334444ull);
+        CHECK(!useIdentitySeedSlot("missing", error));
+        CHECK(!saveIdentitySeedSlot("bad/name", error));
+        CHECK(!deleteIdentitySeedSlot("missing", error));
+        CHECK(deleteIdentitySeedSlot("alt", error));
+        CHECK(listIdentitySeedSlots().size() == 1);
+        CHECK(deleteIdentitySeedSlot("work", error));
+        CHECK(listIdentitySeedSlots().empty());
+        clearIdentitySeed();
+        CHECK(!currentIdentitySeedHex(hex));
+    }
     // 1.14: verifyUpdate rejects bad payloads and reports the right error.
     {
         UpdateInfo info;
@@ -1499,7 +1541,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.85");
+    CHECK(std::string(versionString()) == "1.86");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -3620,6 +3662,11 @@ int main()
         CHECK(cleanCategoryList(0) == "none");
         CHECK((kCleanAll & kCleanCaches) == kCleanCaches);
 
+        const std::string cleanDry = cleanJson(true, kCleanAll, 3, { "a \"b\"", "c" });
+        CHECK(cleanDry == "{\"dryRun\":true,\"categories\":\"files, registry, network, logs, caches\",\"removed\":3,\"notes\":[\"a \\\"b\\\"\",\"c\"]}");
+        const std::string cleanReal = cleanJson(false, kCleanRegistry, 0, {});
+        CHECK(cleanReal == "{\"dryRun\":false,\"categories\":\"registry\",\"removed\":0,\"notes\":[]}");
+
         const auto sysFiles = traceSystemFiles("C:\\Users\\me\\AppData\\Local");
         CHECK(sysFiles.size() == 3);
         CHECK(sysFiles[0].first == "IconCache");
@@ -3653,7 +3700,7 @@ int main()
         CHECK(hasDir("C:\\Users\\me\\AppData\\Local\\Microsoft\\Windows\\Notifications"));
         const auto emptyDirs = traceDirTargets("", "", "", "");
         for (const std::string& d : emptyDirs) CHECK(d.rfind("\\\\", 0) != 0);
-        CHECK(emptyDirs.size() == 26);
+        CHECK(emptyDirs.size() == 29);
 
         CHECK(auditIsUserMode("trace MuiCache"));
         CHECK(auditIsUserMode("trace ShellBags"));
@@ -3712,11 +3759,11 @@ int main()
         CHECK(hasDir("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Temp"));
         CHECK(hasDir("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Temp"));
         const auto emptyDirs = traceDirTargets("", "", "", "");
-        CHECK(emptyDirs.size() == 26);
+        CHECK(emptyDirs.size() == 29);
         for (const std::string& d : emptyDirs) CHECK(d.rfind("\\\\", 0) != 0);
 
         const auto regTargets = traceRegistryTargets();
-        CHECK(regTargets.size() == 20);
+        CHECK(regTargets.size() == 25);
         auto hasTarget = [&regTargets](const std::string& label, HKEY root, const std::wstring& path, TraceRegKind kind) {
             for (const TraceRegTarget& t : regTargets) {
                 if (label == t.label && t.root == root && path == t.path && t.kind == kind) return true;
@@ -3775,7 +3822,7 @@ int main()
         CHECK(hasDir("C:\\Windows\\System32\\config\\systemprofile\\AppData\\Local\\Microsoft\\Windows\\INetCache"));
 
         const auto regTargets = traceRegistryTargets();
-        CHECK(regTargets.size() == 20);
+        CHECK(regTargets.size() == 25);
         auto hasTarget = [&regTargets](const std::string& label, HKEY root, const std::wstring& path, TraceRegKind kind) {
             for (const TraceRegTarget& t : regTargets) {
                 if (label == t.label && t.root == root && path == t.path && t.kind == kind) return true;
@@ -3803,6 +3850,48 @@ int main()
         CHECK(auditIsUserMode("trace Memory dump"));
         CHECK(verifyDeviceClass("trace EAC service attestation") == "other");
         CHECK(verifyDeviceClass("trace Memory dump") == "other");
+    }
+
+    // 1.86: BAM/DAM, app toasts, Office MRU, portable devices, ReadyBoost,
+    // Search recent apps, StreamMRU, Explorer startup logs, NVIDIA App logs.
+    {
+        const auto dirs = traceDirTargets("C:\\Temp", "C:\\Users\\me\\AppData\\Local",
+            "C:\\Users\\me\\AppData\\Roaming", "C:\\ProgramData");
+        auto hasDir = [&dirs](const std::string& path) {
+            for (const std::string& d : dirs) if (d == path) return true;
+            return false;
+        };
+        CHECK(hasDir("C:\\ProgramData\\NVIDIA Corporation\\NVIDIA App\\Logs"));
+        CHECK(hasDir("C:\\ProgramData\\NVIDIA Corporation\\NVIDIA App\\SessionLogs"));
+        CHECK(hasDir("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Microsoft\\Windows\\Caches"));
+        CHECK(hasDir("C:\\Windows\\ServiceProfiles\\LocalService\\AppData\\Local\\Microsoft\\Windows\\INetCache"));
+        CHECK(hasDir("C:\\Windows\\ServiceProfiles\\NetworkService\\AppData\\Local\\Microsoft\\Windows\\INetCache"));
+
+        const auto regTargets = traceRegistryTargets();
+        CHECK(regTargets.size() == 25);
+        auto hasTarget = [&regTargets](const std::string& label, HKEY root, const std::wstring& path, TraceRegKind kind) {
+            for (const TraceRegTarget& t : regTargets) {
+                if (label == t.label && t.root == root && path == t.path && t.kind == kind) return true;
+            }
+            return false;
+        };
+        CHECK(hasTarget("ApplicationAssociationToasts", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\ApplicationAssociationToasts", kTraceValues));
+        CHECK(hasTarget("StreamMRU", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StreamMRU", kTraceValues));
+        CHECK(hasTarget("Search recent apps", HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Search\\RecentApps", kTraceTree));
+        CHECK(hasTarget("ReadyBoost history", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\EMDMgmt", kTraceTree));
+        CHECK(hasTarget("Portable devices", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows Portable Devices\\Devices", kTraceSubkeys));
+        CHECK(kTraceSubkeys == 4);
+
+        CHECK(auditIsUserMode("trace BAM"));
+        CHECK(auditIsUserMode("trace ApplicationAssociationToasts"));
+        CHECK(auditIsUserMode("trace Office MRU"));
+        CHECK(auditIsUserMode("trace Portable devices"));
+        CHECK(auditIsUserMode("trace ReadyBoost history"));
+        CHECK(auditIsUserMode("trace Search recent apps"));
+        CHECK(auditIsUserMode("trace StreamMRU"));
+        CHECK(auditIsUserMode("trace Explorer startup logs"));
+        CHECK(verifyDeviceClass("trace BAM") == "other");
+        CHECK(verifyDeviceClass("trace Office MRU") == "other");
     }
 
     restoreDataDir();

@@ -59,6 +59,23 @@ bool importIdentityBundle(const std::string& path, std::string& error);
 bool parseIdentitySeedHex(const std::string& text, uint64_t& seed);
 // 1.85: store a 16-char hex identity seed as the stable identity. Tested.
 bool setIdentitySeedHex(const std::string& text, std::string& error);
+// 1.86: named identity seeds (one seed per identity). Names are 1-32 chars:
+// letters, digits, '-' and '_'. Pure, tested.
+bool validSeedName(const std::string& name);
+// 1.86: path of a saved seed slot: <data dir>\seeds\<name>.seed. Pure, tested.
+std::string seedSlotPath(const std::string& name);
+// 1.86: save the current identity seed under a name. Tested.
+bool saveIdentitySeedSlot(const std::string& name, std::string& error);
+// 1.86: switch the stable identity to a saved seed. Tested.
+bool useIdentitySeedSlot(const std::string& name, std::string& error);
+// 1.86: delete a saved seed. Tested.
+bool deleteIdentitySeedSlot(const std::string& name, std::string& error);
+// 1.86: saved seed names, sorted. Tested.
+std::vector<std::string> listIdentitySeedSlots();
+// 1.86: hex value of a saved seed; false when it does not exist. Tested.
+bool readIdentitySeedSlotHex(const std::string& name, std::string& hex);
+// 1.86: current identity seed as 16 hex chars; false when none exists. Tested.
+bool currentIdentitySeedHex(std::string& hex);
 
 // 1.70: the drive letter Windows runs from (uppercase, 'C' fallback).
 wchar_t systemVolumeLetter();
@@ -88,6 +105,8 @@ constexpr unsigned kCleanAll = kCleanFiles | kCleanRegistry | kCleanNetwork | kC
 unsigned parseCleanCategories(const std::string& list, bool& valid);
 // 1.83: readable list for the --clean --only line. Pure, tested.
 std::string cleanCategoryList(unsigned categories);
+// 1.86: --clean --json machine output. Pure, tested.
+std::string cleanJson(bool dryRun, unsigned categories, int removed, const std::vector<std::string>& notes);
 
 // Clears common local traces (temp files, prefetch, DNS/ARP caches, RDP MRU).
 // 1.79: dryRun counts what would be removed and deletes nothing.
@@ -106,8 +125,9 @@ std::vector<std::string> traceDirTargets(const std::string& temp, const std::str
 
 // 1.84: registry trace targets that --clean clears. kTraceValues clears every
 // value, kTraceMru keeps the MRU list headers, kTraceTree deletes the key tree,
-// kTraceValue deletes one named value.
-enum TraceRegKind { kTraceValues = 0, kTraceMru = 1, kTraceTree = 2, kTraceValue = 3 };
+// kTraceValue deletes one named value. 1.86: kTraceSubkeys deletes the subkeys
+// and keeps the key itself.
+enum TraceRegKind { kTraceValues = 0, kTraceMru = 1, kTraceTree = 2, kTraceValue = 3, kTraceSubkeys = 4 };
 struct TraceRegTarget {
     const char* label;
     HKEY root;
@@ -117,7 +137,8 @@ struct TraceRegTarget {
 };
 // 1.84: Taskband, Search history, GameDVR, AppCompatFlags Layers, DiagTrack
 // event log state and the old Explorer MRU keys. 1.85: EAC registry values.
-// Pure, tested.
+// 1.86: app toasts, StreamMRU, Search recent apps, ReadyBoost and portable
+// devices. Pure, tested.
 std::vector<TraceRegTarget> traceRegistryTargets();
 
 // 1.9: clears game launcher caches (Ubisoft, Riot, Epic, Discord, Xbox) that
