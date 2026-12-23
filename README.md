@@ -1,8 +1,37 @@
 # spectre
 
-[![Download spectre 1.83](https://img.shields.io/badge/Download-v1.83-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.84](https://img.shields.io/badge/Download-v1.84-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.84 changes
+
+- **More trace cleanup.** `--clean` and `--traces` now also clear:
+  - boot and servicing logs: `C:\Windows\Logs\MeasuredBoot` (WBCL boot measurements),
+    `WindowsUpdate`, `waasmedic`, `SIH`, `NetSetup`, `WinREAgent`, `DISM`, `MoSetup`,
+    `C:\Windows\Panther`, `C:\Windows\System32\LogFiles` and
+    `C:\ProgramData\Microsoft\Diagnosis\Temp`;
+  - NVIDIA telemetry folders (`NvTelemetry`, `DisplayDriverRAS`, `GameSessionTelemetry`,
+    `FrameViewSDK`, `GfnRuntimeSdk`) and service profile traces (`CrashDumps`, `Notifications`,
+    `History`, `D3DSCache` under `systemprofile`, plus the LocalService and NetworkService temp
+    folders);
+  - the Recycle Bin (no prompt, no sound);
+  - registry traces: Taskband pins, FileExts `OpenWithList` (last apps per file type), Search
+    history (`JumplistData`), GameDVR last game and debug log, AppCompatFlags `Layers` (user
+    and machine), DiagTrack event log state, `Map Network Drive MRU`, `ComDlg32` `FirstFolder`
+    / `LastVisitedPidlMRULegacy` / `OpenSaveMRU` and `StartPage2`.
+- **Audit.** `--audit` now lists the new trace sources: `trace MeasuredBoot`, `trace
+  WindowsUpdate logs`, `trace waasmedic logs`, `trace SIH logs`, `trace NetSetup logs`,
+  `trace WinREAgent logs`, `trace DISM logs`, `trace MoSetup logs`, `trace Panther logs`,
+  `trace System32 logs`, `trace Diagnosis temp`, `trace NVIDIA telemetry`, `trace service
+  profile`, `trace Recycle Bin`, `trace Taskband`, `trace FileExts OpenWithList`, `trace Search
+  history`, `trace GameDVR`, `trace AppCompatFlags Layers` and `trace DiagTrack event log
+  state`.
+- **Dry run.** `--clean --dry-run` now also shows the network notes (`DNS cache: would flush`,
+  `ARP cache: would clear`), and `--spoof --dry-run` names the new trace sources.
+- **GUI.** The demo log in the dialog shows the new trace cleanup lines.
+- **Research.** New `docs/TRACE-RESEARCH.md` lists the sources and what is left out.
+- **Tests.** 2921 checks, 0 failures. Renders at docs/renders/spectre-1.84-*.png.
 
 ## What 1.83 changes
 
