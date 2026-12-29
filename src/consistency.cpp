@@ -114,6 +114,26 @@ ConsistencyReport consistencyCheck(const ConsistencyInput& input)
         if (!ok)
             issue("gdid-property-shape", "GDID Property has a value name that is not 16 hex digits with a 0018 prefix");
     }
+    // 1.97: GDID ValidDeviceId copies: 16 chars starting with 02, and the
+    // .DEFAULT and S-1-5-18 copies of one SID must match.
+    for (const GdidValidDeviceIdCopy& copy : input.gdidValidDeviceIds) {
+        if (copy.value.empty()) continue;
+        ++report.checks;
+        if (!isValidDeviceIdShape(copy.value))
+            issue("gdid-valid-deviceid-shape", "GDID ValidDeviceId for " + copy.sid + " is not 16 chars starting with 02");
+    }
+    for (size_t i = 0; i < input.gdidValidDeviceIds.size(); ++i) {
+        const GdidValidDeviceIdCopy& a = input.gdidValidDeviceIds[i];
+        if (a.value.empty()) continue;
+        for (size_t j = i + 1; j < input.gdidValidDeviceIds.size(); ++j) {
+            const GdidValidDeviceIdCopy& b = input.gdidValidDeviceIds[j];
+            if (b.value.empty() || b.sid != a.sid || b.hive == a.hive) continue;
+            ++report.checks;
+            if (a.value != b.value)
+                issue("gdid-valid-deviceid-mismatch", "GDID ValidDeviceId copies for " + a.sid
+                    + " differ between " + a.hive + " and " + b.hive);
+        }
+    }
     // 1.92: Windows InstallationID is a plain lowercase GUID.
     const std::string installationId = entryValue(input.entries, "registry InstallationID");
     if (!installationId.empty()) {
@@ -258,6 +278,86 @@ ConsistencyReport consistencyCheck(const ConsistencyInput& input)
         const bool ok = isGuidText(wppGuid, true, false, 0) || isGuidText(wppGuid, true, true, 0)
             || isGuidText(wppGuid, false, false, 0) || isGuidText(wppGuid, false, true, 0);
         if (!ok) issue("wpp-trace-guid-shape", std::string(label) + " is not a GUID");
+    }
+
+    // 1.97: WPP tracing control GUIDs and the WOW6432Node copies must match.
+    for (const char* label : { "registry Tracing Profile", "registry Tracing Profile (WOW64)",
+             "registry Tracing FirewallAPI", "registry Tracing FirewallAPI (WOW64)",
+             "registry Tracing NCDTrace", "registry Tracing PlugPlay" }) {
+        const std::string tracingGuid = entryValue(input.entries, label);
+        if (tracingGuid.empty()) continue;
+        ++report.checks;
+        const bool ok = isGuidText(tracingGuid, true, false, 0) || isGuidText(tracingGuid, true, true, 0)
+            || isGuidText(tracingGuid, false, false, 0) || isGuidText(tracingGuid, false, true, 0);
+        if (!ok) issue("tracing-guid-shape", std::string(label) + " is not a GUID");
+    }
+    {
+        struct TracingPair { const char* mainLabel; const char* wowLabel; };
+        const TracingPair tracingPairs[] = {
+            { "registry Tracing Profile", "registry Tracing Profile (WOW64)" },
+            { "registry Tracing FirewallAPI", "registry Tracing FirewallAPI (WOW64)" },
+        };
+        for (const TracingPair& pair : tracingPairs) {
+            const std::string mainGuid = entryValue(input.entries, pair.mainLabel);
+            const std::string wowGuid = entryValue(input.entries, pair.wowLabel);
+            if (mainGuid.empty() || wowGuid.empty()) continue;
+            ++report.checks;
+            if (!sameTextNoCase(mainGuid, wowGuid))
+                issue("tracing-guid-mismatch", std::string(pair.wowLabel) + " does not match " + pair.mainLabel);
+        }
+    }
+
+    // 1.97: NVIDIA installer SystemID and BootCKCL GUID.
+    const std::string nvidiaInstallerId = entryValue(input.entries, "registry NVIDIA Installer SystemID");
+    if (!nvidiaInstallerId.empty()) {
+        ++report.checks;
+        const bool ok = isGuidText(nvidiaInstallerId, true, false, 0) || isGuidText(nvidiaInstallerId, true, true, 0)
+            || isGuidText(nvidiaInstallerId, false, false, 0) || isGuidText(nvidiaInstallerId, false, true, 0);
+        if (!ok) issue("nvidia-installer-id-shape", "NVIDIA Installer SystemID is not a GUID");
+    }
+    const std::string bootCkclGuid = entryValue(input.entries, "registry BootCKCL GUID");
+    if (!bootCkclGuid.empty()) {
+        ++report.checks;
+        if (!isGuidText(bootCkclGuid, true, false, 0) && !isGuidText(bootCkclGuid, true, true, 0))
+            issue("bootckcl-guid-shape", "BootCKCL GUID is not a braced GUID");
+    }
+
+    // 1.97: IE Registration and DefaultProductKey ProductId (retail or OEM).
+    const std::string ieProductId = entryValue(input.entries, "registry IE ProductId");
+    if (!ieProductId.empty()) {
+        ++report.checks;
+        if (!isProductIdLike(ieProductId))
+            issue("ie-product-id-shape", "IE ProductId does not look like 00000-00000-00000-AA000");
+    }
+    const std::string defaultProductId = entryValue(input.entries, "registry DefaultProductKey ProductId");
+    if (!defaultProductId.empty()) {
+        ++report.checks;
+        if (!isProductIdLike(defaultProductId))
+            issue("default-product-key-id-shape", "DefaultProductKey ProductId does not look like 00000-00000-00000-AA000");
+    }
+
+    // 1.97: WMSDK UniqueID and OneSettings deviceId are GUIDs.
+    const std::string wmsdkUniqueId = entryValue(input.entries, "registry WMSDK UniqueID");
+    if (!wmsdkUniqueId.empty()) {
+        ++report.checks;
+        const bool ok = isGuidText(wmsdkUniqueId, true, false, 0) || isGuidText(wmsdkUniqueId, true, true, 0)
+            || isGuidText(wmsdkUniqueId, false, false, 0) || isGuidText(wmsdkUniqueId, false, true, 0);
+        if (!ok) issue("wmsdk-uniqueid-shape", "WMSDK UniqueID is not a GUID");
+    }
+    const std::string oneSettingsId = entryValue(input.entries, "registry OneSettings deviceId");
+    if (!oneSettingsId.empty()) {
+        ++report.checks;
+        const bool ok = isGuidText(oneSettingsId, true, false, 0) || isGuidText(oneSettingsId, true, true, 0)
+            || isGuidText(oneSettingsId, false, false, 0) || isGuidText(oneSettingsId, false, true, 0);
+        if (!ok) issue("onesettings-deviceid-shape", "OneSettings deviceId is not a GUID");
+    }
+
+    // 1.97: EventLog LastComputerName is a boot-time hostname copy. A
+    // difference is a note, not an issue: Windows updates it at boot.
+    const std::string eventLogName = entryValue(input.entries, "registry EventLog LastComputerName");
+    if (!input.liveHostname.empty() && !eventLogName.empty() && !sameTextNoCase(input.liveHostname, eventLogName)) {
+        ++report.checks;
+        note("eventlog-hostname-differs", "EventLog LastComputerName differs from the live hostname (updated at boot)");
     }
 
     // 1.81: WAT MachineId is letters, digits and - _ { } only.
@@ -463,6 +563,7 @@ ConsistencyInput collectConsistencyInput()
     ConsistencyInput input;
     input.entries = collectAudit();
     input.gdidProperties = gdidPropertyNames(); // 1.92
+    input.gdidValidDeviceIds = gdidValidDeviceIdCopies(); // 1.97
     const std::time_t now = std::time(nullptr);
     std::tm local{};
     localtime_s(&local, &now);

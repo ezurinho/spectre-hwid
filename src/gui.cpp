@@ -5309,6 +5309,12 @@ int renderGui(const std::string& dir)
         appendLog(state->log, "  + registry XboxLive DeviceId");
         appendLog(state->log, "  + registry WppRecorder TraceGuid");
         appendLog(state->log, "  + registry MSI cache");
+        appendLog(state->log, "  + registry GDID ValidDeviceId");
+        appendLog(state->log, "  + registry Tracing Profile, FirewallAPI");
+        appendLog(state->log, "  + registry NVIDIA Installer SystemID");
+        appendLog(state->log, "  + registry BootCKCL GUID");
+        appendLog(state->log, "  + registry IE ProductId");
+        appendLog(state->log, "  + registry DefaultProductKey ProductId");
         appendLog(state->log, "  + file MachineGuid.txt");
         appendLog(state->log, "  + smbios System UUID");
         appendLog(state->log, "  + smbios System serial");

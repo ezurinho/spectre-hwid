@@ -1544,7 +1544,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.96");
+    CHECK(std::string(versionString()) == "1.97");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -5103,6 +5103,162 @@ int main()
         CHECK(auditIsUserMode("registry MSI cache"));
         CHECK(verifyDeviceClass("registry WppRecorder kbdhid") == "registry");
         CHECK(verifyDeviceClass("registry MSI cache") == "registry");
+    }
+
+    // 1.97: GDID ValidDeviceId, tracing GUIDs, NVIDIA / BootCKCL / IE /
+    // DefaultProductKey / WMSDK / OneSettings ids and hostname mirrors.
+    {
+        CHECK(isValidDeviceIdShape("02cqapajortelqsc"));
+        CHECK(isValidDeviceIdShape("02a1b2c3d4e5f6g7"));
+        CHECK(!isValidDeviceIdShape("0018a1b2c3d4e5f6"));
+        CHECK(!isValidDeviceIdShape("02CQAPAJORTELQSC"));
+        CHECK(!isValidDeviceIdShape("02cqapajortelq"));
+        CHECK(!isValidDeviceIdShape(""));
+        const std::string vid = randomValidDeviceIdLike("02cqapajortelqsc");
+        CHECK(isValidDeviceIdShape(vid));
+        CHECK(vid.size() == 16 && vid.compare(0, 2, "02") == 0);
+        CHECK(vid != "02cqapajortelqsc");
+        CHECK(randomValidDeviceIdLike("not-a-device-id").empty());
+        CHECK(randomValidDeviceIdLike("").empty());
+        for (int i = 0; i < 8; ++i) CHECK(isValidDeviceIdShape(randomValidDeviceIdLike("02cqapajortelqsc")));
+
+        CHECK(isProductIdLike("00330-80000-00000-AA996"));
+        CHECK(isProductIdLike("00328-90000-00000-AAOEM"));
+        CHECK(!isProductIdLike("00328-90000-00000-AAOE"));
+        CHECK(!isProductIdLike("00328-90000-00000-BBOEM"));
+        CHECK(!isProductIdLike("00328-90000-00000-aaoem"));
+        CHECK(isProductIdShape("00330-80000-00000-AA996"));
+        const std::string retail = randomProductIdLike("00330-80000-00000-AA996");
+        CHECK(isProductIdLike(retail) && retail != "00330-80000-00000-AA996");
+        CHECK(retail[20] >= '0' && retail[20] <= '9' && retail[22] >= '0' && retail[22] <= '9');
+        const std::string oem = randomProductIdLike("00328-90000-00000-AAOEM");
+        CHECK(isProductIdLike(oem) && oem != "00328-90000-00000-AAOEM");
+        CHECK(oem.compare(18, 5, "AAOEM") == 0);
+        CHECK(randomProductIdLike("bad").empty());
+
+        const auto tracing = tracingGuidTargets();
+        CHECK(tracing.size() == 6);
+        CHECK(std::string(tracing[0].group) == "Profile" && std::string(tracing[1].group) == "Profile");
+        CHECK(std::string(tracing[2].group) == "FirewallAPI" && std::string(tracing[3].group) == "FirewallAPI");
+        CHECK(std::string(tracing[4].group) == "NCDTrace" && std::string(tracing[5].group) == "PlugPlay");
+        bool hasProfileWow = false, hasFirewallWow = false;
+        for (const TracingGuidTarget& target : tracing) {
+            const std::wstring path = target.path;
+            if (std::string(target.label) == "Profile (WOW64)") {
+                CHECK(path.find(L"WOW6432Node") != std::wstring::npos);
+                hasProfileWow = true;
+            }
+            if (std::string(target.label) == "FirewallAPI (WOW64)") {
+                CHECK(path.find(L"WOW6432Node") != std::wstring::npos);
+                hasFirewallWow = true;
+            }
+        }
+        CHECK(hasProfileWow && hasFirewallWow);
+
+        const auto mirrors = hostnameMirrorTargets();
+        CHECK(mirrors.size() == 4);
+        bool hasTcpHost = false, hasTcpNv = false, hasWmsdk = false, hasEventLog = false;
+        for (const HostnameMirrorTarget& m : mirrors) {
+            const std::string label = m.label;
+            if (label == "Hostname") hasTcpHost = true;
+            if (label == "NV Hostname") hasTcpNv = true;
+            if (label == "WMSDK ComputerName") {
+                hasWmsdk = m.root == HKEY_CURRENT_USER && std::wstring(m.name) == L"ComputerName";
+            }
+            if (label == "EventLog LastComputerName") {
+                hasEventLog = m.root == HKEY_LOCAL_MACHINE
+                    && std::wstring(m.path).find(L"EventLog\\State") != std::wstring::npos;
+            }
+        }
+        CHECK(hasTcpHost && hasTcpNv && hasWmsdk && hasEventLog);
+
+        auto hasCode = [](const ConsistencyReport& report, const char* code) {
+            for (const ConsistencyFinding& f : report.findings) if (f.code == code) return true;
+            return false;
+        };
+        {
+            ConsistencyInput in;
+            in.gdidValidDeviceIds.push_back({ ".DEFAULT", "S-1-5-18", "02cqapajortelqsc" });
+            in.gdidValidDeviceIds.push_back({ "S-1-5-18", "S-1-5-18", "02cqapajortelqsc" });
+            const ConsistencyReport ok = consistencyCheck(in);
+            CHECK(ok.clean());
+            CHECK(ok.checks == 3);
+            in.gdidValidDeviceIds[0].value = "bad-id";
+            const ConsistencyReport bad = consistencyCheck(in);
+            CHECK(hasCode(bad, "gdid-valid-deviceid-shape"));
+            CHECK(hasCode(bad, "gdid-valid-deviceid-mismatch"));
+            CHECK(bad.issues == 2);
+        }
+        {
+            ConsistencyInput in;
+            in.entries.push_back(AuditEntry{ "registry Tracing Profile", "eb7428f5-ab1f-4322-a4cc-1f1a9b2c5e98", true });
+            in.entries.push_back(AuditEntry{ "registry Tracing Profile (WOW64)", "eb7428f5-ab1f-4322-a4cc-1f1a9b2c5e98", true });
+            in.entries.push_back(AuditEntry{ "registry Tracing FirewallAPI", "28c9f48f-d244-45a8-842f-dc9fbc9b6e92", true });
+            in.entries.push_back(AuditEntry{ "registry Tracing FirewallAPI (WOW64)", "28c9f48f-d244-45a8-842f-dc9fbc9b6e92", true });
+            in.entries.push_back(AuditEntry{ "registry Tracing NCDTrace", "96ab095a-9519-4f5c-81ee-c510b0a45463", true });
+            in.entries.push_back(AuditEntry{ "registry Tracing PlugPlay", "a676b545-4cfb-4306-a067-502d9a0f2220", true });
+            const ConsistencyReport ok = consistencyCheck(in);
+            CHECK(ok.clean());
+            CHECK(ok.checks == 8);
+            in.entries[1].value = "11111111-2222-4333-8444-555555555555";
+            in.entries[4].value = "not-a-guid";
+            const ConsistencyReport bad = consistencyCheck(in);
+            CHECK(hasCode(bad, "tracing-guid-mismatch"));
+            CHECK(hasCode(bad, "tracing-guid-shape"));
+            CHECK(bad.issues == 2);
+        }
+        {
+            ConsistencyInput in;
+            in.entries.push_back(AuditEntry{ "registry NVIDIA Installer SystemID", "F8E4AD0F-B5F3-4EEB-8601-3527DF3D0BF2", true });
+            in.entries.push_back(AuditEntry{ "registry BootCKCL GUID", "{fcf23a83-8b61-44e6-a543-68db1ea9c76e}", true });
+            in.entries.push_back(AuditEntry{ "registry IE ProductId", "00330-80000-00000-AA996", true });
+            in.entries.push_back(AuditEntry{ "registry DefaultProductKey ProductId", "00328-90000-00000-AAOEM", true });
+            in.entries.push_back(AuditEntry{ "registry WMSDK UniqueID", "{6f1c2a8e-1234-4abc-9def-0123456789ab}", true });
+            in.entries.push_back(AuditEntry{ "registry OneSettings deviceId", "0f1e2d3c-4b5a-4968-8776-655443322110", true });
+            const ConsistencyReport ok = consistencyCheck(in);
+            CHECK(ok.clean());
+            CHECK(ok.checks == 6);
+            in.entries[0].value = "not-a-guid";
+            in.entries[1].value = "fcf23a83-8b61-44e6-a543-68db1ea9c76e";
+            in.entries[2].value = "00330-80000-00000-AA99";
+            in.entries[3].value = "00328-90000-00000-BBOEM";
+            in.entries[4].value = "bad";
+            in.entries[5].value = "bad";
+            const ConsistencyReport bad = consistencyCheck(in);
+            CHECK(hasCode(bad, "nvidia-installer-id-shape"));
+            CHECK(hasCode(bad, "bootckcl-guid-shape"));
+            CHECK(hasCode(bad, "ie-product-id-shape"));
+            CHECK(hasCode(bad, "default-product-key-id-shape"));
+            CHECK(hasCode(bad, "wmsdk-uniqueid-shape"));
+            CHECK(hasCode(bad, "onesettings-deviceid-shape"));
+            CHECK(bad.issues == 6);
+        }
+        {
+            ConsistencyInput in;
+            in.liveHostname = "DESKTOP-KAGKOOO";
+            in.entries.push_back(AuditEntry{ "registry EventLog LastComputerName", "DESKTOP-OLDNAME", true });
+            const ConsistencyReport report = consistencyCheck(in);
+            CHECK(report.clean());
+            CHECK(report.notes == 1);
+            CHECK(hasCode(report, "eventlog-hostname-differs"));
+            in.entries[0].value = "DESKTOP-KAGKOOO";
+            const ConsistencyReport same = consistencyCheck(in);
+            CHECK(same.notes == 0);
+            CHECK(!hasCode(same, "eventlog-hostname-differs"));
+        }
+
+        CHECK(auditIsUserMode("registry GDID ValidDeviceId"));
+        CHECK(auditIsUserMode("registry Tracing Profile"));
+        CHECK(auditIsUserMode("registry NVIDIA Installer SystemID"));
+        CHECK(auditIsUserMode("registry BootCKCL GUID"));
+        CHECK(auditIsUserMode("registry IE ProductId"));
+        CHECK(auditIsUserMode("registry DefaultProductKey ProductId"));
+        CHECK(auditIsUserMode("registry WMSDK UniqueID"));
+        CHECK(auditIsUserMode("registry WMSDK VolumeSerial"));
+        CHECK(auditIsUserMode("registry OneSettings deviceId"));
+        CHECK(auditIsUserMode("registry EventLog LastComputerName"));
+        CHECK(verifyDeviceClass("registry Tracing Profile") == "registry");
+        CHECK(verifyDeviceClass("registry GDID ValidDeviceId") == "registry");
     }
 
     restoreDataDir();

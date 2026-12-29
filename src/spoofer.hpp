@@ -225,6 +225,29 @@ std::string readGdidMachineLid();
 // Read-only.
 int scanGdidNegativeCache();
 int scanGdidDeviceLogs();
+// 1.97: GDID ValidDeviceId copies under DeviceIdentities\production\<SID>
+// in HKEY_USERS .DEFAULT and S-1-5-18. Read-only.
+struct GdidValidDeviceIdCopy {
+    std::string hive;
+    std::string sid;
+    std::string value;
+};
+std::vector<GdidValidDeviceIdCopy> gdidValidDeviceIdCopies();
+// 1.97: WPP tracing control GUIDs under CurrentVersion\Tracing. Pure, tested.
+struct TracingGuidTarget {
+    const wchar_t* path;
+    const char* label;
+    const char* group;
+};
+std::vector<TracingGuidTarget> tracingGuidTargets();
+// 1.97: hostname mirror values written with the hostname spoof. Pure, tested.
+struct HostnameMirrorTarget {
+    HKEY root;
+    const wchar_t* path;
+    const wchar_t* name;
+    const char* label;
+};
+std::vector<HostnameMirrorTarget> hostnameMirrorTargets();
 // 1.92: --spoof --run note lines. Pure, tested.
 std::string runStartNote(const std::string& command);
 std::string runTargetNote(const std::string& command, bool dryRun);

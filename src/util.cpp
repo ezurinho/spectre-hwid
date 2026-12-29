@@ -587,6 +587,60 @@ std::string randomXboxDeviceId(const std::string& original)
     return out;
 }
 
+// 1.97: GDID ValidDeviceId copies look like 02cqapajortelqsc.
+bool isValidDeviceIdShape(const std::string& text)
+{
+    if (text.size() != 16 || text[0] != '0' || text[1] != '2') return false;
+    for (size_t i = 2; i < text.size(); ++i) {
+        const char c = text[i];
+        const bool lower = c >= 'a' && c <= 'z';
+        const bool digit = c >= '0' && c <= '9';
+        if (!lower && !digit) return false;
+    }
+    return true;
+}
+
+std::string randomValidDeviceIdLike(const std::string& original)
+{
+    if (!isValidDeviceIdShape(original)) return {};
+    std::string out = original;
+    for (size_t i = 2; i < out.size(); ++i) {
+        const char c = original[i];
+        if (c >= '0' && c <= '9') out[i] = static_cast<char>('0' + randomU32() % 10);
+        else out[i] = static_cast<char>('a' + randomU32() % 26);
+    }
+    if (out == original) {
+        for (size_t i = 2; i < out.size(); ++i) {
+            const char c = original[i];
+            if (c >= '0' && c <= '9') { out[i] = c == '0' ? '1' : '0'; break; }
+            out[i] = c == 'a' ? 'b' : 'a';
+            break;
+        }
+    }
+    return out;
+}
+
+std::string randomProductIdLike(const std::string& original)
+{
+    if (!isProductIdLike(original)) return {};
+    std::string out = original;
+    const bool oemSuffix = original.size() == 23 && original.compare(20, 3, "OEM") == 0;
+    for (size_t i = 0; i < out.size(); ++i) {
+        if (i == 18 || i == 19) continue;
+        if (oemSuffix && i >= 20) continue;
+        const char c = original[i];
+        if (c >= '0' && c <= '9') out[i] = static_cast<char>('0' + randomU32() % 10);
+        else if (c >= 'A' && c <= 'Z') out[i] = static_cast<char>('A' + randomU32() % 26);
+    }
+    if (out == original) {
+        for (size_t i = 0; i < 17; ++i) {
+            const char c = original[i];
+            if (c >= '0' && c <= '9') { out[i] = c == '0' ? '1' : '0'; break; }
+        }
+    }
+    return out;
+}
+
 std::string randomTextLike(const std::string& original)
 {
     if (original.empty()) return {};
@@ -846,6 +900,32 @@ bool isProductIdShape(const std::string& text)
         } else if (c < '0' || c > '9') {
             return false;
         }
+    }
+    return true;
+}
+
+// 1.97: retail and OEM product ids: 00330-80000-00000-AA996 or
+// 00328-90000-00000-AAOEM.
+bool isProductIdLike(const std::string& text)
+{
+    if (text.size() != 23) return false;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (i == 5 || i == 11 || i == 17) {
+            if (c != '-') return false;
+            continue;
+        }
+        if (i == 18 || i == 19) {
+            if (c != 'A') return false;
+            continue;
+        }
+        if (i >= 20) {
+            const bool digit = c >= '0' && c <= '9';
+            const bool upper = c >= 'A' && c <= 'Z';
+            if (!digit && !upper) return false;
+            continue;
+        }
+        if (c < '0' || c > '9') return false;
     }
     return true;
 }

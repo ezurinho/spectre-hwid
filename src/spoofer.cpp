@@ -59,6 +59,16 @@ const WppTraceTarget kWppTraceTargets[] = {
     { L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows\\Win32kWPP\\Parameters", L"Win32kWPP" },
 };
 const wchar_t* kMsiDependencies = L"Software\\Classes\\Installer\\Dependencies"; // 1.96
+// 1.97: tracing control GUIDs, GDID ValidDeviceId, NVIDIA installer id,
+// boot performance GUID, IE / DefaultProductKey ids, WMSDK ids, OneSettings id
+// and the EventLog hostname mirror.
+const wchar_t* kOneSettings = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\OneSettings\\WSD\\UpdateAgent\\QueryParameters";
+const wchar_t* kDefaultProductKey = L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\DefaultProductKey";
+const wchar_t* kIeRegistration = L"SOFTWARE\\Microsoft\\Internet Explorer\\Registration";
+const wchar_t* kBootCkcl = L"SYSTEM\\CurrentControlSet\\Control\\Diagnostics\\Performance\\BootCKCLSettings";
+const wchar_t* kNvidiaInstaller = L"SOFTWARE\\NVIDIA Corporation\\Installer2";
+const wchar_t* kWmsdkGeneral = L"SOFTWARE\\Microsoft\\Windows Media\\WMSDK\\General";
+const wchar_t* kEventLogState = L"SYSTEM\\CurrentControlSet\\Services\\EventLog\\State";
 const wchar_t* kOneDrive = L"SOFTWARE\\Microsoft\\OneDrive"; // 1.94
 const wchar_t* kOneDriveQos = L"SOFTWARE\\Microsoft\\OneDrive\\QoS"; // 1.94
 struct OneDriveIdTarget { const wchar_t* path; const wchar_t* name; };
@@ -392,6 +402,49 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
             }
             if (written > 0)
                 report.applied.push_back("registry GDID machine LID -> " + newMachineLid);
+        }
+    }
+
+    // 1.97: GDID ValidDeviceId copies under DeviceIdentities. Each SID keeps
+    // one 16-char id (02 + lowercase letters and digits) in .DEFAULT and
+    // S-1-5-18. Every copy of one SID gets the same new value.
+    {
+        const std::vector<GdidValidDeviceIdCopy> copies = gdidValidDeviceIdCopies();
+        if (copies.empty()) {
+            report.skipped.push_back("GDID ValidDeviceId: not present");
+        } else {
+            std::vector<std::string> sids;
+            for (const GdidValidDeviceIdCopy& copy : copies) {
+                if (std::find(sids.begin(), sids.end(), copy.sid) == sids.end()) sids.push_back(copy.sid);
+            }
+            int changed = 0;
+            int skippedShape = 0;
+            for (const std::string& sid : sids) {
+                std::string oldValue;
+                for (const GdidValidDeviceIdCopy& copy : copies) {
+                    if (copy.sid != sid) continue;
+                    if (isValidDeviceIdShape(copy.value)) { oldValue = copy.value; break; }
+                }
+                if (oldValue.empty()) {
+                    ++skippedShape;
+                    continue;
+                }
+                const std::string next = randomValidDeviceIdLike(oldValue);
+                for (const GdidValidDeviceIdCopy& copy : copies) {
+                    if (copy.sid != sid || !isValidDeviceIdShape(copy.value)) continue;
+                    const std::wstring path = widen(copy.hive)
+                        + L"\\Software\\Microsoft\\IdentityCRL\\DeviceIdentities\\production\\" + widen(copy.sid);
+                    if (writeRegValue(backup, HKEY_USERS, path, L"ValidDeviceId", REG_SZ,
+                            stringBytes(widen(next)), opt.dryRun))
+                        ++changed;
+                    else
+                        report.failed.push_back("registry GDID ValidDeviceId: " + winError());
+                }
+            }
+            if (changed > 0)
+                report.applied.push_back("registry GDID ValidDeviceId -> " + std::to_string(changed) + " value(s)");
+            if (skippedShape > 0)
+                report.skipped.push_back("GDID ValidDeviceId: shape kept");
         }
     }
 
@@ -816,6 +869,166 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
             report.skipped.push_back("MSI cache: not present");
         }
     }
+    // 1.97: Windows Media SDK ids (HKCU). UniqueID is a GUID and
+    // VolumeSerialNumber is a DWORD. ComputerName is a hostname mirror and
+    // follows the hostname spoof.
+    {
+        std::wstring value;
+        if (regReadString(HKEY_CURRENT_USER, kWmsdkGeneral, L"UniqueID", value)) {
+            const std::string next = randomUuidStyled(utf8(value));
+            if (next.empty()) {
+                report.skipped.push_back("WMSDK UniqueID: shape kept");
+            } else if (writeRegValue(backup, HKEY_CURRENT_USER, kWmsdkGeneral, L"UniqueID", REG_SZ,
+                    stringBytes(widen(next)), opt.dryRun)) {
+                report.applied.push_back("registry WMSDK UniqueID -> " + next);
+            } else {
+                report.failed.push_back("registry WMSDK UniqueID: " + winError());
+            }
+        } else {
+            report.skipped.push_back("WMSDK UniqueID: not present");
+        }
+        DWORD type = 0;
+        std::vector<uint8_t> raw;
+        if (regRead(HKEY_CURRENT_USER, kWmsdkGeneral, L"VolumeSerialNumber", type, raw)
+            && type == REG_DWORD && raw.size() == 4) {
+            uint32_t old = 0;
+            std::memcpy(&old, raw.data(), sizeof(old));
+            uint8_t r[4]{};
+            randomBytes(r, 4);
+            uint32_t next = 0;
+            std::memcpy(&next, r, sizeof(next));
+            if (next == 0) next = 1;
+            if (next == old) next ^= 0x5A5A5A5Au;
+            std::vector<uint8_t> bytes(4, 0);
+            std::memcpy(bytes.data(), &next, sizeof(next));
+            if (writeRegValue(backup, HKEY_CURRENT_USER, kWmsdkGeneral, L"VolumeSerialNumber", REG_DWORD, bytes, opt.dryRun))
+                report.applied.push_back("registry WMSDK VolumeSerialNumber -> " + std::to_string(next));
+            else
+                report.failed.push_back("registry WMSDK VolumeSerialNumber: " + winError());
+        } else {
+            report.skipped.push_back("WMSDK VolumeSerialNumber: not present");
+        }
+    }
+    // 1.97: WPP tracing control GUIDs under CurrentVersion\Tracing. Profile
+    // and FirewallAPI also have a WOW6432Node copy; both copies get the same
+    // new GUID. NCDTrace and PlugPlay have one key each.
+    {
+        const std::vector<TracingGuidTarget> targets = tracingGuidTargets();
+        for (size_t i = 0; i < targets.size(); ) {
+            size_t end = i + 1;
+            while (end < targets.size() && std::strcmp(targets[end].group, targets[i].group) == 0) ++end;
+            std::string old;
+            for (size_t j = i; j < end; ++j) {
+                std::wstring value;
+                if (!regReadString(HKEY_LOCAL_MACHINE, targets[j].path, L"Guid", value)) continue;
+                if (old.empty()) old = utf8(value);
+            }
+            if (old.empty()) {
+                report.skipped.push_back(std::string("Tracing ") + targets[i].group + ": not present");
+                i = end;
+                continue;
+            }
+            const bool shapeOk = isGuidText(old, true, false, 0) || isGuidText(old, true, true, 0)
+                || isGuidText(old, false, false, 0) || isGuidText(old, false, true, 0);
+            if (!shapeOk) {
+                report.skipped.push_back(std::string("Tracing ") + targets[i].group + ": shape kept");
+                i = end;
+                continue;
+            }
+            const std::string next = randomGuidLike(old);
+            int written = 0;
+            for (size_t j = i; j < end; ++j) {
+                std::wstring value;
+                if (!regReadString(HKEY_LOCAL_MACHINE, targets[j].path, L"Guid", value)) continue;
+                if (writeRegValue(backup, HKEY_LOCAL_MACHINE, targets[j].path, L"Guid", REG_SZ,
+                        stringBytes(widen(next)), opt.dryRun))
+                    ++written;
+                else
+                    report.failed.push_back(std::string("registry Tracing ") + targets[j].label + ": " + winError());
+            }
+            if (written > 0) {
+                report.applied.push_back(std::string("registry Tracing ") + targets[i].group + " -> " + next
+                    + (written > 1 ? " (" + std::to_string(written) + " keys)" : ""));
+            }
+            i = end;
+        }
+    }
+    // 1.97: NVIDIA installer SystemID (HKLM). A plain GUID (uppercase here).
+    {
+        std::wstring value;
+        if (regReadString(HKEY_LOCAL_MACHINE, kNvidiaInstaller, L"SystemID", value)) {
+            const std::string next = randomUuidStyled(utf8(value));
+            if (next.empty()) {
+                report.skipped.push_back("NVIDIA Installer SystemID: shape kept");
+            } else if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kNvidiaInstaller, L"SystemID", REG_SZ,
+                    stringBytes(widen(next)), opt.dryRun)) {
+                report.applied.push_back("registry NVIDIA Installer SystemID -> " + next);
+            } else {
+                report.failed.push_back("registry NVIDIA Installer SystemID: " + winError());
+            }
+        } else {
+            report.skipped.push_back("NVIDIA Installer SystemID: not present");
+        }
+    }
+    // 1.97: boot performance GUID (BootCKCLSettings), a braced GUID.
+    {
+        std::wstring value;
+        if (regReadString(HKEY_LOCAL_MACHINE, kBootCkcl, L"GUID", value)) {
+            const std::string next = randomUuidStyled(utf8(value));
+            if (next.empty()) {
+                report.skipped.push_back("BootCKCL GUID: shape kept");
+            } else if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kBootCkcl, L"GUID", REG_SZ,
+                    stringBytes(widen(next)), opt.dryRun)) {
+                report.applied.push_back("registry BootCKCL GUID -> " + next);
+            } else {
+                report.failed.push_back("registry BootCKCL GUID: " + winError());
+            }
+        } else {
+            report.skipped.push_back("BootCKCL GUID: not present");
+        }
+    }
+    // 1.97: IE Registration and DefaultProductKey ProductId values. Keep the
+    // retail / OEM shape (AA996 stays digits, AAOEM stays letters).
+    {
+        struct ProductIdTarget { const wchar_t* path; const char* label; };
+        const ProductIdTarget productTargets[] = {
+            { kIeRegistration, "IE ProductId" },
+            { kDefaultProductKey, "DefaultProductKey ProductId" },
+        };
+        for (const ProductIdTarget& target : productTargets) {
+            std::wstring value;
+            if (!regReadString(HKEY_LOCAL_MACHINE, target.path, L"ProductId", value)) {
+                report.skipped.push_back(std::string(target.label) + ": not present");
+                continue;
+            }
+            const std::string next = randomProductIdLike(utf8(value));
+            if (next.empty()) {
+                report.skipped.push_back(std::string(target.label) + ": shape kept");
+            } else if (writeRegValue(backup, HKEY_LOCAL_MACHINE, target.path, L"ProductId", REG_SZ,
+                    stringBytes(widen(next)), opt.dryRun)) {
+                report.applied.push_back(std::string("registry ") + target.label + " -> " + next);
+            } else {
+                report.failed.push_back(std::string("registry ") + target.label + ": " + winError());
+            }
+        }
+    }
+    // 1.97: Windows Update OneSettings deviceId (HKLM, plain GUID, newer builds).
+    {
+        std::wstring value;
+        if (regReadString(HKEY_LOCAL_MACHINE, kOneSettings, L"deviceId", value)) {
+            const std::string next = randomUuidStyled(utf8(value));
+            if (next.empty()) {
+                report.skipped.push_back("OneSettings deviceId: shape kept");
+            } else if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kOneSettings, L"deviceId", REG_SZ,
+                    stringBytes(widen(next)), opt.dryRun)) {
+                report.applied.push_back("registry OneSettings deviceId -> " + next);
+            } else {
+                report.failed.push_back("registry OneSettings deviceId: " + winError());
+            }
+        } else {
+            report.skipped.push_back("OneSettings deviceId: not present");
+        }
+    }
     // 1.81: Windows Activation Technologies MachineId (EAC GetMachineId reads
     // it). Only exists on Windows 10 and older builds; new text with the same
     // length and character classes.
@@ -1054,28 +1267,6 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
             }
         } else {
             report.skipped.push_back("InstallDate: not present");
-        }
-    }
-
-    // 1.9: hostname mirror values (Tcpip Parameters Hostname / NV Hostname). The
-    // real rename goes through SetComputerNameExW; these two are what scripts
-    // and old apps read. Only written when the value already exists and matches
-    // the spoofed hostname set in spoofHostname.
-    if (opt.hostname) {
-        wchar_t host[MAX_COMPUTERNAME_LENGTH + 1]{};
-        DWORD size = MAX_COMPUTERNAME_LENGTH + 1;
-        if (GetComputerNameExW(ComputerNamePhysicalDnsHostname, host, &size)) {
-            const std::wstring h(host, size);
-            for (const wchar_t* name : { L"Hostname", L"NV Hostname" }) {
-                std::wstring existing;
-                if (regReadString(HKEY_LOCAL_MACHINE, kTcpip, name, existing)) {
-                    if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kTcpip, name, REG_SZ,
-                            stringBytes(h), opt.dryRun))
-                        report.applied.push_back(std::string("registry ") + utf8(name) + " -> " + utf8(h));
-                    else
-                        report.failed.push_back(std::string("registry ") + utf8(name) + ": " + winError());
-                }
-            }
         }
     }
 
@@ -1529,8 +1720,20 @@ void spoofHostname(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
     if (GetComputerNameExW(ComputerNamePhysicalDnsHostname, current, &size)) oldName.assign(current, size);
 
     const std::wstring next = randomHostname();
+    auto writeMirrors = [&]() {
+        for (const HostnameMirrorTarget& target : hostnameMirrorTargets()) {
+            std::wstring existing;
+            if (!regReadString(target.root, target.path, target.name, existing)) continue;
+            if (writeRegValue(backup, target.root, target.path, target.name, REG_SZ,
+                    stringBytes(next), opt.dryRun))
+                report.applied.push_back(std::string("registry ") + target.label + " -> " + utf8(next));
+            else
+                report.failed.push_back(std::string("registry ") + target.label + ": " + winError());
+        }
+    };
     if (opt.dryRun) {
         report.applied.push_back("hostname -> " + utf8(next) + " (dry run)");
+        writeMirrors();
         return;
     }
     backup.recordHostname(oldName);
@@ -1541,6 +1744,9 @@ void spoofHostname(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
         report.failed.push_back("hostname: " + winError());
         return;
     }
+    // 1.97: the hostname mirrors get the new name, not the old one. Before,
+    // this block ran before the rename and wrote the live (old) name.
+    writeMirrors();
     report.applied.push_back("hostname " + utf8(oldName) + " -> " + utf8(next) + " (visible after reboot)");
 }
 
@@ -2391,6 +2597,28 @@ SpoofReport previewRestore(Backup& backup)
     return report;
 }
 
+std::vector<HostnameMirrorTarget> hostnameMirrorTargets()
+{
+    return {
+        { HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters", L"Hostname", "Hostname" },
+        { HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters", L"NV Hostname", "NV Hostname" },
+        { HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\Windows Media\\WMSDK\\General", L"ComputerName", "WMSDK ComputerName" },
+        { HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\EventLog\\State", L"LastComputerName", "EventLog LastComputerName" },
+    };
+}
+
+std::vector<TracingGuidTarget> tracingGuidTargets()
+{
+    return {
+        { L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Tracing\\Microsoft\\Profile\\Profile", "Profile", "Profile" },
+        { L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows NT\\CurrentVersion\\Tracing\\Microsoft\\Profile\\Profile", "Profile (WOW64)", "Profile" },
+        { L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Tracing\\Microsoft\\FirewallAPI\\FirewallAPI", "FirewallAPI", "FirewallAPI" },
+        { L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows NT\\CurrentVersion\\Tracing\\Microsoft\\FirewallAPI\\FirewallAPI", "FirewallAPI (WOW64)", "FirewallAPI" },
+        { L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Tracing\\Microsoft\\NCDTrace\\UmBusDriver\\CtlGuid", "NCDTrace", "NCDTrace" },
+        { L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Tracing\\Microsoft\\PlugPlay\\SETUPAPI\\PlugPlay", "PlugPlay", "PlugPlay" },
+    };
+}
+
 void printIdentifiers()
 {
     printValue("MachineGuid", HKEY_LOCAL_MACHINE, kCryptography, L"MachineGuid");
@@ -2409,6 +2637,21 @@ void printIdentifiers()
         const std::string machineLid = readGdidMachineLid();
         if (!machineLid.empty()) std::printf("  %-20s: %s\n", "GDID machine LID", machineLid.c_str());
         else std::printf("  %-20s: (not set)\n", "GDID machine LID");
+    }
+    {
+        // 1.97: GDID ValidDeviceId copies (one per SID, mirrored in two hives).
+        const std::vector<GdidValidDeviceIdCopy> copies = gdidValidDeviceIdCopies();
+        std::vector<std::string> sids;
+        std::string first;
+        for (const GdidValidDeviceIdCopy& copy : copies) {
+            if (first.empty()) first = copy.value;
+            if (std::find(sids.begin(), sids.end(), copy.sid) == sids.end()) sids.push_back(copy.sid);
+        }
+        if (!sids.empty())
+            std::printf("  %-20s: %zu value(s) (%s%s)\n", "GDID ValidDeviceId", sids.size(), first.c_str(),
+                sids.size() > 1 ? ", ..." : "");
+        else
+            std::printf("  %-20s: (not set)\n", "GDID ValidDeviceId");
     }
     {
         // 1.92: Windows InstallationID (plain GUID, empty on many installs).
@@ -2514,6 +2757,32 @@ void printIdentifiers()
             std::printf("  %-20s: (not set)\n", "MSI cache");
     }
     printValue("WAT MachineId", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows Activation Technologies\\AdminObject\\Store", L"MachineId");
+    // 1.97: tracing GUIDs, NVIDIA installer id, BootCKCL GUID, IE and
+    // DefaultProductKey ids, WMSDK ids, OneSettings deviceId and the EventLog
+    // hostname mirror.
+    for (const TracingGuidTarget& target : tracingGuidTargets()) {
+        if (std::strstr(target.label, "WOW64")) continue;
+        printValue((std::string("Tracing ") + target.label).c_str(), HKEY_LOCAL_MACHINE, target.path, L"Guid");
+    }
+    printValue("NVIDIA SystemID", HKEY_LOCAL_MACHINE, kNvidiaInstaller, L"SystemID");
+    printValue("BootCKCL GUID", HKEY_LOCAL_MACHINE, kBootCkcl, L"GUID");
+    printValue("IE ProductId", HKEY_LOCAL_MACHINE, kIeRegistration, L"ProductId");
+    printValue("DefaultKey ProductId", HKEY_LOCAL_MACHINE, kDefaultProductKey, L"ProductId");
+    printValue("WMSDK UniqueID", HKEY_CURRENT_USER, kWmsdkGeneral, L"UniqueID");
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> raw;
+        if (regRead(HKEY_CURRENT_USER, kWmsdkGeneral, L"VolumeSerialNumber", type, raw)
+            && type == REG_DWORD && raw.size() == 4) {
+            uint32_t n = 0;
+            std::memcpy(&n, raw.data(), sizeof(n));
+            std::printf("  %-20s: %u\n", "WMSDK VolumeSerial", n);
+        } else {
+            std::printf("  %-20s: (not set)\n", "WMSDK VolumeSerial");
+        }
+    }
+    printValue("OneSettings deviceId", HKEY_LOCAL_MACHINE, kOneSettings, L"deviceId");
+    printValue("LastComputerName", HKEY_LOCAL_MACHINE, kEventLogState, L"LastComputerName");
     {
         std::vector<uint8_t> bytes;
         const std::string text = readFileBytes(machineGuidFilePath(), bytes) ? parseMachineGuidFile(bytes) : std::string();
@@ -2843,6 +3112,14 @@ std::vector<AuditEntry> collectAudit()
         addAuditEntry(out, "registry GDID Property", gdidProps > 0 ? entryCountText(gdidProps) : "");
         addAuditEntry(out, "registry GDID machine LID", readGdidMachineLid());
     }
+    {
+        // 1.97: GDID ValidDeviceId copies (one id per SID, mirrored in two hives).
+        const std::vector<GdidValidDeviceIdCopy> copies = gdidValidDeviceIdCopies();
+        std::vector<std::string> sids;
+        for (const GdidValidDeviceIdCopy& copy : copies)
+            if (std::find(sids.begin(), sids.end(), copy.sid) == sids.end()) sids.push_back(copy.sid);
+        addAuditEntry(out, "registry GDID ValidDeviceId", !sids.empty() ? entryCountText(static_cast<int>(sids.size())) : "");
+    }
     regString("registry InstallationID", HKEY_LOCAL_MACHINE, kCurrentVersion, L"InstallationID"); // 1.92
     regString("registry NVIDIA ClientUUID", HKEY_LOCAL_MACHINE, kNvidiaGlobal, L"ClientUUID"); // 1.77
     regString("registry NVIDIA PersistenceId", HKEY_LOCAL_MACHINE, kNvidiaGlobal, L"PersistenceIdentifier");
@@ -2946,6 +3223,30 @@ std::vector<AuditEntry> collectAudit()
         else
             addAuditEntry(out, "registry MSI cache", "");
     }
+    // 1.97: tracing GUIDs, NVIDIA installer id, BootCKCL GUID, IE and
+    // DefaultProductKey ids, WMSDK ids, OneSettings deviceId and the EventLog
+    // hostname mirror.
+    for (const TracingGuidTarget& target : tracingGuidTargets())
+        regString(std::string("registry Tracing ") + target.label, HKEY_LOCAL_MACHINE, target.path, L"Guid");
+    regString("registry NVIDIA Installer SystemID", HKEY_LOCAL_MACHINE, kNvidiaInstaller, L"SystemID");
+    regString("registry BootCKCL GUID", HKEY_LOCAL_MACHINE, kBootCkcl, L"GUID");
+    regString("registry IE ProductId", HKEY_LOCAL_MACHINE, kIeRegistration, L"ProductId");
+    regString("registry DefaultProductKey ProductId", HKEY_LOCAL_MACHINE, kDefaultProductKey, L"ProductId");
+    regString("registry WMSDK UniqueID", HKEY_CURRENT_USER, kWmsdkGeneral, L"UniqueID");
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> raw;
+        if (regRead(HKEY_CURRENT_USER, kWmsdkGeneral, L"VolumeSerialNumber", type, raw)
+            && type == REG_DWORD && raw.size() == 4) {
+            uint32_t n = 0;
+            std::memcpy(&n, raw.data(), sizeof(n));
+            addAuditEntry(out, "registry WMSDK VolumeSerial", std::to_string(n));
+        } else {
+            addAuditEntry(out, "registry WMSDK VolumeSerial", "");
+        }
+    }
+    regString("registry OneSettings deviceId", HKEY_LOCAL_MACHINE, kOneSettings, L"deviceId");
+    regString("registry EventLog LastComputerName", HKEY_LOCAL_MACHINE, kEventLogState, L"LastComputerName");
     regString("registry WAT MachineId", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows Activation Technologies\\AdminObject\\Store", L"MachineId");
     {
         std::vector<uint8_t> bytes;
@@ -5617,6 +5918,25 @@ int scanGdidDeviceLogs()
         count += static_cast<int>(regSubkeys(HKEY_USERS, base).size());
     }
     return count;
+}
+
+// 1.97: GDID ValidDeviceId copies under DeviceIdentities\production\<SID>.
+std::vector<GdidValidDeviceIdCopy> gdidValidDeviceIdCopies()
+{
+    std::vector<GdidValidDeviceIdCopy> out;
+    const wchar_t* base = L"\\Software\\Microsoft\\IdentityCRL\\DeviceIdentities\\production";
+    for (const wchar_t* hive : { L".DEFAULT", L"S-1-5-18" }) {
+        const std::wstring root = std::wstring(hive) + base;
+        for (const std::wstring& sub : regSubkeys(HKEY_USERS, root)) {
+            if (_wcsicmp(sub.c_str(), L"Logs") == 0) continue;
+            std::wstring value;
+            if (!regReadString(HKEY_USERS, root + L"\\" + sub, L"ValidDeviceId", value)) continue;
+            const std::string text = utf8(value);
+            if (text.empty()) continue;
+            out.push_back(GdidValidDeviceIdCopy{ utf8(hive), utf8(sub), text });
+        }
+    }
+    return out;
 }
 
 // 1.92: --spoof --run note lines. Pure, tested.

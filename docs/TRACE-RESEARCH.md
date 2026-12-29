@@ -1,10 +1,105 @@
-# Trace research notes (round 26, version 1.96)
+# Trace research notes (round 27, version 1.97)
 
-Date: 2026-12-23
+Date: 2026-12-29
 
-This file lists the public sources read for the 1.84 to 1.96 trace cleanup
-rounds, what spectre now clears, and what is left out on purpose.
+This file lists the public sources read for the 1.84 to 1.97 rounds, what
+spectre now rotates or clears, and what is left out on purpose.
 All checks on this PC were read-only (key and folder counts only).
+
+## 1.97 round (round 27)
+
+Sources read for 1.97:
+
+- `conspiracyrip/VixenCleanerV2` `Cleaner/Install/WindowsInstall.h`: WMSDK
+  `General` `ComputerName`, `UniqueID` and `VolumeSerialNumber`; EventLog
+  `State\LastComputerName`; Tracing `Profile` and `FirewallAPI` (64-bit and
+  `WOW6432Node` copies), `NCDTrace` and `PlugPlay`; OneSettings `deviceId`;
+  and a generic `ProductId`. `Cleaner/Other/Other.h` deletes NVIDIA
+  `Installer2\SystemID` and `ChipsetMatchID` (spectre rotates `SystemID`
+  instead of deleting it).
+- `NoMercy-ac/NoMercy` `source/Core/EngineR3_Core/src/Hwid/HW-Info.cpp`:
+  reads `BootCKCLSettings` `GUID`, IE `Registration` `ProductId`, FirewallAPI
+  `Guid`, `DefaultProductKey` `ProductId`, NVIDIA `Installer2` `SystemID` and
+  GDID `ValidDeviceId` under
+  `.DEFAULT\Software\Microsoft\IdentityCRL\DeviceIdentities\production\S-1-5-20`.
+  It also reads Defender `SignatureCategoryID` and SoftwareProtectionPlatform
+  `BackupProductKeyDefault`; both are left out on purpose.
+
+Read-only counts on this PC (2026-12-29):
+
+| Target | Files or entries on this PC |
+|---|---:|
+| GDID `ValidDeviceId` (`.DEFAULT` and `S-1-5-18`) | 7 SIDs, 14 values; `S-1-5-20` has an empty value |
+| Tracing `Profile`, `Profile (WOW64)`, `FirewallAPI`, `FirewallAPI (WOW64)`, `NCDTrace`, `PlugPlay` | 6 keys present, paired copies match |
+| NVIDIA `Installer2` `SystemID` | present (plain uppercase GUID) |
+| `BootCKCLSettings` `GUID` | present (braced GUID) |
+| IE `Registration` `ProductId` | present (`00330-80000-00000-AA996`) |
+| `DefaultProductKey` `ProductId` | present (`00328-90000-00000-AAOEM`) |
+| WMSDK `ComputerName`, `UniqueID`, `VolumeSerialNumber` | missing |
+| OneSettings `deviceId` | missing |
+| EventLog `State\LastComputerName` | present (`DESKTOP-KJKBGGD`, differs from the live hostname) |
+| `--audit` | entries 220 (was 205), present 167, missing 53, user-mode 211, hardware 9 |
+| `--consistency` | 79 checks, 5 issues, 2 notes |
+
+What 1.97 adds:
+
+- Hostname mirror fix: `--spoof` writes the new hostname to `Tcpip\Parameters`
+  `Hostname` and `NV Hostname`, WMSDK `ComputerName` (HKCU) and EventLog
+  `LastComputerName` (HKLM) after the hostname change. Old builds wrote the
+  old name before the change. `--dry-run` shows the same new name on every
+  line. `--list` adds `LastComputerName`; `--audit` adds
+  `registry EventLog LastComputerName`; `--consistency` adds note
+  `eventlog-hostname-differs`.
+- GDID `ValidDeviceId`: `--spoof` rotates every non-empty `ValidDeviceId`
+  under `.DEFAULT` and `S-1-5-18` `DeviceIdentities\production\<SID>`
+  (16 chars: `02` + lowercase letters and digits). All copies of one SID get
+  the same new value; different SIDs get different values. `--list` shows
+  `GDID ValidDeviceId`; `--audit` adds `registry GDID ValidDeviceId`;
+  `--consistency` adds `gdid-valid-deviceid-shape` and
+  `gdid-valid-deviceid-mismatch`; `--restore` puts the old values back.
+- Tracing control GUIDs: `--spoof` rotates `Guid` under
+  `CurrentVersion\Tracing\Microsoft\Profile\Profile`,
+  `...\FirewallAPI\FirewallAPI` (with `WOW6432Node` copies; both copies get
+  the same new GUID), `...\NCDTrace\UmBusDriver\CtlGuid` and
+  `...\PlugPlay\SETUPAPI\PlugPlay`. `--list` shows `Tracing Profile`,
+  `Tracing FirewallAPI`, `Tracing NCDTrace` and `Tracing PlugPlay`; `--audit`
+  adds 6 entries; `--consistency` adds `tracing-guid-shape` and
+  `tracing-guid-mismatch`.
+- NVIDIA `Installer2` `SystemID` (GUID, case kept), `BootCKCLSettings` `GUID`
+  (braced), IE `Registration` and `DefaultProductKey` `ProductId` (retail
+  digits random, OEM `AAOEM` kept), WMSDK `UniqueID` (GUID) and
+  `VolumeSerialNumber` (DWORD), OneSettings `deviceId` (GUID). Missing values
+  and wrong shapes are skipped and reported. `--list`, `--audit` and
+  `--consistency` cover each one.
+- `--help` and the GUI demo log list the new items.
+
+What 1.97 leaves out on purpose:
+
+- `OSProductPfn` and `OSProductContentId`: the same value on every install of
+  an edition, so rotating them is not a per-install id change.
+- SoftwareProtectionPlatform `BackupProductKeyDefault`, `LastProductKeyPid`
+  and `ServiceSessionId`: activation state, not hardware ids (same as 1.95
+  and 1.96).
+- Defender `Signature Updates` `SignatureCategoryID`: update state, not a
+  per-install id.
+- `RegisteredOwner` and `RegisteredOrganization`: personal info, not an id.
+  VixenCleanerV2 sets a generic name; spectre leaves them alone.
+- `LastUsedUsername` and LogonUI `LastLoggedOnUser`: usage traces, not
+  hardware ids. The 1.90 trace cleaner already clears the LogonUI values.
+- Empty `ValidDeviceId` values (for example `S-1-5-20` on this PC): left empty
+  so Windows can fill them; there is no id to rotate.
+- Same as 1.84 to 1.96: shadow copies, Credential Manager tokens, the WMI
+  repository, the Windows Search index, SYSTEM.LOG1/2, pagefile, hiberfil,
+  swapfile, Windows.old, Appraiser, TelemetryController, Orchestrator,
+  AppRepository, UserChoice, OpenWithProgids, Search settings, GameDVR
+  settings, TPM quote key, EAC service settings and the `Security` blob, ReFS
+  volume serial, removable drive volume serials, `SleepStudy`,
+  `StartupApproved`, `BackgroundAccessApplications`, `MountedDevices`,
+  `DeviceContainers`, `DeviceClasses`, `PendingFileRenameOperations`,
+  `Enum\DISPLAY`, `Enum\STORAGE\VolumeSnapshot`, `Enum\PCI`, `Enum\ACPI`,
+  `Enum\ROOT`, browser cookies and history,
+  `%LOCALAPPDATA%\Microsoft\Windows\Clipboard`, `DevQuery` UUID, Direct3D
+  `WHQLClass` and `SoftwareProtectionPlatform` values.
 
 ## 1.96 round (round 26)
 

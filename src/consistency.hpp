@@ -1,6 +1,6 @@
 #pragma once
 
-#include "audit.hpp"
+#include "spoofer.hpp"
 
 #include <string>
 #include <vector>
@@ -34,6 +34,7 @@ struct ConsistencyInput {
     std::vector<NicMacInfo> nics;
     std::vector<EdidInfo> edids; // 1.77: monitor EDID cache entries
     std::vector<std::string> gdidProperties; // 1.92: GDID Property value names
+    std::vector<GdidValidDeviceIdCopy> gdidValidDeviceIds; // 1.97: DeviceIdentities ValidDeviceId copies
     std::string liveHostname;
     std::string tcpipHostname;
     std::string tcpipNvHostname;

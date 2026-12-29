@@ -62,6 +62,8 @@ bool shouldSpoofNic(const std::string& description);
 // version nibble, plus the RFC 4122 variant nibble.
 bool isGuidText(const std::string& text, bool braced, bool upper, int requiredVersion);
 bool isProductIdShape(const std::string& text);
+// 1.97: product id shape that also allows OEM ids (letters in the last 3 chars).
+bool isProductIdLike(const std::string& text);
 bool isBiosDateShape(const std::string& text, int nowYear);
 // 1.74: "YYYY-MM-DD" date shape (2005..nowYear, real month/day). Pure, tested.
 bool isIsoDateShape(const std::string& text, int nowYear);
@@ -123,6 +125,15 @@ bool isXboxDeviceId(const std::string& text);
 // 1.95: new Xbox Network Device ID (F + 15 uppercase hex digits). Empty when
 // the old text does not have that shape. Pure, tested.
 std::string randomXboxDeviceId(const std::string& original);
+// 1.97: GDID ValidDeviceId shape: 16 chars that start with 02 (lowercase
+// letters and digits). Pure, tested.
+bool isValidDeviceIdShape(const std::string& text);
+// 1.97: new ValidDeviceId with the same prefix and character classes. Empty
+// when the old text does not have that shape. Pure, tested.
+std::string randomValidDeviceIdLike(const std::string& original);
+// 1.97: new product id like the original: digits stay digits, letters stay
+// letters (AAOEM keeps letters, AA996 keeps digits). Empty on a bad shape. Pure, tested.
+std::string randomProductIdLike(const std::string& original);
 // 1.81: random text with the same length and character classes: hex stays
 // hex (same case), digits stay digits, letters stay letters, other chars
 // (dashes, braces) stay. Used for the WAT MachineId. Pure, tested.

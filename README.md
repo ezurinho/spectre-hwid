@@ -1,8 +1,54 @@
 # spectre
 
-[![Download spectre 1.95](https://img.shields.io/badge/Download-v1.96-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.97](https://img.shields.io/badge/Download-v1.97-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.97 changes
+
+- **Hostname mirrors fixed.** Old builds wrote the old hostname into the Tcpip
+  mirrors before the hostname changed. `--spoof` now writes the new name after
+  the change to `Tcpip\Parameters` `Hostname` and `NV Hostname`, WMSDK
+  `ComputerName` (HKCU) and `EventLog\State` `LastComputerName` (HKLM) when
+  present. `--dry-run` shows the same new name on every line. `--list` adds
+  `LastComputerName`; `--audit` adds `registry EventLog LastComputerName`;
+  `--consistency` adds note `eventlog-hostname-differs` (Windows updates this
+  copy at boot).
+- **GDID ValidDeviceId.** `--spoof` now rotates `ValidDeviceId` under
+  `HKEY_USERS\.DEFAULT` and `HKEY_USERS\S-1-5-18`
+  `Software\Microsoft\IdentityCRL\DeviceIdentities\production\<SID>` (16 chars:
+  `02` + lowercase letters and digits). All copies of one SID get the same new
+  value; different SIDs get different values. `--list` shows
+  `GDID ValidDeviceId`; `--audit` adds `registry GDID ValidDeviceId` (7 SIDs on
+  this PC); `--consistency` adds `gdid-valid-deviceid-shape` and
+  `gdid-valid-deviceid-mismatch`; `--restore` puts the old values back.
+- **Tracing control GUIDs.** `--spoof` now rotates `Guid` under
+  `CurrentVersion\Tracing\Microsoft\Profile\Profile`,
+  `...\FirewallAPI\FirewallAPI` (both with their `WOW6432Node` copies),
+  `...\NCDTrace\UmBusDriver\CtlGuid` and
+  `...\PlugPlay\SETUPAPI\PlugPlay`. Paired copies get the same new GUID.
+  `--list` shows `Tracing Profile`, `Tracing FirewallAPI`, `Tracing NCDTrace`
+  and `Tracing PlugPlay`; `--audit` adds 6 entries; `--consistency` adds
+  `tracing-guid-shape` and `tracing-guid-mismatch`.
+- **More per-install ids.** `--spoof` now also rotates NVIDIA `Installer2`
+  `SystemID`, `BootCKCLSettings` `GUID`, `Internet Explorer\Registration`
+  `ProductId`, `DefaultProductKey` `ProductId` (retail digits and OEM `AAOEM`
+  shape kept), WMSDK `UniqueID` and `VolumeSerialNumber`, and OneSettings
+  `deviceId` when present. Missing values are skipped and reported (WMSDK and
+  OneSettings are missing on this PC). `--list`, `--audit` and `--consistency`
+  cover each one (`nvidia-installer-id-shape`, `bootckcl-guid-shape`,
+  `ie-product-id-shape`, `default-product-key-id-shape`,
+  `wmsdk-uniqueid-shape`, `onesettings-deviceid-shape`).
+- **Audit and consistency.** `--audit` now has 220 entries (was 205): present
+  167, missing 53, user-mode 211, hardware 9. `--consistency` runs 79 checks on
+  this PC (was 46), with the same 5 issues and 2 notes.
+- **GUI.** The demo log adds 6 lines: `registry GDID ValidDeviceId`,
+  `registry Tracing Profile, FirewallAPI`, `registry NVIDIA Installer SystemID`,
+  `registry BootCKCL GUID`, `registry IE ProductId` and
+  `registry DefaultProductKey ProductId` (56 lines).
+- **Research.** `docs/TRACE-RESEARCH.md` has round 27 sources and what is left
+  out.
+- **Tests.** 3950 checks, 0 failures. Renders at docs/renders/spectre-1.97-*.png.
 
 ## What 1.96 changes
 
@@ -1392,7 +1438,15 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 | `ComputerHardwareId` (single) | same key | new CHID GUID when the value exists |
 | `BIOSReleaseDate` | same key | random `MM/DD/YYYY` date (2020-2025) when the value exists |
 | `Dhcpv6DUID` | `HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters` | random binary bytes, same length, keeps first byte (DUID type) |
-| `Tcpip\Parameters\Hostname` / `NV Hostname` | `HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters` | mirrors the spoofed hostname when present |
+| `Tcpip\Parameters\Hostname` / `NV Hostname` | `HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters` | mirrors the new hostname when present; written after the hostname change (1.97) |
+| WMSDK `ComputerName` / EventLog `LastComputerName` | `HKCU\SOFTWARE\Microsoft\Windows Media\WMSDK\General` and `HKLM\SYSTEM\CurrentControlSet\Services\EventLog\State` | mirrors the new hostname when present (1.97) |
+| GDID `ValidDeviceId` | `HKEY_USERS\.DEFAULT` and `S-1-5-18` `Software\Microsoft\IdentityCRL\DeviceIdentities\production\<SID>` | new 16-char id (`02` + lowercase letters and digits); all copies of one SID get the same value, different SIDs get different values (1.97) |
+| Tracing control `Guid` | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Tracing\Microsoft\Profile\Profile`, `...\FirewallAPI\FirewallAPI` (plus `WOW6432Node` copies), `...\NCDTrace\UmBusDriver\CtlGuid`, `...\PlugPlay\SETUPAPI\PlugPlay` | new GUID with the same shape; paired 64/32-bit copies get the same new GUID (1.97) |
+| NVIDIA Installer `SystemID` | `HKLM\SOFTWARE\NVIDIA Corporation\Installer2` | new GUID with the same shape and case (1.97) |
+| BootCKCL `GUID` | `HKLM\SYSTEM\CurrentControlSet\Control\Diagnostics\Performance\BootCKCLSettings` | new braced GUID (1.97) |
+| IE `ProductId` / DefaultProductKey `ProductId` | `HKLM\SOFTWARE\Microsoft\Internet Explorer\Registration` and `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\DefaultProductKey` | new retail or OEM id with the same shape: `AA` stays, retail digits random, OEM `AAOEM` stays (1.97) |
+| WMSDK `UniqueID` / `VolumeSerialNumber` | `HKCU\SOFTWARE\Microsoft\Windows Media\WMSDK\General` | new GUID and new random DWORD when present (1.97) |
+| OneSettings `deviceId` | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OneSettings\WSD\UpdateAgent\QueryParameters` | new GUID when present (1.97) |
 | Launcher caches | `%LOCALAPPDATA%` / `%APPDATA%`: Ubisoft, Riot Client, Epic WebCache, Fortnite WebCache, Discord, Xbox, NVIDIA GfeSDK, Microsoft Feeds / Feeds Cache, INetCache, INetCookies, WebCache, XboxLive AuthStateCache.dat | files removed (`cleanLauncherCaches`), skipped by `--no-caches`; `--clean` and `--clean --only caches` clear them (1.85) |
 | Volume serial | NTFS (`0x48`), FAT12/16 (`0x27`), FAT32 (`0x43`), exFAT (`0x64`) boot sector, 512 or 4096 byte sectors | new 32-bit serial, verified by re-reading the sector; ReFS skipped; read-only commands open the volume read-only (1.87) |
 | MAC address | `NetworkAddress` on real Ethernet/Wi-Fi NIC class entries only | real vendor OUI kept for universal NICs, last 3 bytes randomized; when `PermanentAddress` is missing the live adapter MAC is read by `NetCfgInstanceId`; LAA NICs keep the LAA bit; virtual/VPN/Bluetooth/debug adapters skipped |
@@ -1450,7 +1504,7 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.88** (other user registry hives, shader caches, WMI logs, ProgramData caches, autoplay handlers, TrayNotify). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.97** (GDID ValidDeviceId, tracing GUIDs, NVIDIA Installer SystemID, BootCKCL GUID, IE and DefaultProductKey ProductId, WMSDK ids, OneSettings deviceId, hostname mirror fix). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 0/1/2/3/4/11/17), the validator,
   audit helpers, the HTML report, the auto-rotate task XML, the restore preview, the system
   volume guard, the CHID count parser, the hostname shape, UUID v4/v5 shape and vectors, MAC OUI
@@ -1459,4 +1513,4 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   against a throwaway `SPECTRE_DATA_DIR` under `%TEMP%`.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
 - Release assets are built by `.github/workflows/release.yml` on every `v*` tag: `spectre.exe`, `SHA256SUMS.txt` and the signed `SHA256SUMS.txt.sig`. The root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe`).
-- Test count: `build\spectre-tests.exe` prints `3307 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `3950 checks, 0 failures`.
