@@ -5315,6 +5315,13 @@ int renderGui(const std::string& dir)
         appendLog(state->log, "  + registry BootCKCL GUID");
         appendLog(state->log, "  + registry IE ProductId");
         appendLog(state->log, "  + registry DefaultProductKey ProductId");
+        appendLog(state->log, "  + registry OneSettings deviceid");
+        appendLog(state->log, "  + registry SQM MachineId (WOW64)");
+        appendLog(state->log, "  + registry BuildGUID (WOW64)");
+        appendLog(state->log, "  + registry DevDiv ids");
+        appendLog(state->log, "  + registry Office MotherboardUUID");
+        appendLog(state->log, "  + registry Blizzard Error UserUUID");
+        appendLog(state->log, "  + registry WMP DMR ids");
         appendLog(state->log, "  + file MachineGuid.txt");
         appendLog(state->log, "  + smbios System UUID");
         appendLog(state->log, "  + smbios System serial");

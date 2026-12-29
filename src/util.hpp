@@ -119,6 +119,22 @@ std::string randomUuidStyled(const std::string& original);
 // 1.94: write a plain GUID with the braces and letter case of an old value
 // (OneDrive MachineGuidCollection copy of MachineGuid). Pure, tested.
 std::string guidTextLike(const std::string& plainGuid, const std::string& original);
+// 1.98: write any GUID text with the braces and letter case of an old value
+// (mirror copies such as HardwareCache, Office, DevDiv, SQM WOW64). Empty when
+// either text is not a GUID. Pure, tested.
+std::string restyleGuid(const std::string& guid, const std::string& original);
+// 1.98: compare two GUID texts ignoring braces and letter case. Pure, tested.
+bool sameGuidNoCase(const std::string& a, const std::string& b);
+// 1.98: compare two disk serial caches ignoring letter case and outer spaces.
+// Pure, tested.
+bool sameDiskSerial(const std::string& a, const std::string& b);
+// 1.98: copy the hex digits of newSerial into the separators and letter case
+// of oldTemplate (DevDiv and HardwareCache disk serial mirrors). Pure, tested.
+std::string restyleDiskSerial(const std::string& newSerial, const std::string& oldTemplate);
+// 1.98: pick the base MAC for a new override: real adapter MAC (permanent,
+// then live) first, old override only as a last resort. Pure, tested.
+std::string pickMacBase(const std::string& permanent, const std::string& live,
+    const std::string& overrideValue);
 // 1.95: Xbox Network Device ID shape: 16 uppercase hex digits that start with F.
 // Pure, tested.
 bool isXboxDeviceId(const std::string& text);
@@ -149,6 +165,10 @@ std::string parseMachineGuidFile(const std::vector<uint8_t>& bytes);
 std::vector<uint8_t> machineGuidFileBytes(const std::string& plainGuid);
 // 1.70: random CHID in the real Windows shape: uppercase UUID v5 in braces.
 std::string randomChid();
+// 1.98: random CHID styled like the old value (Windows writes lowercase
+// braced CHIDs on many installs). Empty when the old text is not a GUID.
+// Pure, tested.
+std::string randomChidLike(const std::string& original);
 // 1.70: count entries in a REG_MULTI_SZ ComputerHardwareIds value. Empty or
 // unreadable input returns 10; the result is clamped to 1..32.
 int chidCountFromMultiSz(const std::vector<uint8_t>& bytes);

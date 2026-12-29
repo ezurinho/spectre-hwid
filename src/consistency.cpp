@@ -41,6 +41,12 @@ bool allSameChar(const std::string& text, char wanted)
     return !text.empty();
 }
 
+bool isGuidAnyText(const std::string& text)
+{
+    return isGuidText(text, true, false, 0) || isGuidText(text, true, true, 0)
+        || isGuidText(text, false, false, 0) || isGuidText(text, false, true, 0);
+}
+
 } // namespace
 
 ConsistencyReport consistencyCheck(const ConsistencyInput& input)
@@ -74,6 +80,19 @@ ConsistencyReport consistencyCheck(const ConsistencyInput& input)
         ++report.checks;
         if (!isGuidText(sqmMachineId, true, false, 4))
             issue("sqm-machine-id-shape", "SQM MachineId does not look like a braced lowercase v4 GUID");
+    }
+    // 1.98: the 32-bit view keeps its own SQM MachineId copy and must match.
+    const std::string sqmMachineIdWow = entryValue(input.entries, "registry SQM MachineId (WOW64)");
+    if (!sqmMachineIdWow.empty()) {
+        ++report.checks;
+        const bool shapeOk = isGuidText(sqmMachineIdWow, true, false, 4) || isGuidText(sqmMachineIdWow, true, true, 4);
+        if (!shapeOk)
+            issue("sqm-machine-id-shape", "SQM MachineId (WOW64) does not look like a braced v4 GUID");
+        if (!sqmMachineId.empty()) {
+            ++report.checks;
+            if (!sameGuidNoCase(sqmMachineId, sqmMachineIdWow))
+                issue("sqm-machine-id-mismatch", "SQM MachineId (WOW64) does not match the 64-bit SQM MachineId");
+        }
     }
 
     const std::string susClientId = entryValue(input.entries, "registry SusClientId");
@@ -151,6 +170,20 @@ ConsistencyReport consistencyCheck(const ConsistencyInput& input)
             || isGuidText(buildGuid, true, true, 0) || isGuidText(buildGuid, false, true, 0);
         if (!ok)
             issue("build-guid-shape", "BuildGUID does not look like a GUID");
+    }
+    // 1.98: the 32-bit view keeps its own BuildGUID copy and must match.
+    const std::string buildGuidWow = entryValue(input.entries, "registry BuildGUID (WOW64)");
+    if (!buildGuidWow.empty()) {
+        ++report.checks;
+        const bool ok = isGuidText(buildGuidWow, true, false, 0) || isGuidText(buildGuidWow, false, false, 0)
+            || isGuidText(buildGuidWow, true, true, 0) || isGuidText(buildGuidWow, false, true, 0);
+        if (!ok)
+            issue("build-guid-shape", "BuildGUID (WOW64) does not look like a GUID");
+        if (!buildGuid.empty()) {
+            ++report.checks;
+            if (!sameGuidNoCase(buildGuid, buildGuidWow))
+                issue("build-guid-mismatch", "BuildGUID (WOW64) does not match the 64-bit BuildGUID");
+        }
     }
 
     // 1.78: NVIDIA ChipsetMatchID is a decimal id (16 digits on most boards).
@@ -261,6 +294,107 @@ ConsistencyReport consistencyCheck(const ConsistencyInput& input)
         }
     }
 
+    // 1.98: mirror caches that copy values spectre rotates must agree.
+    const std::string hwCacheGuid = entryValue(input.entries, "registry HardwareCache MachineGuid");
+    if (!hwCacheGuid.empty() && !oneDriveGuid.empty()) {
+        ++report.checks;
+        if (!sameGuidNoCase(hwCacheGuid, oneDriveGuid))
+            issue("hwcache-onedrive-guid-mismatch", "HardwareCache MachineGuid does not match OneDrive MachineGuidCollection");
+    }
+    std::vector<std::string> diskSerials;
+    for (const AuditEntry& entry : input.entries) {
+        if (entry.label.rfind("registry disk serial ", 0) == 0 && entry.present && !entry.value.empty())
+            diskSerials.push_back(entry.value);
+    }
+    if (!hwCacheSerial.empty() && !diskSerials.empty()) {
+        ++report.checks;
+        bool matched = false;
+        for (const std::string& serial : diskSerials)
+            if (sameDiskSerial(hwCacheSerial, serial)) { matched = true; break; }
+        if (!matched)
+            issue("hwcache-disk-serial-mismatch", "HardwareCache disk serial does not match any SCSI disk serial cache");
+    }
+    // 1.98: DevDiv caches. DevMachineId copies DeveloperTools deviceid,
+    // MachineGuid copies MachineGuid, DriveSerialNumber copies a disk serial.
+    auto checkPlainGuid = [&](const char* label, const char* code) -> std::string {
+        const std::string value = entryValue(input.entries, label);
+        if (value.empty()) return value;
+        ++report.checks;
+        if (!isGuidText(value, false, false, 0) && !isGuidText(value, false, true, 0))
+            issue(code, std::string(label) + " is not a plain GUID");
+        return value;
+    };
+    const std::string devDivMachineId = checkPlainGuid("registry DevDiv DevMachineId", "devdiv-devmachine-id-shape");
+    if (!devDivMachineId.empty() && !devToolsId.empty()) {
+        ++report.checks;
+        if (!sameGuidNoCase(devDivMachineId, devToolsId))
+            issue("devdiv-devmachine-id-mismatch", "DevDiv DevMachineId does not match DeveloperTools deviceid");
+    }
+    const std::string devDivMachineGuid = checkPlainGuid("registry DevDiv MachineGuid", "devdiv-machine-guid-shape");
+    if (!devDivMachineGuid.empty()) {
+        const std::string registryMachineGuid = entryValue(input.entries, "registry MachineGuid");
+        if (!registryMachineGuid.empty()) {
+            ++report.checks;
+            if (!sameGuidNoCase(devDivMachineGuid, registryMachineGuid))
+                issue("devdiv-machine-guid-mismatch", "DevDiv MachineGuid does not match the registry MachineGuid");
+        }
+    }
+    checkPlainGuid("registry DevDiv InstallationId", "devdiv-installation-id-shape");
+    const std::string devDivUuid = checkPlainGuid("registry DevDiv Installation UUID", "devdiv-installation-uuid-shape");
+    if (!devDivUuid.empty()) {
+        std::string expected = entryValue(input.entries, "smbios System UUID");
+        const std::string lowerCache = lowerText(expected);
+        if (expected.empty() || allSameChar(lowerCache, '0') || allSameChar(lowerCache, 'f'))
+            expected = entryValue(input.entries, "hw firmware SMBIOS UUID");
+        if (!expected.empty()) {
+            ++report.checks;
+            if (!sameGuidNoCase(devDivUuid, expected))
+                issue("devdiv-installation-uuid-mismatch", "DevDiv Installation UUID does not match the SMBIOS system UUID");
+        }
+    }
+    const std::string devDivDrive = entryValue(input.entries, "registry DevDiv DriveSerial");
+    if (!devDivDrive.empty()) {
+        ++report.checks;
+        if (!isDiskSerialShape(devDivDrive))
+            issue("devdiv-drive-serial-shape", "DevDiv DriveSerialNumber does not look like XXXX_XXXX_XXXX.");
+        if (!diskSerials.empty()) {
+            ++report.checks;
+            bool matched = false;
+            for (const std::string& serial : diskSerials)
+                if (sameDiskSerial(devDivDrive, serial)) { matched = true; break; }
+            if (!matched)
+                issue("devdiv-drive-serial-mismatch", "DevDiv DriveSerialNumber does not match any SCSI disk serial cache");
+        }
+    }
+    // 1.98: Office ClientTelemetry MotherboardUUID copies HardwareCache Uuid.
+    const std::string officeUuid = entryValue(input.entries, "registry Office MotherboardUUID");
+    if (!officeUuid.empty()) {
+        ++report.checks;
+        if (!isGuidAnyText(officeUuid))
+            issue("office-motherboard-uuid-shape", "Office MotherboardUUID is not a GUID");
+        const std::string hwCacheUuid = entryValue(input.entries, "registry HardwareCache Uuid");
+        if (!hwCacheUuid.empty()) {
+            ++report.checks;
+            if (!sameGuidNoCase(officeUuid, hwCacheUuid))
+                issue("office-motherboard-uuid-mismatch", "Office MotherboardUUID does not match HardwareCache Uuid");
+        }
+    }
+    // 1.98: Blizzard Error UserUUID is a plain GUID; WMP DMR serial and UDN
+    // are GUIDs too.
+    const std::string blizzardUuid = entryValue(input.entries, "registry Blizzard Error UserUUID");
+    if (!blizzardUuid.empty()) {
+        ++report.checks;
+        if (!isGuidText(blizzardUuid, false, false, 0) && !isGuidText(blizzardUuid, false, true, 0))
+            issue("blizzard-useruuid-shape", "Blizzard Error UserUUID is not a plain GUID");
+    }
+    for (const char* label : { "registry WMP DMR serial", "registry WMP DMR UDN" }) {
+        const std::string value = entryValue(input.entries, label);
+        if (value.empty()) continue;
+        ++report.checks;
+        if (!isGuidAnyText(value))
+            issue("wmp-dmr-guid-shape", std::string(label) + " is not a GUID");
+    }
+
     // 1.95: Xbox Network Device ID: 16 uppercase hex digits that start with F.
     const std::string xboxDeviceId = entryValue(input.entries, "registry XboxLive DeviceId");
     if (!xboxDeviceId.empty()) {
@@ -351,6 +485,20 @@ ConsistencyReport consistencyCheck(const ConsistencyInput& input)
             || isGuidText(oneSettingsId, false, false, 0) || isGuidText(oneSettingsId, false, true, 0);
         if (!ok) issue("onesettings-deviceid-shape", "OneSettings deviceId is not a GUID");
     }
+    // 1.98: every OneSettings QueryParameters deviceid copy must be a GUID and
+    // hold the same value as SQM MachineId (Windows uses the same device id).
+    for (const OneSettingsDeviceIdCopy& copy : input.oneSettingsDeviceIds) {
+        if (copy.value.empty()) continue;
+        ++report.checks;
+        const bool ok = isGuidText(copy.value, true, false, 0) || isGuidText(copy.value, true, true, 0)
+            || isGuidText(copy.value, false, false, 0) || isGuidText(copy.value, false, true, 0);
+        if (!ok) issue("onesettings-deviceid-shape", "OneSettings deviceId copy is not a GUID");
+        if (!sqmMachineId.empty()) {
+            ++report.checks;
+            if (!sameGuidNoCase(copy.value, sqmMachineId))
+                issue("onesettings-deviceid-mismatch", "OneSettings deviceId does not match the SQM MachineId");
+        }
+    }
 
     // 1.97: EventLog LastComputerName is a boot-time hostname copy. A
     // difference is a note, not an issue: Windows updates it at boot.
@@ -396,18 +544,21 @@ ConsistencyReport consistencyCheck(const ConsistencyInput& input)
     const std::string singleChid = entryValue(input.entries, "registry ComputerHardwareId");
     if (!singleChid.empty()) {
         ++report.checks;
-        if (!isGuidText(singleChid, true, true, 0))
-            issue("computer-hardware-id-shape", "ComputerHardwareId is not a braced uppercase GUID");
+        // 1.98: Windows writes the single value and the list as lowercase
+        // braced GUIDs on many installs; accept either letter case.
+        const bool ok = isGuidText(singleChid, true, true, 0) || isGuidText(singleChid, true, false, 0);
+        if (!ok)
+            issue("computer-hardware-id-shape", "ComputerHardwareId is not a braced GUID");
     }
 
     if (!input.chids.empty()) {
         ++report.checks;
         bool ok = true;
         for (const std::string& chid : input.chids) {
-            if (!isGuidText(chid, true, true, 5)) { ok = false; break; }
+            if (!isGuidText(chid, true, true, 5) && !isGuidText(chid, true, false, 5)) { ok = false; break; }
         }
         if (!ok)
-            issue("chid-shape", "ComputerHardwareIds has an entry that is not a braced uppercase v5 GUID");
+            issue("chid-shape", "ComputerHardwareIds has an entry that is not a braced v5 GUID");
     }
 
     if (!biosDate.empty()) {
@@ -564,6 +715,7 @@ ConsistencyInput collectConsistencyInput()
     input.entries = collectAudit();
     input.gdidProperties = gdidPropertyNames(); // 1.92
     input.gdidValidDeviceIds = gdidValidDeviceIdCopies(); // 1.97
+    input.oneSettingsDeviceIds = oneSettingsDeviceIdCopies(); // 1.98
     const std::time_t now = std::time(nullptr);
     std::tm local{};
     localtime_s(&local, &now);

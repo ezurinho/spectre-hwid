@@ -569,6 +569,88 @@ std::string guidTextLike(const std::string& plainGuid, const std::string& origin
     return out;
 }
 
+// 1.98: write any GUID text (braced or plain, any case) with the braces and
+// letter case of an old value. Used by the mirror caches that copy a value
+// spectre already rotated (HardwareCache, Office, DevDiv, SQM WOW64).
+std::string restyleGuid(const std::string& guid, const std::string& original)
+{
+    const bool bracedIn = guid.size() == 38 && guid.front() == '{' && guid.back() == '}';
+    const std::string inner = bracedIn ? guid.substr(1, 36) : guid;
+    const bool lower = isGuidText(inner, false, false, 0);
+    const bool upper = !lower && isGuidText(inner, false, true, 0);
+    if (!lower && !upper) return {};
+    const bool wantBraced = original.size() == 38 && original.front() == '{' && original.back() == '}';
+    const bool oldLower = isGuidText(original, wantBraced, false, 0);
+    const bool oldUpper = !oldLower && isGuidText(original, wantBraced, true, 0);
+    if (!oldLower && !oldUpper) return {};
+    const bool wantUpper = oldUpper;
+    std::string out = inner;
+    if (wantUpper) {
+        for (char& c : out) {
+            if (c >= 'a' && c <= 'f') c = static_cast<char>(c - 'a' + 'A');
+        }
+    } else {
+        for (char& c : out) {
+            if (c >= 'A' && c <= 'F') c = static_cast<char>(c - 'A' + 'a');
+        }
+    }
+    if (wantBraced) out = "{" + out + "}";
+    return out;
+}
+
+bool sameGuidNoCase(const std::string& a, const std::string& b)
+{
+    auto inner = [](const std::string& text) {
+        std::string out;
+        for (char c : text) {
+            if (c == '{' || c == '}' || c == ' ') continue;
+            if (c >= 'A' && c <= 'F') c = static_cast<char>(c - 'A' + 'a');
+            out.push_back(c);
+        }
+        return out;
+    };
+    const std::string x = inner(a), y = inner(b);
+    return !x.empty() && x == y;
+}
+
+bool sameDiskSerial(const std::string& a, const std::string& b)
+{
+    auto trim = [](const std::string& text) {
+        size_t first = 0, last = text.size();
+        while (first < last && (text[first] == ' ' || text[first] == '\t')) ++first;
+        while (last > first && (text[last - 1] == ' ' || text[last - 1] == '\t')) --last;
+        std::string out = text.substr(first, last - first);
+        for (char& c : out) {
+            if (c >= 'A' && c <= 'F') c = static_cast<char>(c - 'A' + 'a');
+        }
+        return out;
+    };
+    const std::string x = trim(a), y = trim(b);
+    return !x.empty() && x == y;
+}
+
+std::string restyleDiskSerial(const std::string& newSerial, const std::string& oldTemplate)
+{
+    if (!isDiskSerialShape(newSerial) || !isDiskSerialShape(oldTemplate)) return {};
+    if (newSerial.size() != oldTemplate.size()) return {};
+    std::string out = newSerial;
+    for (size_t i = 0; i < out.size(); ++i) {
+        const char t = oldTemplate[i];
+        if (t == '_' || t == '.') {
+            out[i] = t;
+            continue;
+        }
+        char c = out[i];
+        if (t >= 'a' && t <= 'z') {
+            if (c >= 'A' && c <= 'F') c = static_cast<char>(c - 'A' + 'a');
+        } else if (t >= 'A' && t <= 'Z') {
+            if (c >= 'a' && c <= 'f') c = static_cast<char>(c - 'a' + 'A');
+        }
+        out[i] = c;
+    }
+    return out;
+}
+
 bool isXboxDeviceId(const std::string& text)
 {
     if (text.size() != 16 || text[0] != 'F') return false;
@@ -716,6 +798,14 @@ std::string randomChid()
         "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
         b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
     return chidV5("{9c8e7b4a-2f3d-4b6a-9e1c-5d7f8a2b3c4d}", std::string("spectre:random:") + name);
+}
+
+// 1.98: Windows writes ComputerHardwareId and ComputerHardwareIds as lowercase
+// braced GUIDs on many installs. Keep the original case and braces so a spoof
+// does not change the value style.
+std::string randomChidLike(const std::string& original)
+{
+    return restyleGuid(randomChid(), original);
 }
 
 // 1.70: count the GUIDs in a REG_MULTI_SZ ComputerHardwareIds value. Real
@@ -1223,6 +1313,19 @@ std::string deriveMacFromOriginal(const std::string& original, bool colon)
         if (!same && nonzero) return formatMac(next, colon);
     }
     return randomMac(colon);
+}
+
+// 1.98: always derive the next override from the real adapter MAC when it is
+// known. A leftover override with a wrong OUI or LAA bit then heals on the next
+// spoof instead of being copied forward.
+std::string pickMacBase(const std::string& permanent, const std::string& live,
+    const std::string& overrideValue)
+{
+    uint8_t mac[6]{};
+    if (parseMac(permanent, mac)) return permanent;
+    if (parseMac(live, mac)) return live;
+    if (parseMac(overrideValue, mac)) return overrideValue;
+    return {};
 }
 
 // 1.8: skip virtual / tunnel / debug / Bluetooth / Wi-Fi Direct adapters so

@@ -233,6 +233,15 @@ struct GdidValidDeviceIdCopy {
     std::string value;
 };
 std::vector<GdidValidDeviceIdCopy> gdidValidDeviceIdCopies();
+// 1.98: OneSettings QueryParameters deviceid copies (all subkeys of the
+// OneSettings trees). Each copy holds the same Windows device id as SQM
+// MachineId. Read-only.
+struct OneSettingsDeviceIdCopy {
+    std::wstring path;
+    std::wstring name;
+    std::string value;
+};
+std::vector<OneSettingsDeviceIdCopy> oneSettingsDeviceIdCopies();
 // 1.97: WPP tracing control GUIDs under CurrentVersion\Tracing. Pure, tested.
 struct TracingGuidTarget {
     const wchar_t* path;

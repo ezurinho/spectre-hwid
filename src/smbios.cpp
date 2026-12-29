@@ -3,6 +3,7 @@
 #include "audit.hpp"
 #include "util.hpp"
 
+#include <cstdio>
 #include <cstring>
 
 namespace spectre {
@@ -90,6 +91,46 @@ void fillSmbiosUuid(uint8_t out[16])
     out[7] = static_cast<uint8_t>((out[7] & 0x0F) | 0x40);
     out[8] = static_cast<uint8_t>((out[8] & 0x3F) | 0x80);
     if (out[6] == 0 && out[7] == 0x40 && out[8] == 0x80 && out[9] == 0) out[10] = 0x5A;
+}
+
+// 1.98: SMBIOS wire order -> canonical lowercase GUID text.
+std::string smbiosUuidToText(const uint8_t uuid[16])
+{
+    char out[40]{};
+    std::snprintf(out, sizeof(out),
+        "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+        uuid[3], uuid[2], uuid[1], uuid[0], uuid[5], uuid[4], uuid[7], uuid[6],
+        uuid[8], uuid[9], uuid[10], uuid[11], uuid[12], uuid[13], uuid[14], uuid[15]);
+    return out;
+}
+
+// 1.98: canonical GUID text -> SMBIOS wire order. Braces, dashes and spaces
+// are ignored; the hex digits must be 32 characters.
+bool smbiosUuidFromText(const std::string& text, uint8_t out[16])
+{
+    std::string hex;
+    hex.reserve(32);
+    for (char c : text) {
+        if (c == '{' || c == '}' || c == '-' || c == ' ') continue;
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return false;
+        hex.push_back(c);
+    }
+    if (hex.size() != 32) return false;
+    auto nib = [](char c) -> uint8_t {
+        if (c >= '0' && c <= '9') return static_cast<uint8_t>(c - '0');
+        if (c >= 'a' && c <= 'f') return static_cast<uint8_t>(c - 'a' + 10);
+        return static_cast<uint8_t>(c - 'A' + 10);
+    };
+    auto byteAt = [&](size_t at) {
+        return static_cast<uint8_t>((nib(hex[at]) << 4) | nib(hex[at + 1]));
+    };
+    out[0] = byteAt(6); out[1] = byteAt(4); out[2] = byteAt(2); out[3] = byteAt(0);
+    out[4] = byteAt(10); out[5] = byteAt(8);
+    out[6] = byteAt(14); out[7] = byteAt(12);
+    out[8] = byteAt(16); out[9] = byteAt(18);
+    out[10] = byteAt(20); out[11] = byteAt(22); out[12] = byteAt(24);
+    out[13] = byteAt(26); out[14] = byteAt(28); out[15] = byteAt(30);
+    return true;
 }
 
 bool patchSmbiosTable(std::vector<uint8_t>& blob, SmbiosPatchResult& result, std::string& message)
@@ -256,7 +297,8 @@ bool patchSmbiosTableEx(std::vector<uint8_t>& blob, SmbiosPatchResult& result, s
             // 07 Serial, 08 UUID[16], 18 WakeUpType, 19 SKU, 1A Family.
             if (length >= 0x19) {
                 uint8_t uuid[16]{};
-                fillSmbiosUuid(uuid);
+                if (options.uuid.empty() || !smbiosUuidFromText(options.uuid, uuid))
+                    fillSmbiosUuid(uuid);
                 std::memcpy(blob.data() + pos + 0x08, uuid, 16);
                 ++result.uuidPatched;
             }

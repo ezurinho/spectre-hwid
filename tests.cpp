@@ -1544,7 +1544,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.97");
+    CHECK(std::string(versionString()) == "1.98");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -5259,6 +5259,225 @@ int main()
         CHECK(auditIsUserMode("registry EventLog LastComputerName"));
         CHECK(verifyDeviceClass("registry Tracing Profile") == "registry");
         CHECK(verifyDeviceClass("registry GDID ValidDeviceId") == "registry");
+    }
+
+    // 1.98: OneSettings deviceid copies, WOW64 SQM MachineId / BuildGUID,
+    // mirror caches (HardwareCache, DevDiv, Office, Blizzard Error, WMP DMR),
+    // SMBIOS UUID text sync, CHID case acceptance and MAC override base.
+    {
+        CHECK(restyleGuid("0f1e2d3c-4b5a-4968-8776-655443322110",
+            "{0F1E2D3C-4B5A-4968-8776-655443322110}") == "{0F1E2D3C-4B5A-4968-8776-655443322110}");
+        CHECK(restyleGuid("0F1E2D3C-4B5A-4968-8776-655443322110",
+            "{0f1e2d3c-4b5a-4968-8776-655443322110}") == "{0f1e2d3c-4b5a-4968-8776-655443322110}");
+        CHECK(restyleGuid("{0f1e2d3c-4b5a-4968-8776-655443322110}",
+            "0F1E2D3C-4B5A-4968-8776-655443322110") == "0F1E2D3C-4B5A-4968-8776-655443322110");
+        CHECK(restyleGuid("0f1e2d3c-4b5a-4968-8776-655443322110",
+            "0f1e2d3c-4b5a-4968-8776-655443322110") == "0f1e2d3c-4b5a-4968-8776-655443322110");
+        CHECK(restyleGuid("not-a-guid", "{0F1E2D3C-4B5A-4968-8776-655443322110}").empty());
+        CHECK(restyleGuid("0f1e2d3c-4b5a-4968-8776-655443322110", "not-a-guid").empty());
+        CHECK(restyleGuid("0f1e2d3c-4b5a-4968-8776-655443322110", "").empty());
+
+        CHECK(sameGuidNoCase("{0F1E2D3C-4B5A-4968-8776-655443322110}", "0f1e2d3c-4b5a-4968-8776-655443322110"));
+        CHECK(sameGuidNoCase("0f1e2d3c-4b5a-4968-8776-655443322110", "{0f1e2d3c-4b5a-4968-8776-655443322110}"));
+        CHECK(!sameGuidNoCase("0f1e2d3c-4b5a-4968-8776-655443322110", "1f1e2d3c-4b5a-4968-8776-655443322110"));
+        CHECK(!sameGuidNoCase("", ""));
+        CHECK(!sameGuidNoCase("not-a-guid", "other-guid"));
+
+        CHECK(sameDiskSerial("0000_0000_0000_0000_00E0_4C63_3A37_0200.", "0000_0000_0000_0000_00e0_4c63_3a37_0200."));
+        CHECK(sameDiskSerial(" 0000_0000_0000_0000_00E0_4C63_3A37_0200. ", "0000_0000_0000_0000_00e0_4c63_3a37_0200."));
+        CHECK(!sameDiskSerial("0000_0000_0000_0000_00E0_4C63_3A37_0200.", "1111_0000_0000_0000_00E0_4C63_3A37_0200."));
+        CHECK(!sameDiskSerial("", ""));
+        CHECK(restyleDiskSerial("0000_0000_0000_0000_00e0_4c63_3a37_0200.",
+            "ABCD_EF01_2345_6789_90AB_CDEF_0123_4567.") == "0000_0000_0000_0000_00E0_4C63_3a37_0200.");
+        CHECK(restyleDiskSerial("0000_0000_0000_0000_00E0_4C63_3A37_0200.",
+            "abcd_ef01_2345_6789_90ab_cdef_0123_4567.") == "0000_0000_0000_0000_00e0_4c63_3A37_0200.");
+        CHECK(restyleDiskSerial("not-a-serial", "0000_0000_0000_0000_00e0_4c63_3a37_0200.").empty());
+        CHECK(restyleDiskSerial("0000_0000_0000_0000_00e0_4c63_3a37_0200.", "short.").empty());
+
+        CHECK(pickMacBase("00:11:22:33:44:55", "AA:BB:CC:DD:EE:FF", "46:65:5A:5B:5A:63") == "00:11:22:33:44:55");
+        CHECK(pickMacBase("bad", "AA:BB:CC:DD:EE:FF", "46:65:5A:5B:5A:63") == "AA:BB:CC:DD:EE:FF");
+        CHECK(pickMacBase("", "bad", "46:65:5A:5B:5A:63") == "46:65:5A:5B:5A:63");
+        CHECK(pickMacBase("", "", "bad").empty());
+        CHECK(pickMacBase("", "", "").empty());
+
+        auto hasNoUpper = [](const std::string& text) {
+            for (char c : text) if (c >= 'A' && c <= 'Z') return false;
+            return true;
+        };
+        auto hasNoLower = [](const std::string& text) {
+            for (char c : text) if (c >= 'a' && c <= 'z') return false;
+            return true;
+        };
+        const std::string chidLower = randomChidLike("{538860e2-0ef4-5540-8b24-e94bfa8c35f1}");
+        CHECK(chidLower.size() == 38 && chidLower.front() == '{' && chidLower.back() == '}');
+        CHECK(hasNoUpper(chidLower));
+        CHECK(chidLower != "{538860e2-0ef4-5540-8b24-e94bfa8c35f1}");
+        const std::string chidUpper = randomChidLike("{538860E2-0EF4-5540-8B24-E94BFA8C35F1}");
+        CHECK(chidUpper.size() == 38 && hasNoLower(chidUpper));
+        const std::string chidPlain = randomChidLike("538860e2-0ef4-5540-8b24-e94bfa8c35f1");
+        CHECK(chidPlain.size() == 36 && hasNoUpper(chidPlain));
+        CHECK(randomChidLike("not-a-guid").empty());
+        CHECK(randomChidLike("").empty());
+
+        uint8_t wire[16] = { 0x72, 0x77, 0xDC, 0x80, 0x49, 0x94, 0x6B, 0x11,
+                             0x11, 0x53, 0xD1, 0x81, 0x1A, 0x92, 0x5B, 0x00 };
+        CHECK(smbiosUuidToText(wire) == "80dc7772-9449-116b-1153-d1811a925b00");
+        uint8_t parsed[16]{};
+        CHECK(smbiosUuidFromText("80dc7772-9449-116b-1153-d1811a925b00", parsed));
+        CHECK(std::memcmp(parsed, wire, 16) == 0);
+        CHECK(smbiosUuidFromText("{80DC7772-9449-116B-1153-D1811A925B00}", parsed));
+        CHECK(std::memcmp(parsed, wire, 16) == 0);
+        CHECK(!smbiosUuidFromText("80dc7772-9449-116b-1153-d1811a925b0", parsed));
+        CHECK(!smbiosUuidFromText("zzzzzzzz-9449-116b-1153-d1811a925b00", parsed));
+        CHECK(!smbiosUuidFromText("", parsed));
+
+        std::vector<uint8_t> uuidBlob = makeBlob();
+        SmbiosPatchOptions uuidOpt;
+        uuidOpt.uuid = "80dc7772-9449-116b-1153-d1811a925b00";
+        SmbiosPatchResult uuidRes;
+        std::string uuidMsg;
+        CHECK(patchSmbiosTableEx(uuidBlob, uuidRes, uuidMsg, uuidOpt));
+        CHECK(uuidRes.uuidPatched == 1);
+        bool uuidBytesMatch = true;
+        for (int i = 0; i < 16; ++i)
+            if (uuidBlob[8 + 0x08 + i] != wire[i]) uuidBytesMatch = false;
+        CHECK(uuidBytesMatch);
+        std::string smbiosErr;
+        CHECK(validateSmbiosTable(uuidBlob, smbiosErr));
+
+        auto hasCode = [](const ConsistencyReport& report, const char* code) {
+            for (const ConsistencyFinding& f : report.findings) if (f.code == code) return true;
+            return false;
+        };
+        {
+            ConsistencyInput in;
+            in.entries.push_back(AuditEntry{ "registry ComputerHardwareId", "{538860e2-0ef4-5540-8b24-e94bfa8c35f1}", true });
+            in.chids.push_back("{538860e2-0ef4-5540-8b24-e94bfa8c35f1}");
+            const ConsistencyReport ok = consistencyCheck(in);
+            CHECK(ok.clean());
+            CHECK(ok.checks == 2);
+            in.entries[0].value = "{538860E2-0EF4-5540-8B24-E94BFA8C35F1}";
+            in.chids[0] = "{538860E2-0EF4-5540-8B24-E94BFA8C35F1}";
+            CHECK(consistencyCheck(in).clean());
+            in.entries[0].value = "{538860e2-0ef4-5540-8b24-e94bfa8c35f1";
+            const ConsistencyReport bad = consistencyCheck(in);
+            CHECK(hasCode(bad, "computer-hardware-id-shape"));
+            in.chids[0] = "not-a-guid";
+            const ConsistencyReport badChid = consistencyCheck(in);
+            CHECK(hasCode(badChid, "chid-shape"));
+        }
+        {
+            ConsistencyInput in;
+            in.entries.push_back(AuditEntry{ "registry SQM MachineId", "{50872ca4-d1b2-49a0-b77d-3bae47b0ba23}", true });
+            in.entries.push_back(AuditEntry{ "registry SQM MachineId (WOW64)", "{50872CA4-D1B2-49A0-B77D-3BAE47B0BA23}", true });
+            in.entries.push_back(AuditEntry{ "registry BuildGUID", "ffffffff-ffff-ffff-ffff-ffffffffffff", true });
+            in.entries.push_back(AuditEntry{ "registry BuildGUID (WOW64)", "ffffffff-ffff-ffff-ffff-ffffffffffff", true });
+            const ConsistencyReport ok = consistencyCheck(in);
+            CHECK(ok.clean());
+            CHECK(ok.checks == 6);
+            in.entries[1].value = "{6D61E2C5-D710-4F7B-9AC2-0FAC223411F2}";
+            in.entries[3].value = "11111111-2222-4333-8444-555555555555";
+            const ConsistencyReport bad = consistencyCheck(in);
+            CHECK(hasCode(bad, "sqm-machine-id-mismatch"));
+            CHECK(hasCode(bad, "build-guid-mismatch"));
+            CHECK(bad.issues == 2);
+            in.entries[1].value = "bad";
+            in.entries[3].value = "bad";
+            const ConsistencyReport badShape = consistencyCheck(in);
+            CHECK(hasCode(badShape, "sqm-machine-id-shape"));
+            CHECK(hasCode(badShape, "build-guid-shape"));
+            CHECK(badShape.issues == 4);
+        }
+        {
+            ConsistencyInput in;
+            in.entries.push_back(AuditEntry{ "registry SQM MachineId", "{50872ca4-d1b2-49a0-b77d-3bae47b0ba23}", true });
+            in.oneSettingsDeviceIds.push_back({ L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\OneSettings\\A\\QueryParameters", L"deviceid", "{50872ca4-d1b2-49a0-b77d-3bae47b0ba23}" });
+            in.oneSettingsDeviceIds.push_back({ L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\OneSettings\\B\\QueryParameters", L"deviceId", "{50872CA4-D1B2-49A0-B77D-3BAE47B0BA23}" });
+            const ConsistencyReport ok = consistencyCheck(in);
+            CHECK(ok.clean());
+            CHECK(ok.checks == 5);
+            in.oneSettingsDeviceIds[1].value = "not-a-guid";
+            const ConsistencyReport bad = consistencyCheck(in);
+            CHECK(hasCode(bad, "onesettings-deviceid-shape"));
+            CHECK(hasCode(bad, "onesettings-deviceid-mismatch"));
+            CHECK(bad.issues == 2);
+            in.oneSettingsDeviceIds[1].value = "{6d61e2c5-d710-4f7b-9ac2-0fac223411f2}";
+            const ConsistencyReport stale = consistencyCheck(in);
+            CHECK(hasCode(stale, "onesettings-deviceid-mismatch"));
+            CHECK(stale.issues == 1);
+        }
+        {
+            ConsistencyInput in;
+            const std::string mg = "ab854d73-03c7-4bab-94a0-db95f19c5b95";
+            const std::string disk = "0000_0000_0000_0000_00e0_4c63_3a37_0200.";
+            const std::string board = "be569074-113c-1180-5d58-2670789e0f22";
+            in.entries.push_back(AuditEntry{ "registry MachineGuid", mg, true });
+            in.entries.push_back(AuditEntry{ "registry OneDrive MachineGuid", mg, true });
+            in.entries.push_back(AuditEntry{ "registry HardwareCache MachineGuid", mg, true });
+            in.entries.push_back(AuditEntry{ "registry HardwareCache Uuid", board, true });
+            in.entries.push_back(AuditEntry{ "registry disk serial 0", disk, true });
+            in.entries.push_back(AuditEntry{ "registry HardwareCache disk serial", disk, true });
+            in.entries.push_back(AuditEntry{ "registry DeveloperTools deviceid", "573d95ba-03c7-4bab-94a0-db95f19c5b95", true });
+            in.entries.push_back(AuditEntry{ "registry DevDiv DevMachineId", "573d95ba-03c7-4bab-94a0-db95f19c5b95", true });
+            in.entries.push_back(AuditEntry{ "registry DevDiv MachineGuid", mg, true });
+            in.entries.push_back(AuditEntry{ "registry DevDiv InstallationId", "ab8d88c9-1d17-42fd-96a1-437e02bc2e6d", true });
+            in.entries.push_back(AuditEntry{ "registry DevDiv Installation UUID", "80dc7772-9449-116b-1153-d1811a925b00", true });
+            in.entries.push_back(AuditEntry{ "registry DevDiv DriveSerial", disk, true });
+            in.entries.push_back(AuditEntry{ "smbios System UUID", "80dc7772-9449-116b-1153-d1811a925b00", true });
+            in.entries.push_back(AuditEntry{ "registry Office MotherboardUUID", "{BE569074-113C-1180-5D58-2670789E0F22}", true });
+            in.entries.push_back(AuditEntry{ "registry Blizzard Error UserUUID", "783BE286-057D-438F-ACBA-CB1D47C54300", true });
+            in.entries.push_back(AuditEntry{ "registry WMP DMR serial", "{A2593C61-EE06-4E37-B198-BF38AD356BB1}", true });
+            in.entries.push_back(AuditEntry{ "registry WMP DMR UDN", "{3C5B71BC-DE72-47C5-8DA6-331EEBFB74EE}", true });
+            const ConsistencyReport ok = consistencyCheck(in);
+            CHECK(ok.clean());
+            CHECK(ok.checks == 25);
+
+            in.entries[2].value = "11111111-2222-4333-8444-555555555555";
+            in.entries[4].value = "1111_2222_3333_4444_5555_6666_7777_8888.";
+            in.entries[7].value = "not-a-guid";
+            in.entries[8].value = "11111111-2222-4333-8444-555555555555";
+            in.entries[10].value = "11111111-2222-4333-8444-555555555555";
+            in.entries[13].value = "not-a-guid";
+            in.entries[14].value = "not-a-guid";
+            in.entries[15].value = "not-a-guid";
+            const ConsistencyReport bad = consistencyCheck(in);
+            CHECK(hasCode(bad, "hwcache-onedrive-guid-mismatch"));
+            CHECK(hasCode(bad, "hwcache-disk-serial-mismatch"));
+            CHECK(hasCode(bad, "devdiv-devmachine-id-shape"));
+            CHECK(hasCode(bad, "devdiv-devmachine-id-mismatch"));
+            CHECK(hasCode(bad, "devdiv-machine-guid-mismatch"));
+            CHECK(hasCode(bad, "devdiv-installation-uuid-mismatch"));
+            CHECK(hasCode(bad, "devdiv-drive-serial-mismatch"));
+            CHECK(hasCode(bad, "office-motherboard-uuid-shape"));
+            CHECK(hasCode(bad, "office-motherboard-uuid-mismatch"));
+            CHECK(hasCode(bad, "blizzard-useruuid-shape"));
+            CHECK(hasCode(bad, "wmp-dmr-guid-shape"));
+        }
+        {
+            ConsistencyInput in;
+            in.entries.push_back(AuditEntry{ "registry DevDiv Installation UUID", "80dc7772-9449-116b-1153-d1811a925b00", true });
+            in.entries.push_back(AuditEntry{ "smbios System UUID", "00000000-0000-0000-0000-000000000000", true });
+            in.entries.push_back(AuditEntry{ "hw firmware SMBIOS UUID", "80DC7772-9449-116B-1153-D1811A925B00", true });
+            const ConsistencyReport report = consistencyCheck(in);
+            CHECK(hasCode(report, "smbios-uuid-shape"));
+            CHECK(!hasCode(report, "devdiv-installation-uuid-mismatch"));
+            CHECK(report.issues == 1);
+        }
+
+        CHECK(auditIsUserMode("registry SQM MachineId (WOW64)"));
+        CHECK(auditIsUserMode("registry BuildGUID (WOW64)"));
+        CHECK(auditIsUserMode("registry OneSettings copies"));
+        CHECK(auditIsUserMode("registry DevDiv DevMachineId"));
+        CHECK(auditIsUserMode("registry DevDiv MachineGuid"));
+        CHECK(auditIsUserMode("registry DevDiv InstallationId"));
+        CHECK(auditIsUserMode("registry DevDiv Installation UUID"));
+        CHECK(auditIsUserMode("registry DevDiv DriveSerial"));
+        CHECK(auditIsUserMode("registry Office MotherboardUUID"));
+        CHECK(auditIsUserMode("registry Blizzard Error UserUUID"));
+        CHECK(auditIsUserMode("registry WMP DMR serial"));
+        CHECK(auditIsUserMode("registry WMP DMR UDN"));
+        CHECK(verifyDeviceClass("registry SQM MachineId (WOW64)") == "registry");
+        CHECK(verifyDeviceClass("registry DevDiv DriveSerial") == "registry");
     }
 
     restoreDataDir();

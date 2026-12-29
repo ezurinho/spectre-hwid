@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <cwchar>
 #include <filesystem>
 #include <map>
 #include <sstream>
@@ -62,7 +63,22 @@ const wchar_t* kMsiDependencies = L"Software\\Classes\\Installer\\Dependencies";
 // 1.97: tracing control GUIDs, GDID ValidDeviceId, NVIDIA installer id,
 // boot performance GUID, IE / DefaultProductKey ids, WMSDK ids, OneSettings id
 // and the EventLog hostname mirror.
-const wchar_t* kOneSettings = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\OneSettings\\WSD\\UpdateAgent\\QueryParameters";
+// 1.98: OneSettings keeps the device id under every QueryParameters subkey
+// (appcompat, WSD PushButtonReset, UpdateAgent, ...), not only one path.
+const wchar_t* const kOneSettingsRoots[] = {
+    L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\OneSettings",
+    L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\OneSettings",
+    L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\OneSettings",
+    L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows NT\\CurrentVersion\\OneSettings",
+};
+// 1.98: 32-bit registry view copies, DevDiv / Office / Blizzard / WMP caches.
+const wchar_t* kSqmClientWow = L"SOFTWARE\\WOW6432Node\\Microsoft\\SQMClient";
+const wchar_t* kCurrentVersionWow = L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows NT\\CurrentVersion";
+const wchar_t* kDevDiv = L"Software\\Microsoft\\DevDiv";
+const wchar_t* kDevDivInstall = L"Software\\Microsoft\\DevDiv\\Installation";
+const wchar_t* kOfficeTelemetry = L"Software\\Microsoft\\Office\\Common\\ClientTelemetry";
+const wchar_t* kBlizzardError = L"Software\\Blizzard Entertainment\\Blizzard Error";
+const wchar_t* kMediaPlayerDmr = L"Software\\Microsoft\\MediaPlayer\\Preferences\\DMR";
 const wchar_t* kDefaultProductKey = L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\DefaultProductKey";
 const wchar_t* kIeRegistration = L"SOFTWARE\\Microsoft\\Internet Explorer\\Registration";
 const wchar_t* kBootCkcl = L"SYSTEM\\CurrentControlSet\\Control\\Diagnostics\\Performance\\BootCKCLSettings";
@@ -257,8 +273,47 @@ bool deleteUsnJournal(wchar_t letter, bool dryRun, std::string& error)
     return ok;
 }
 
+// 1.98: true when the text is a GUID in any shape (braced or plain, any case).
+bool isGuidAny(const std::string& text)
+{
+    return isGuidText(text, true, false, 0) || isGuidText(text, true, true, 0)
+        || isGuidText(text, false, false, 0) || isGuidText(text, false, true, 0);
+}
+
+bool pathEndsWithNoCase(const std::wstring& path, const wchar_t* suffix)
+{
+    const size_t n = std::wcslen(suffix);
+    if (path.size() < n) return false;
+    return _wcsicmp(path.c_str() + path.size() - n, suffix) == 0;
+}
+
+// 1.98: walk one OneSettings tree and collect every QueryParameters deviceid
+// (deviceid or deviceId) value.
+void scanOneSettingsTree(HKEY root, const std::wstring& path, int depth,
+    std::vector<OneSettingsDeviceIdCopy>& out)
+{
+    if (depth > 6) return;
+    if (pathEndsWithNoCase(path, L"\\QueryParameters")) {
+        for (const std::wstring& name : regValueNames(root, path)) {
+            std::wstring lower = name;
+            for (wchar_t& c : lower) {
+                if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+            }
+            if (lower != L"deviceid") continue;
+            std::wstring value;
+            if (!regReadString(root, path, name.c_str(), value)) continue;
+            const std::string text = utf8(value);
+            if (text.empty()) continue;
+            out.push_back(OneSettingsDeviceIdCopy{ path, name, text });
+        }
+    }
+    if (depth == 6) return;
+    for (const std::wstring& sub : regSubkeys(root, path))
+        scanOneSettingsTree(root, path + L"\\" + sub, depth + 1, out);
+}
+
 void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& report,
-    const std::string& biosDate)
+    const std::string& biosDate, const std::string& smbiosUuid)
 {
     struct Entry {
         const wchar_t* path;
@@ -280,11 +335,12 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
     // (still) backed up when present.
     // 1.81: the new MachineGuid is also written to MachineGuid.txt below.
     const std::string newMachineGuid = randomGuidPlain();
+    const std::string newSqmMachineId = randomGuid(); // 1.98: reused by WOW64 and OneSettings copies
     const std::vector<Entry> entries = {
         textEntry(kCryptography, L"MachineGuid", newMachineGuid, false),
         textEntry(kHwProfiles, L"HwProfileGuid", randomGuid(), false),
         textEntry(kCurrentVersion, L"ProductId", randomProductId(), false),
-        textEntry(kSqmClient, L"MachineId", randomGuid(), false),
+        textEntry(kSqmClient, L"MachineId", newSqmMachineId, false),
         textEntry(kWindowsUpdate, L"SusClientId", randomGuidPlain(), true),
         textEntry(kWindowsUpdate, L"SusClientIdValidation", randomGuidPlain(), true),
         // 1.89: Windows Update trace id (plain GUID, only when present).
@@ -450,17 +506,54 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
 
     // 1.78: BuildGUID. Windows writes a GUID here (all f's on many retail
     // installs, a real GUID on some builds). Keep the same shape.
+    // 1.98: the 32-bit view (WOW6432Node) keeps its own copy; write the same
+    // new GUID there when it exists.
     {
         std::wstring buildGuid;
+        std::string newBuildGuid;
         if (regReadString(HKEY_LOCAL_MACHINE, kCurrentVersion, L"BuildGUID", buildGuid)) {
-            const std::string next = randomGuidLike(utf8(buildGuid));
+            newBuildGuid = randomGuidLike(utf8(buildGuid));
             if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kCurrentVersion, L"BuildGUID", REG_SZ,
-                    stringBytes(widen(next)), opt.dryRun))
-                report.applied.push_back("registry BuildGUID -> " + next);
+                    stringBytes(widen(newBuildGuid)), opt.dryRun))
+                report.applied.push_back("registry BuildGUID -> " + newBuildGuid);
             else
                 report.failed.push_back("registry BuildGUID: " + winError());
         } else {
             report.skipped.push_back("BuildGUID: not present");
+        }
+        std::wstring buildGuidWow;
+        if (regReadString(HKEY_LOCAL_MACHINE, kCurrentVersionWow, L"BuildGUID", buildGuidWow)) {
+            const std::string oldWow = utf8(buildGuidWow);
+            const std::string next = !newBuildGuid.empty() ? restyleGuid(newBuildGuid, oldWow)
+                : randomGuidLike(oldWow);
+            if (next.empty()) {
+                report.skipped.push_back("BuildGUID (WOW64): shape kept");
+            } else if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kCurrentVersionWow, L"BuildGUID", REG_SZ,
+                    stringBytes(widen(next)), opt.dryRun)) {
+                report.applied.push_back("registry BuildGUID (WOW64) -> " + next);
+            } else {
+                report.failed.push_back("registry BuildGUID (WOW64): " + winError());
+            }
+        } else {
+            report.skipped.push_back("BuildGUID (WOW64): not present");
+        }
+    }
+    // 1.98: SQM MachineId 32-bit view copy (WOW6432Node). Follows the new
+    // 64-bit value so the old machine id does not stay in the 32-bit view.
+    {
+        std::wstring sqmWow;
+        if (regReadString(HKEY_LOCAL_MACHINE, kSqmClientWow, L"MachineId", sqmWow)) {
+            const std::string next = restyleGuid(newSqmMachineId, utf8(sqmWow));
+            if (next.empty()) {
+                report.skipped.push_back("SQM MachineId (WOW64): shape kept");
+            } else if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kSqmClientWow, L"MachineId", REG_SZ,
+                    stringBytes(widen(next)), opt.dryRun)) {
+                report.applied.push_back("registry SQM MachineId (WOW64) -> " + next);
+            } else {
+                report.failed.push_back("registry SQM MachineId (WOW64): " + winError());
+            }
+        } else {
+            report.skipped.push_back("SQM MachineId (WOW64): not present");
         }
     }
 
@@ -636,6 +729,9 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
     // 1.80: disk serial cache under HARDWARE\DEVICEMAP\Scsi (EAC reads it).
     // SerialNumber is "XXXX_XXXX_...." and DeviceIdentifierPage is the VPD
     // page 0x80 ("eui." + the same hex digits). Volatile cache, best effort.
+    // 1.98: keep old -> new pairs so HardwareCache and DevDiv mirrors get the
+    // same new serial as the disk they copy.
+    std::vector<std::pair<std::string, std::string>> diskSerialPairs;
     {
         const wchar_t* kScsi = L"HARDWARE\\DEVICEMAP\\Scsi";
         int disks = 0;
@@ -652,6 +748,7 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
                         if (!regReadString(HKEY_LOCAL_MACHINE, lunPath, L"SerialNumber", serial)) continue;
                         const std::string nextSerial = randomDiskSerialLike(utf8(serial));
                         if (nextSerial.empty()) continue;
+                        diskSerialPairs.push_back({ utf8(serial), nextSerial });
                         if (writeRegValue(backup, HKEY_LOCAL_MACHINE, lunPath, L"SerialNumber", REG_SZ,
                                 stringBytes(widen(nextSerial)), opt.dryRun))
                             ++disks;
@@ -683,7 +780,9 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
         std::wstring lastConfig;
         if (regReadString(HKEY_LOCAL_MACHINE, L"SYSTEM\\HardwareConfig", L"LastConfig", lastConfig)) {
             const std::string oldGuid = utf8(lastConfig);
-            const std::string newGuid = randomGuid();
+            // 1.98: Windows names this key after the SMBIOS system UUID. When
+            // the SMBIOS spoof runs, follow the new UUID instead of a random one.
+            const std::string newGuid = smbiosUuid.empty() ? randomGuid() : ("{" + smbiosUuid + "}");
             const std::wstring oldPath = L"SYSTEM\\HardwareConfig\\" + lastConfig;
             const std::wstring newPath = L"SYSTEM\\HardwareConfig\\" + widen(newGuid);
             if (isGuidText(oldGuid, true, false, 0) && oldGuid != newGuid
@@ -709,12 +808,23 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
     // 1.81: DeveloperTools\HardwareCache (HKCU). Windows Developer Tools
     // caches the disk serial, the MachineGuid and a UUID here. Anti-cheat
     // scanners read it, so it must follow the new values.
+    // 1.98: the disk serial follows the SCSI cache of the matching disk and
+    // MachineGuid follows the new MachineGuid (before, each was an unrelated
+    // random value, so the caches disagreed with the registry).
+    std::string newHwCacheUuid;
     {
         const wchar_t* kHardwareCache = L"SOFTWARE\\Microsoft\\DeveloperTools\\HardwareCache";
         int changed = 0;
         std::wstring value;
         if (regReadString(HKEY_CURRENT_USER, kHardwareCache, L"HardDriveSerialNumber", value)) {
-            const std::string next = randomDiskSerialLike(utf8(value));
+            const std::string old = utf8(value);
+            std::string next;
+            for (const auto& pair : diskSerialPairs) {
+                if (!sameDiskSerial(pair.first, old)) continue;
+                next = restyleDiskSerial(pair.second, old);
+                break;
+            }
+            if (next.empty()) next = randomDiskSerialLike(old);
             if (!next.empty()) {
                 if (writeRegValue(backup, HKEY_CURRENT_USER, kHardwareCache, L"HardDriveSerialNumber", REG_SZ,
                         stringBytes(widen(next)), opt.dryRun))
@@ -724,7 +834,7 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
             }
         }
         if (regReadString(HKEY_CURRENT_USER, kHardwareCache, L"MachineGuid", value)) {
-            const std::string next = randomGuidLike(utf8(value));
+            const std::string next = guidTextLike(newMachineGuid, utf8(value));
             if (!next.empty()) {
                 if (writeRegValue(backup, HKEY_CURRENT_USER, kHardwareCache, L"MachineGuid", REG_SZ,
                         stringBytes(widen(next)), opt.dryRun))
@@ -736,6 +846,7 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
         if (regReadString(HKEY_CURRENT_USER, kHardwareCache, L"Uuid", value)) {
             const std::string next = randomUuidLike(utf8(value));
             if (!next.empty()) {
+                newHwCacheUuid = next;
                 if (writeRegValue(backup, HKEY_CURRENT_USER, kHardwareCache, L"Uuid", REG_SZ,
                         stringBytes(widen(next)), opt.dryRun))
                     ++changed;
@@ -750,20 +861,147 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
     }
     // 1.94: DeveloperTools\deviceid (HKCU). Microsoft device id used by .NET,
     // vcpkg and other tools; a plain lowercase UUID. Rotate it with the rest.
+    std::string newDevToolsId;
     {
         std::wstring value;
         if (regReadString(HKEY_CURRENT_USER, kDeveloperTools, L"deviceid", value)) {
             const std::string next = randomUuidLike(utf8(value));
             if (next.empty()) {
                 report.skipped.push_back("DeveloperTools deviceid: shape kept");
-            } else if (writeRegValue(backup, HKEY_CURRENT_USER, kDeveloperTools, L"deviceid", REG_SZ,
-                    stringBytes(widen(next)), opt.dryRun)) {
-                report.applied.push_back("registry DeveloperTools deviceid -> " + next);
             } else {
-                report.failed.push_back("registry DeveloperTools deviceid: " + winError());
+                newDevToolsId = next;
+                if (writeRegValue(backup, HKEY_CURRENT_USER, kDeveloperTools, L"deviceid", REG_SZ,
+                        stringBytes(widen(next)), opt.dryRun))
+                    report.applied.push_back("registry DeveloperTools deviceid -> " + next);
+                else
+                    report.failed.push_back("registry DeveloperTools deviceid: " + winError());
             }
         } else {
             report.skipped.push_back("DeveloperTools deviceid: not present");
+        }
+    }
+    // 1.98: Visual Studio DevDiv caches. DevMachineId copies DeveloperTools
+    // deviceid, Installation\MachineGuid copies MachineGuid, InstallationId is
+    // its own UUID and DriveSerialNumber copies the matching disk serial.
+    {
+        std::wstring value;
+        if (regReadString(HKEY_CURRENT_USER, kDevDiv, L"DevMachineId", value)) {
+            const std::string next = !newDevToolsId.empty() ? restyleGuid(newDevToolsId, utf8(value))
+                : randomUuidStyled(utf8(value));
+            if (next.empty()) {
+                report.skipped.push_back("DevDiv DevMachineId: shape kept");
+            } else if (writeRegValue(backup, HKEY_CURRENT_USER, kDevDiv, L"DevMachineId", REG_SZ,
+                    stringBytes(widen(next)), opt.dryRun)) {
+                report.applied.push_back("registry DevDiv DevMachineId -> " + next);
+            } else {
+                report.failed.push_back("registry DevDiv DevMachineId: " + winError());
+            }
+        } else {
+            report.skipped.push_back("DevDiv DevMachineId: not present");
+        }
+        if (regReadString(HKEY_CURRENT_USER, kDevDivInstall, L"MachineGuid", value)) {
+            const std::string next = restyleGuid(newMachineGuid, utf8(value));
+            if (next.empty()) {
+                report.skipped.push_back("DevDiv MachineGuid: shape kept");
+            } else if (writeRegValue(backup, HKEY_CURRENT_USER, kDevDivInstall, L"MachineGuid", REG_SZ,
+                    stringBytes(widen(next)), opt.dryRun)) {
+                report.applied.push_back("registry DevDiv MachineGuid -> " + next);
+            } else {
+                report.failed.push_back("registry DevDiv MachineGuid: " + winError());
+            }
+        } else {
+            report.skipped.push_back("DevDiv MachineGuid: not present");
+        }
+        if (regReadString(HKEY_CURRENT_USER, kDevDivInstall, L"InstallationId", value)) {
+            const std::string next = randomUuidStyled(utf8(value));
+            if (next.empty()) {
+                report.skipped.push_back("DevDiv InstallationId: shape kept");
+            } else if (writeRegValue(backup, HKEY_CURRENT_USER, kDevDivInstall, L"InstallationId", REG_SZ,
+                    stringBytes(widen(next)), opt.dryRun)) {
+                report.applied.push_back("registry DevDiv InstallationId -> " + next);
+            } else {
+                report.failed.push_back("registry DevDiv InstallationId: " + winError());
+            }
+        } else {
+            report.skipped.push_back("DevDiv InstallationId: not present");
+        }
+        if (regReadString(HKEY_CURRENT_USER, kDevDivInstall, L"DriveSerialNumber", value)) {
+            const std::string old = utf8(value);
+            std::string next;
+            for (const auto& pair : diskSerialPairs) {
+                if (!sameDiskSerial(pair.first, old)) continue;
+                next = restyleDiskSerial(pair.second, old);
+                break;
+            }
+            if (next.empty()) next = randomDiskSerialLike(old);
+            if (next.empty()) {
+                report.skipped.push_back("DevDiv DriveSerial: shape kept");
+            } else if (writeRegValue(backup, HKEY_CURRENT_USER, kDevDivInstall, L"DriveSerialNumber", REG_SZ,
+                    stringBytes(widen(next)), opt.dryRun)) {
+                report.applied.push_back("registry DevDiv DriveSerial -> " + next);
+            } else {
+                report.failed.push_back("registry DevDiv DriveSerial: " + winError());
+            }
+        } else {
+            report.skipped.push_back("DevDiv DriveSerial: not present");
+        }
+    }
+    // 1.98: Office ClientTelemetry MotherboardUUID copies the HardwareCache
+    // motherboard UUID. Follow the same new value.
+    {
+        std::wstring value;
+        if (regReadString(HKEY_CURRENT_USER, kOfficeTelemetry, L"MotherboardUUID", value)) {
+            const std::string next = !newHwCacheUuid.empty() ? restyleGuid(newHwCacheUuid, utf8(value))
+                : randomUuidStyled(utf8(value));
+            if (next.empty()) {
+                report.skipped.push_back("Office MotherboardUUID: shape kept");
+            } else if (writeRegValue(backup, HKEY_CURRENT_USER, kOfficeTelemetry, L"MotherboardUUID", REG_SZ,
+                    stringBytes(widen(next)), opt.dryRun)) {
+                report.applied.push_back("registry Office MotherboardUUID -> " + next);
+            } else {
+                report.failed.push_back("registry Office MotherboardUUID: " + winError());
+            }
+        } else {
+            report.skipped.push_back("Office MotherboardUUID: not present");
+        }
+    }
+    // 1.98: Blizzard Error reporter UserUUID (plain GUID) and the Windows
+    // Media Player DMR serial and UDN (braced GUIDs). Crash and device ids,
+    // rotated with the rest when present.
+    {
+        std::wstring value;
+        if (regReadString(HKEY_CURRENT_USER, kBlizzardError, L"UserUUID", value)) {
+            const std::string next = randomUuidStyled(utf8(value));
+            if (next.empty()) {
+                report.skipped.push_back("Blizzard Error UserUUID: shape kept");
+            } else if (writeRegValue(backup, HKEY_CURRENT_USER, kBlizzardError, L"UserUUID", REG_SZ,
+                    stringBytes(widen(next)), opt.dryRun)) {
+                report.applied.push_back("registry Blizzard Error UserUUID -> " + next);
+            } else {
+                report.failed.push_back("registry Blizzard Error UserUUID: " + winError());
+            }
+        } else {
+            report.skipped.push_back("Blizzard Error UserUUID: not present");
+        }
+        struct DmrTarget { const wchar_t* name; const char* label; };
+        const DmrTarget dmrTargets[] = {
+            { L"SerialNumber", "registry WMP DMR serial" },
+            { L"UDN", "registry WMP DMR UDN" },
+        };
+        for (const DmrTarget& target : dmrTargets) {
+            if (!regReadString(HKEY_CURRENT_USER, kMediaPlayerDmr, target.name, value)) {
+                report.skipped.push_back(std::string(target.label) + ": not present");
+                continue;
+            }
+            const std::string next = randomUuidStyled(utf8(value));
+            if (next.empty()) {
+                report.skipped.push_back(std::string(target.label) + ": shape kept");
+            } else if (writeRegValue(backup, HKEY_CURRENT_USER, kMediaPlayerDmr, target.name, REG_SZ,
+                    stringBytes(widen(next)), opt.dryRun)) {
+                report.applied.push_back(std::string(target.label) + " -> " + next);
+            } else {
+                report.failed.push_back(std::string(target.label) + ": " + winError());
+            }
         }
     }
     // 1.94: OneDrive cached device ids (HKCU). MachineGuidCollection keeps an
@@ -1013,21 +1251,33 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
         }
     }
     // 1.97: Windows Update OneSettings deviceId (HKLM, plain GUID, newer builds).
+    // 1.98: every OneSettings QueryParameters deviceid/deviceId copy holds the
+    // same Windows device id as SQM MachineId (appcompat, WSD PushButtonReset,
+    // UpdateAgent, ...). Write the same new SQM MachineId to all of them and
+    // keep each copy's braces and letter case.
     {
-        std::wstring value;
-        if (regReadString(HKEY_LOCAL_MACHINE, kOneSettings, L"deviceId", value)) {
-            const std::string next = randomUuidStyled(utf8(value));
+        const std::vector<OneSettingsDeviceIdCopy> copies = oneSettingsDeviceIdCopies();
+        int written = 0;
+        int skippedShape = 0;
+        for (const OneSettingsDeviceIdCopy& copy : copies) {
+            const std::string next = restyleGuid(newSqmMachineId, copy.value);
             if (next.empty()) {
-                report.skipped.push_back("OneSettings deviceId: shape kept");
-            } else if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kOneSettings, L"deviceId", REG_SZ,
-                    stringBytes(widen(next)), opt.dryRun)) {
-                report.applied.push_back("registry OneSettings deviceId -> " + next);
-            } else {
-                report.failed.push_back("registry OneSettings deviceId: " + winError());
+                ++skippedShape;
+                continue;
             }
-        } else {
-            report.skipped.push_back("OneSettings deviceId: not present");
+            if (writeRegValue(backup, HKEY_LOCAL_MACHINE, copy.path, copy.name, REG_SZ,
+                    stringBytes(widen(next)), opt.dryRun))
+                ++written;
+            else
+                report.failed.push_back("registry OneSettings deviceId: " + winError());
         }
+        if (written > 0)
+            report.applied.push_back("registry OneSettings deviceId -> " + newSqmMachineId
+                + " (" + std::to_string(written) + " value(s))");
+        if (skippedShape > 0)
+            report.skipped.push_back("OneSettings deviceId: shape kept");
+        if (copies.empty())
+            report.skipped.push_back("OneSettings deviceId: not present");
     }
     // 1.81: Windows Activation Technologies MachineId (EAC GetMachineId reads
     // it). Only exists on Windows 10 and older builds; new text with the same
@@ -1093,10 +1343,13 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
     }
     // 1.9: single ComputerHardwareId (UUID v5 shaped) kept consistent with the
     // ComputerHardwareIds list when it exists.
+    // 1.98: keep the original case and braces (Windows writes lowercase braced
+    // CHIDs on many installs).
     {
         std::wstring chid;
         if (regReadString(HKEY_LOCAL_MACHINE, kSystemInformation, L"ComputerHardwareId", chid)) {
-            const std::string next = randomChid();
+            std::string next = randomChidLike(utf8(chid));
+            if (next.empty()) next = randomChid();
             if (writeRegValue(backup, HKEY_LOCAL_MACHINE, kSystemInformation, L"ComputerHardwareId", REG_SZ,
                     stringBytes(widen(next)), opt.dryRun))
                 report.applied.push_back("registry ComputerHardwareId -> " + next);
@@ -1294,7 +1547,7 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
 }
 
 void spoofSmbios(Backup& backup, const SpoofOptions& opt, SpoofReport& report,
-    const std::string& biosDate)
+    const std::string& biosDate, const std::string& smbiosUuid)
 {
     DWORD type = 0;
     std::vector<uint8_t> blob;
@@ -1310,12 +1563,33 @@ void spoofSmbios(Backup& backup, const SpoofOptions& opt, SpoofReport& report,
     SmbiosPatchOptions patchOptions;
     patchOptions.processorId = opt.smbiosProcessorId;
     patchOptions.biosDate = biosDate; // 1.75: type 0 release date matches the registry mirror
+    patchOptions.uuid = smbiosUuid;   // 1.98: exact UUID so the registry mirrors can follow it
     if (!patchSmbiosTableEx(patched, result, message, patchOptions)) {
         report.failed.push_back("smbios: " + message);
         return;
     }
+    // 1.98: DevDiv\Installation\UUID caches the SMBIOS system UUID. Follow the
+    // patched UUID so the old one does not stay in the Visual Studio cache.
+    auto syncDevDivUuid = [&]() {
+        std::wstring old;
+        if (!regReadString(HKEY_CURRENT_USER, kDevDivInstall, L"UUID", old)) {
+            report.skipped.push_back("DevDiv Installation UUID: not present");
+            return;
+        }
+        const std::string next = restyleGuid(smbiosUuid, utf8(old));
+        if (next.empty()) {
+            report.skipped.push_back("DevDiv Installation UUID: shape kept");
+            return;
+        }
+        if (writeRegValue(backup, HKEY_CURRENT_USER, kDevDivInstall, L"UUID", REG_SZ,
+                stringBytes(widen(next)), opt.dryRun))
+            report.applied.push_back("registry DevDiv Installation UUID -> " + next);
+        else
+            report.failed.push_back("registry DevDiv Installation UUID: " + winError());
+    };
     if (opt.dryRun) {
         report.applied.push_back("smbios (dry run): " + message);
+        syncDevDivUuid();
         return;
     }
     backup.recordRegistry(HKEY_LOCAL_MACHINE, kMssmbios, L"SMBiosData");
@@ -1324,6 +1598,7 @@ void spoofSmbios(Backup& backup, const SpoofOptions& opt, SpoofReport& report,
         return;
     }
     report.applied.push_back("smbios " + message + " (visible after reboot)");
+    syncDevDivUuid();
 }
 
 // ComputerHardwareIds is derived from the SMBIOS table. When the SMBIOS spoof
@@ -1340,13 +1615,30 @@ void spoofChid(Backup& backup, const SpoofOptions& opt, SpoofReport& report, con
 
     // 1.70: keep the number of entries Windows already had (usually 10).
     const int count = chidCountFromMultiSz(current);
+    // 1.98: keep the case and braces of the existing CHIDs (Windows writes
+    // lowercase braced CHIDs on many installs).
+    std::string chidTemplate;
+    {
+        const size_t cells = current.size() / sizeof(wchar_t);
+        if (cells > 0) {
+            std::wstring text(cells, L'\0');
+            std::memcpy(text.data(), current.data(), cells * sizeof(wchar_t));
+            size_t stop = 0;
+            while (stop < cells && text[stop] != L'\0') ++stop;
+            if (stop > 0) chidTemplate = utf8(text.substr(0, stop));
+        }
+    }
     std::wstring multi;
     std::string first;
     for (int i = 0; i < count; ++i) {
         // 1.8: deterministic per table serial so entries can be reproduced
         // from the patched SMBIOS identity (same serial -> same CHID family).
-        const std::string chid = seed.empty() ? randomChid()
+        std::string chid = seed.empty() ? randomChid()
             : derivedChid(seed + "#chid" + std::to_string(i));
+        if (!chidTemplate.empty()) {
+            const std::string styled = restyleGuid(chid, chidTemplate);
+            if (!styled.empty()) chid = styled;
+        }
         if (i == 0) first = chid;
         multi += widen(chid);
         multi.push_back(L'\0');
@@ -1438,37 +1730,37 @@ void spoofMac(Backup& backup, const SpoofOptions& opt, SpoofReport& report)
 
         // 1.8: keep the vendor OUI of the real NIC (universal) or its LAA bit;
         // only the last 3 bytes change. A random 02: OUI is a spoof marker.
+        // 1.98: always derive from the real adapter MAC (permanent address, then
+        // the live adapter MAC) even when an old override exists, so a leftover
+        // wrong-OUI or locally administered override heals on the next spoof.
         std::wstring current;
-        std::string mac;
-        if (regReadString(HKEY_LOCAL_MACHINE, path, L"NetworkAddress", current) && !current.empty()) {
-            mac = deriveMacFromOriginal(utf8(current), false);
-        } else {
-            // No override yet: derive from the permanent address if it is readable.
+        const bool hasOverride = regReadString(HKEY_LOCAL_MACHINE, path, L"NetworkAddress", current) && !current.empty();
+        std::string original;
+        {
+            // PermanentAddress is a REG_SZ "AABBCCDDEEFF"-style string on some drivers.
+            std::wstring permanent;
+            if (regReadString(HKEY_LOCAL_MACHINE, path, L"PermanentAddress", permanent) && !permanent.empty())
+                original = utf8(permanent);
             // 1.71: some drivers have no PermanentAddress value. Ask Windows for
             // the live adapter MAC by NetCfgInstanceId so the vendor OUI is kept
             // instead of falling back to a 02: locally administered address.
-            std::string original;
-            {
-                // PermanentAddress is a REG_SZ "AABBCCDDEEFF"-style string on some drivers.
-                std::wstring permanent;
-                if (regReadString(HKEY_LOCAL_MACHINE, path, L"PermanentAddress", permanent) && !permanent.empty())
-                    original = utf8(permanent);
-                if (original.empty()) {
-                    std::wstring instanceId;
-                    if (regReadString(HKEY_LOCAL_MACHINE, path, L"NetCfgInstanceId", instanceId) && !instanceId.empty())
-                        original = adapterMacForInstance(utf8(instanceId));
-                }
+            std::string live;
+            if (original.empty()) {
+                std::wstring instanceId;
+                if (regReadString(HKEY_LOCAL_MACHINE, path, L"NetCfgInstanceId", instanceId) && !instanceId.empty())
+                    live = adapterMacForInstance(utf8(instanceId));
             }
-            mac = original.empty() ? randomMac(false) : deriveMacFromOriginal(original, false);
+            const std::string base = pickMacBase(original, live, hasOverride ? utf8(current) : std::string());
+            const std::string mac = base.empty() ? randomMac(false) : deriveMacFromOriginal(base, false);
+            if (!writeRegValue(backup, HKEY_LOCAL_MACHINE, path, L"NetworkAddress", REG_SZ,
+                    stringBytes(widen(mac)), opt.dryRun)) {
+                report.failed.push_back("mac " + utf8(desc) + ": " + winError());
+                continue;
+            }
+            ++done;
+            report.applied.push_back("mac " + utf8(desc) + " -> " + macWithColons(mac)
+                + " (override; restart the adapter or reboot)");
         }
-        if (!writeRegValue(backup, HKEY_LOCAL_MACHINE, path, L"NetworkAddress", REG_SZ,
-                stringBytes(widen(mac)), opt.dryRun)) {
-            report.failed.push_back("mac " + utf8(desc) + ": " + winError());
-            continue;
-        }
-        ++done;
-        report.applied.push_back("mac " + utf8(desc) + " -> " + macWithColons(mac)
-            + " (override; restart the adapter or reboot)");
     }
     if (done == 0 && report.failed.empty()) report.skipped.push_back("mac: no NIC class entries found");
 }
@@ -2073,10 +2365,18 @@ SpoofReport runSpoof(const SpoofOptions& options, Backup& backup)
             biosDate = randomBiosDate(utf8(dateText), r[0], r[1], options.tuneBounds);
         }
     }
-    if (options.registry) spoofRegistryIds(backup, options, report, biosDate);
+    // 1.98: one new SMBIOS UUID for the table, the HardwareConfig key name and
+    // the DevDiv Installation UUID mirror.
+    std::string smbiosUuid;
+    if (options.smbios) {
+        uint8_t uuid[16]{};
+        fillSmbiosUuid(uuid);
+        smbiosUuid = smbiosUuidToText(uuid);
+    }
+    if (options.registry) spoofRegistryIds(backup, options, report, biosDate, smbiosUuid);
     if (options.smbios) {
         const size_t failedBefore = report.failed.size();
-        spoofSmbios(backup, options, report, biosDate);
+        spoofSmbios(backup, options, report, biosDate, smbiosUuid);
         // 1.3: regenerate CHIDs only when the SMBIOS patch itself succeeded, so
         // the cached list never points at a table that was left alone.
         if (report.failed.size() == failedBefore) {
@@ -2626,6 +2926,7 @@ void printIdentifiers()
     printValue("ProductId", HKEY_LOCAL_MACHINE, kCurrentVersion, L"ProductId");
     printValue("Setup Pid", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Setup", L"Pid");
     printValue("SQM MachineId", HKEY_LOCAL_MACHINE, kSqmClient, L"MachineId");
+    printValue("SQM MachineId (WOW64)", HKEY_LOCAL_MACHINE, kSqmClientWow, L"MachineId"); // 1.98
     printValue("WU SusClientId", HKEY_LOCAL_MACHINE, kWindowsUpdate, L"SusClientId");
     printValue("WU TraceId", HKEY_LOCAL_MACHINE, kWindowsUpdate, L"TraceId"); // 1.89
     printValue("GDID LID", HKEY_CURRENT_USER, kIdentityExtended, L"LID"); // 1.91
@@ -2665,6 +2966,7 @@ void printIdentifiers()
     printValue("NVIDIA ClientUUID", HKEY_LOCAL_MACHINE, kNvidiaGlobal, L"ClientUUID"); // 1.77
     printValue("NVIDIA PersistId", HKEY_LOCAL_MACHINE, kNvidiaGlobal, L"PersistenceIdentifier");
     printValue("BuildGUID", HKEY_LOCAL_MACHINE, kCurrentVersion, L"BuildGUID"); // 1.78
+    printValue("BuildGUID (WOW64)", HKEY_LOCAL_MACHINE, kCurrentVersionWow, L"BuildGUID"); // 1.98
     printValue("NVIDIA ChipsetId", HKEY_LOCAL_MACHINE, kNvidiaCoProc, L"ChipsetMatchID"); // 1.78
     {
         std::string gpuGuid;
@@ -2743,6 +3045,16 @@ void printIdentifiers()
     // 1.94: Developer Tools device id and the OneDrive copy of MachineGuid.
     printValue("DevTools deviceid", HKEY_CURRENT_USER, kDeveloperTools, L"deviceid");
     printValue("OneDrive MachineGuid", HKEY_CURRENT_USER, kOneDrive, L"MachineGuidCollection");
+    // 1.98: DevDiv, Office, Blizzard Error and WMP DMR cached ids.
+    printValue("DevDiv DevMachineId", HKEY_CURRENT_USER, kDevDiv, L"DevMachineId");
+    printValue("DevDiv MachineGuid", HKEY_CURRENT_USER, kDevDivInstall, L"MachineGuid");
+    printValue("DevDiv InstallationId", HKEY_CURRENT_USER, kDevDivInstall, L"InstallationId");
+    printValue("DevDiv Install UUID", HKEY_CURRENT_USER, kDevDivInstall, L"UUID");
+    printValue("DevDiv DriveSerial", HKEY_CURRENT_USER, kDevDivInstall, L"DriveSerialNumber");
+    printValue("Office MotherboardUUID", HKEY_CURRENT_USER, kOfficeTelemetry, L"MotherboardUUID");
+    printValue("Blizzard UserUUID", HKEY_CURRENT_USER, kBlizzardError, L"UserUUID");
+    printValue("WMP DMR serial", HKEY_CURRENT_USER, kMediaPlayerDmr, L"SerialNumber");
+    printValue("WMP DMR UDN", HKEY_CURRENT_USER, kMediaPlayerDmr, L"UDN");
     // 1.95: Xbox Network Device ID.
     printValue("XboxLive DeviceId", HKEY_LOCAL_MACHINE, kXboxLive, L"DeviceId");
     // 1.96: WPP recorder trace GUIDs and the MSI cache value.
@@ -2781,7 +3093,17 @@ void printIdentifiers()
             std::printf("  %-20s: (not set)\n", "WMSDK VolumeSerial");
         }
     }
-    printValue("OneSettings deviceId", HKEY_LOCAL_MACHINE, kOneSettings, L"deviceId");
+    {
+        // 1.98: every OneSettings QueryParameters deviceid copy.
+        const std::vector<OneSettingsDeviceIdCopy> copies = oneSettingsDeviceIdCopies();
+        if (!copies.empty()) {
+            const std::string suffix = copies.size() > 1
+                ? " (" + std::to_string(copies.size()) + " value(s))" : std::string();
+            std::printf("  %-20s: %s%s\n", "OneSettings deviceId", copies[0].value.c_str(), suffix.c_str());
+        } else {
+            std::printf("  %-20s: (not set)\n", "OneSettings deviceId");
+        }
+    }
     printValue("LastComputerName", HKEY_LOCAL_MACHINE, kEventLogState, L"LastComputerName");
     {
         std::vector<uint8_t> bytes;
@@ -3099,6 +3421,7 @@ std::vector<AuditEntry> collectAudit()
     regString("registry ProductId", HKEY_LOCAL_MACHINE, kCurrentVersion, L"ProductId");
     regString("registry Setup Pid", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Setup", L"Pid");
     regString("registry SQM MachineId", HKEY_LOCAL_MACHINE, kSqmClient, L"MachineId");
+    regString("registry SQM MachineId (WOW64)", HKEY_LOCAL_MACHINE, kSqmClientWow, L"MachineId"); // 1.98
     regString("registry SusClientId", HKEY_LOCAL_MACHINE, kWindowsUpdate, L"SusClientId");
     regString("registry WU TraceId", HKEY_LOCAL_MACHINE, kWindowsUpdate, L"TraceId"); // 1.89
     regString("registry GDID", HKEY_CURRENT_USER, kIdentityExtended, L"LID"); // 1.91
@@ -3126,6 +3449,7 @@ std::vector<AuditEntry> collectAudit()
     // 1.78: BuildGUID, NVIDIA ChipsetMatchID, GPU driver GUID, WU client ids,
     // ComputerHardwareProductId and the TPM cached ids.
     regString("registry BuildGUID", HKEY_LOCAL_MACHINE, kCurrentVersion, L"BuildGUID");
+    regString("registry BuildGUID (WOW64)", HKEY_LOCAL_MACHINE, kCurrentVersionWow, L"BuildGUID"); // 1.98
     regString("registry NVIDIA ChipsetMatchID", HKEY_LOCAL_MACHINE, kNvidiaCoProc, L"ChipsetMatchID");
     {
         std::string gpuGuid;
@@ -3202,6 +3526,16 @@ std::vector<AuditEntry> collectAudit()
     // 1.94: Developer Tools device id and OneDrive cached device ids.
     regString("registry DeveloperTools deviceid", HKEY_CURRENT_USER, kDeveloperTools, L"deviceid");
     regString("registry OneDrive MachineGuid", HKEY_CURRENT_USER, kOneDrive, L"MachineGuidCollection");
+    // 1.98: DevDiv, Office, Blizzard Error and WMP DMR cached ids.
+    regString("registry DevDiv DevMachineId", HKEY_CURRENT_USER, kDevDiv, L"DevMachineId");
+    regString("registry DevDiv MachineGuid", HKEY_CURRENT_USER, kDevDivInstall, L"MachineGuid");
+    regString("registry DevDiv InstallationId", HKEY_CURRENT_USER, kDevDivInstall, L"InstallationId");
+    regString("registry DevDiv Installation UUID", HKEY_CURRENT_USER, kDevDivInstall, L"UUID");
+    regString("registry DevDiv DriveSerial", HKEY_CURRENT_USER, kDevDivInstall, L"DriveSerialNumber");
+    regString("registry Office MotherboardUUID", HKEY_CURRENT_USER, kOfficeTelemetry, L"MotherboardUUID");
+    regString("registry Blizzard Error UserUUID", HKEY_CURRENT_USER, kBlizzardError, L"UserUUID");
+    regString("registry WMP DMR serial", HKEY_CURRENT_USER, kMediaPlayerDmr, L"SerialNumber");
+    regString("registry WMP DMR UDN", HKEY_CURRENT_USER, kMediaPlayerDmr, L"UDN");
     {
         int oneDriveIds = 0;
         for (const OneDriveIdTarget& id : kOneDriveIds) {
@@ -3245,7 +3579,14 @@ std::vector<AuditEntry> collectAudit()
             addAuditEntry(out, "registry WMSDK VolumeSerial", "");
         }
     }
-    regString("registry OneSettings deviceId", HKEY_LOCAL_MACHINE, kOneSettings, L"deviceId");
+    {
+        // 1.98: OneSettings QueryParameters deviceid copies. The audit entry
+        // keeps the first value for the shape check; the copies entry shows
+        // how many keys carry it.
+        const std::vector<OneSettingsDeviceIdCopy> copies = oneSettingsDeviceIdCopies();
+        addAuditEntry(out, "registry OneSettings deviceId", copies.empty() ? std::string() : copies[0].value);
+        addAuditEntry(out, "registry OneSettings copies", copies.empty() ? std::string() : entryCountText(static_cast<int>(copies.size())));
+    }
     regString("registry EventLog LastComputerName", HKEY_LOCAL_MACHINE, kEventLogState, L"LastComputerName");
     regString("registry WAT MachineId", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows Activation Technologies\\AdminObject\\Store", L"MachineId");
     {
@@ -5935,6 +6276,19 @@ std::vector<GdidValidDeviceIdCopy> gdidValidDeviceIdCopies()
             if (text.empty()) continue;
             out.push_back(GdidValidDeviceIdCopy{ utf8(hive), utf8(sub), text });
         }
+    }
+    return out;
+}
+
+// 1.98: every OneSettings QueryParameters deviceid/deviceId copy under the
+// OneSettings trees. All copies hold the same Windows device id as SQM
+// MachineId. Read-only.
+std::vector<OneSettingsDeviceIdCopy> oneSettingsDeviceIdCopies()
+{
+    std::vector<OneSettingsDeviceIdCopy> out;
+    for (const wchar_t* rootPath : kOneSettingsRoots) {
+        if (!keyExists(HKEY_LOCAL_MACHINE, rootPath)) continue;
+        scanOneSettingsTree(HKEY_LOCAL_MACHINE, rootPath, 0, out);
     }
     return out;
 }

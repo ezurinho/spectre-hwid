@@ -1,8 +1,57 @@
 # spectre
 
-[![Download spectre 1.97](https://img.shields.io/badge/Download-v1.97-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.98](https://img.shields.io/badge/Download-v1.98-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.98 changes
+
+- **OneSettings deviceid copies fixed.** `--spoof` now rotates every
+  `QueryParameters` `deviceid` / `deviceId` value under the OneSettings trees
+  (64-bit and `WOW6432Node`: `appcompat`, `WSD\PushButtonReset`,
+  `WSD\Setup360`, ...), not one path. All copies get the same new value as
+  `SQM MachineId`, and each copy keeps its old braces and letter case. `--list`
+  shows the copy count; `--audit` adds `registry OneSettings copies` (3 on this
+  PC); `--consistency` adds `onesettings-deviceid-mismatch`.
+- **32-bit view copies.** `--spoof` now rotates `SQM MachineId` under
+  `WOW6432Node\Microsoft\SQMClient` and `BuildGUID` under
+  `WOW6432Node\Microsoft\Windows NT\CurrentVersion` with the same new value as
+  the 64-bit copy, so old ids do not stay in the 32-bit view. `--list` and
+  `--audit` add the `(WOW64)` values; `--consistency` adds
+  `sqm-machine-id-mismatch` and `build-guid-mismatch`.
+- **Mirror caches now follow the new values.** `HardwareCache`
+  `HardDriveSerialNumber` copies the matching SCSI disk serial and
+  `MachineGuid` copies the new MachineGuid; `HardwareConfig` key and
+  `LastConfig` use the new SMBIOS UUID; `HardwareCache` `Uuid` is reused for
+  Office `MotherboardUUID`; the new `DevDiv` values rotate (`DevMachineId`
+  copies `DeveloperTools` `deviceid`, `MachineGuid` copies MachineGuid,
+  `InstallationId` is a new plain GUID, `UUID` follows the new SMBIOS UUID,
+  `DriveSerialNumber` copies the matching SCSI disk serial). `--list`,
+  `--audit` and `--consistency` cover each mirror
+  (`hwcache-onedrive-guid-mismatch`, `hwcache-disk-serial-mismatch`,
+  `devdiv-*`, `office-motherboard-uuid-*`).
+- **More cached ids.** `--spoof` now rotates `Blizzard Error` `UserUUID` and
+  Windows Media Player DMR `SerialNumber` and `UDN` when present (GUID shape
+  kept). `--list`, `--audit` and `--consistency` cover them
+  (`blizzard-useruuid-shape`, `wmp-dmr-guid-shape`).
+- **CHID case and MAC fixes.** `--consistency` accepts lowercase braced CHIDs
+  (`ComputerHardwareId` and `ComputerHardwareIds`), so Windows 11 installs no
+  longer show two false issues, and `--spoof` keeps the existing CHID letter
+  case. MAC overrides now derive from the real adapter MAC (`PermanentAddress`,
+  then the live MAC) even when an old override exists, so a leftover wrong-OUI
+  override heals on the next spoof.
+- **Audit and consistency.** `--audit` now has 232 entries (was 220): present
+  180, missing 52, user-mode 223, hardware 9; realism 70/100. `--consistency`
+  runs 106 checks on this PC (was 79), with 5 issues and 2 notes: the two CHID
+  false issues are gone and two old leftover ids show up (`SQM MachineId
+  (WOW64)` and one OneSettings copy). `--list` adds 12 lines.
+- **GUI.** The demo log adds 7 lines (`registry OneSettings deviceid`,
+  `registry SQM MachineId (WOW64)`, `registry BuildGUID (WOW64)`,
+  `registry DevDiv ids`, `registry Office MotherboardUUID`,
+  `registry Blizzard Error UserUUID`, `registry WMP DMR ids`) (63 lines).
+- **Research.** `docs/TRACE-RESEARCH.md` has round 28 notes and what is left
+  out.
+- **Tests.** 4044 checks, 0 failures. Renders at docs/renders/spectre-1.98-*.png.
 
 ## What 1.97 changes
 
@@ -1422,20 +1471,20 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 | DiskPeripheral id | `HKLM\HARDWARE\DESCRIPTION\System\MultifunctionAdapter\0\DiskController\0\DiskPeripheral\<n>\Identifier` | new 8 hex digits, suffix and case kept (`e80b8b8f-00000000-A`); volatile cache, best effort |
 | Disk serial cache | `HKLM\HARDWARE\DEVICEMAP\Scsi\Scsi Port <n>\Scsi Bus <n>\Target Id <n>\Logical Unit Id <n>` | `SerialNumber` gets new hex digits with the same groups and case (`0025_3856_3190_CA9F.`); `DeviceIdentifierPage` (`eui.` + the same digits) follows, header kept; volatile cache, best effort |
 | BIOS date caches | `HKLM\HARDWARE\DESCRIPTION\System\BIOS\BIOSReleaseDate`, `HKLM\SYSTEM\HardwareConfig\Current\BIOSReleaseDate` | same new date as the registry `BIOSReleaseDate` and the SMBIOS type 0 string |
-| HardwareConfig GUID | `HKLM\SYSTEM\HardwareConfig\{GUID}` + `LastConfig` | profile key copied to a new GUID, old key removed, `LastConfig` moved; `--restore` moves the key back |
-| HardwareCache ids | `HKCU\SOFTWARE\Microsoft\DeveloperTools\HardwareCache` | `HardDriveSerialNumber` gets new hex digits (same groups and case); `MachineGuid` and `Uuid` get new GUIDs (same shape, version and variant nibble kept) |
+| HardwareConfig GUID | `HKLM\SYSTEM\HardwareConfig\{GUID}` + `LastConfig` | profile key copied to a new GUID, old key removed, `LastConfig` moved; `--restore` moves the key back; follows the new SMBIOS UUID when the SMBIOS spoof runs (1.98) |
+| HardwareCache ids | `HKCU\SOFTWARE\Microsoft\DeveloperTools\HardwareCache` | `HardDriveSerialNumber` gets new hex digits (same groups and case) and follows the matching SCSI disk serial; `MachineGuid` copies the new MachineGuid; `Uuid` gets a new GUID (same shape, version and variant nibble kept) (1.98) |
 | MachineGuid.txt | `C:\Windows\System32\restore\MachineGuid.txt` | same new MachineGuid as the registry, braced uppercase UTF-16LE; original bytes saved in the backup `files` list |
 | WAT MachineId | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows Activation Technologies\AdminObject\Store\MachineId` | new text with the same length and character classes, when the value exists |
 | Monitor EDID serial | `HKLM\SYSTEM\CurrentControlSet\Enum\DISPLAY\*\*\Device Parameters\EDID` | new numeric serial (`0x0C..0x0F`) and `0xFF` serial text (same shape), base block checksum fixed; timings and model stay |
 | `SusClientId` / `SusClientIdValidation` | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate` | new GUID when the value exists |
-| SMBIOS UUID | `HKLM\SYSTEM\CurrentControlSet\Services\mssmbios\Data\SMBiosData` | 16-byte version-4 UUID in place, SMBIOS byte order |
+| SMBIOS UUID | `HKLM\SYSTEM\CurrentControlSet\Services\mssmbios\Data\SMBiosData` | 16-byte version-4 UUID in place, SMBIOS byte order; the same text is used for the HardwareConfig key name and the DevDiv `Installation\UUID` mirror (1.98) |
 | SMBIOS serials | same blob, types 1 / 2 / 3 | system serial, baseboard serial + asset tag, chassis serial + asset tag; same length, printable, same string index |
 | SMBIOS processor ID | same blob, type 4 offset `0x08..0x0F` | opt-in with `--cpu-id`: 8 random bytes (never all 0x00 / all 0xFF); off by default (F5) |
 | SMBIOS BIOS release date | same blob, type 0 offset `0x08` (string index) | new date string with the same length as the registry `BIOSReleaseDate` (`MM/DD/YYYY` or `MM/DD/YY`); WMI `Win32_BIOS.ReleaseDate` reads it |
 | SMBIOS memory | same blob, type 17 offsets `0x18/0x19/0x1A` | serial, asset tag and part number (same length, placeholder strings skipped) |
 | SMBIOS OEM strings | same blob, type 11 | printable OEM strings replaced with same-shape values |
-| `ComputerHardwareIds` | `HKLM\SYSTEM\CurrentControlSet\Control\SystemInformation` | written with the SMBIOS spoof: 2-4 deterministic UUID v5 CHIDs derived from the patched serial (`{XXXXXXXX-XXXX-5XXX-YXXX-XXXXXXXXXXXX}`, uppercase, REG_MULTI_SZ), only when the value already exists; backed up |
-| `ComputerHardwareId` (single) | same key | new CHID GUID when the value exists |
+| `ComputerHardwareIds` | `HKLM\SYSTEM\CurrentControlSet\Control\SystemInformation` | written with the SMBIOS spoof: 2-4 deterministic UUID v5 CHIDs derived from the patched serial (`{XXXXXXXX-XXXX-5XXX-YXXX-XXXXXXXXXXXX}`, REG_MULTI_SZ), only when the value already exists; keeps the existing letter case (1.98); backed up |
+| `ComputerHardwareId` (single) | same key | new CHID GUID when the value exists; keeps the old braces and letter case (1.98) |
 | `BIOSReleaseDate` | same key | random `MM/DD/YYYY` date (2020-2025) when the value exists |
 | `Dhcpv6DUID` | `HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters` | random binary bytes, same length, keeps first byte (DUID type) |
 | `Tcpip\Parameters\Hostname` / `NV Hostname` | `HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters` | mirrors the new hostname when present; written after the hostname change (1.97) |
@@ -1446,10 +1495,15 @@ uses the saved switches; `--dry-run` still reports what would change without wri
 | BootCKCL `GUID` | `HKLM\SYSTEM\CurrentControlSet\Control\Diagnostics\Performance\BootCKCLSettings` | new braced GUID (1.97) |
 | IE `ProductId` / DefaultProductKey `ProductId` | `HKLM\SOFTWARE\Microsoft\Internet Explorer\Registration` and `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\DefaultProductKey` | new retail or OEM id with the same shape: `AA` stays, retail digits random, OEM `AAOEM` stays (1.97) |
 | WMSDK `UniqueID` / `VolumeSerialNumber` | `HKCU\SOFTWARE\Microsoft\Windows Media\WMSDK\General` | new GUID and new random DWORD when present (1.97) |
-| OneSettings `deviceId` | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OneSettings\WSD\UpdateAgent\QueryParameters` | new GUID when present (1.97) |
+| OneSettings `deviceId` | every `QueryParameters` `deviceid` / `deviceId` under `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OneSettings`, `...\Windows NT\CurrentVersion\OneSettings` and their `WOW6432Node` copies | the same new value as `SQM MachineId`, with each copy's old braces and letter case kept (1.98) |
+| `SQM MachineId` / `BuildGUID` (WOW64) | `HKLM\SOFTWARE\WOW6432Node\Microsoft\SQMClient` and `...\Windows NT\CurrentVersion` | copies the new 64-bit value with the old copy's braces and case (1.98) |
+| DevDiv caches | `HKCU\Software\Microsoft\DevDiv` and `...\DevDiv\Installation` | `DevMachineId` copies `DeveloperTools` `deviceid`; `MachineGuid` copies the new MachineGuid; `InstallationId` is a new plain GUID; `UUID` copies the new SMBIOS UUID; `DriveSerialNumber` copies the matching SCSI disk serial (1.98) |
+| Office `MotherboardUUID` | `HKCU\Software\Microsoft\Office\Common\ClientTelemetry` | copies the new `HardwareCache` `Uuid` with the old braces and case (1.98) |
+| Blizzard Error `UserUUID` | `HKCU\Software\Blizzard Entertainment\Blizzard Error` | new plain GUID when present (1.98) |
+| WMP DMR `SerialNumber` / `UDN` | `HKCU\Software\Microsoft\MediaPlayer\Preferences\DMR` | new GUID with the old braces and case when present (1.98) |
 | Launcher caches | `%LOCALAPPDATA%` / `%APPDATA%`: Ubisoft, Riot Client, Epic WebCache, Fortnite WebCache, Discord, Xbox, NVIDIA GfeSDK, Microsoft Feeds / Feeds Cache, INetCache, INetCookies, WebCache, XboxLive AuthStateCache.dat | files removed (`cleanLauncherCaches`), skipped by `--no-caches`; `--clean` and `--clean --only caches` clear them (1.85) |
 | Volume serial | NTFS (`0x48`), FAT12/16 (`0x27`), FAT32 (`0x43`), exFAT (`0x64`) boot sector, 512 or 4096 byte sectors | new 32-bit serial, verified by re-reading the sector; ReFS skipped; read-only commands open the volume read-only (1.87) |
-| MAC address | `NetworkAddress` on real Ethernet/Wi-Fi NIC class entries only | real vendor OUI kept for universal NICs, last 3 bytes randomized; when `PermanentAddress` is missing the live adapter MAC is read by `NetCfgInstanceId`; LAA NICs keep the LAA bit; virtual/VPN/Bluetooth/debug adapters skipped |
+| MAC address | `NetworkAddress` on real Ethernet/Wi-Fi NIC class entries only | real vendor OUI kept for universal NICs, last 3 bytes randomized; when `PermanentAddress` is missing the live adapter MAC is read by `NetCfgInstanceId`; the old override is only a last resort, so a wrong-OUI or LAA override heals on the next spoof (1.98); LAA NICs keep the LAA bit; virtual/VPN/Bluetooth/debug adapters skipped |
 | Hostname (opt-in, `--hostname`) | `SetComputerNameExW` | `DESKTOP-XXXXXXX` |
 | Traces (`--traces`) | `%TEMP%`, `%LOCALAPPDATA%\Temp`, `C:\Windows\Temp`, `Prefetch`, `%LOCALAPPDATA%\D3DSCache`, `CrashDumps`, WER report archive/queue + `WER\Temp`, `Recent` + Jump Lists (`AutomaticDestinations`, `CustomDestinations`), `%LOCALAPPDATA%\Microsoft\Windows\Explorer\thumbcache_*.db` + `iconcache_*.db` + `ExplorerStartupLog*.etl`, `%LOCALAPPDATA%\IconCache.db`, `%LOCALAPPDATA%\Microsoft\Windows\Caches`, `C:\ProgramData\Microsoft\Windows\Caches`, `ConnectedDevicesPlatform`, `Windows\History`, `Windows\Notifications`, `LiveKernelReports`, `Minidump`, `MEMORY.DMP`, `Diagnosis\ETLLogs` + `EventTranscript`, `Logs\CBS`, `RecentFileCache.bcf`, service profile traces, NVIDIA App `Logs` + `SessionLogs`, GPU shader caches (NVIDIA, AMD, Intel), `Temporary Internet Files`, PowerShell history, setupapi logs, DNS, ARP, USN journal, launcher caches | best-effort delete + cache flush; `--clean --only files,registry,network,logs,caches` picks what to clear; `--clean --json` prints machine output; `--clean --quarantine` moves files to `%ProgramData%\Spectre\quarantine\<id>` instead of deleting (1.87); `--clean --all-users` also clears other user profiles' file traces and registry hives (1.88) |
 | Registry traces | `RunMRU`, `RecentDocs`, `UserAssist`, `MountPoints2`, `bam\State\UserSettings\*` + `bam\UserSettings` + `dam\State\UserSettings` + `dam\UserSettings`, `DiagTrack\SettingsRequests`, `Dfrg\Statistics`, `BitBucket\Volume` + `LastEnum`, `MountPoints2\CPC\Volume`, `Compatibility Assistant\Store` + `Persisted`, `FeatureUsage`, `ComDlg32`, `TypedPaths`, `WordWheelQuery`, `MuiCache`, `ShellBags` (`BagMRU` + `Bags`), `AppCompatFlags\Custom` + `InstalledSDB`, ShimCache, EAC registry values (`EasyAntiCheat_EOS`, `EasyAntiCheat`, service `Attestation`), `ApplicationAssociationToasts`, `StreamMRU`, Search `RecentApps`, ReadyBoost `EMDMgmt`, `Windows Portable Devices\Devices` subkeys, Office MRU (`File MRU`, `Place MRU`, `Reading Locations`, `TrustRecords`), `AutoplayHandlers\UserChosenExecuteHandlers`, `TrayNotify` | values / keys removed (backup not needed, they are usage history); TPM quote key and service settings stay; `--clean --display-cache` also clears `GraphicsDrivers\Configuration`, `Connectivity`, `ScaleFactors` subkeys (1.87); `--clean --all-users` also cleans the other user hives (1.88) |
@@ -1504,7 +1558,7 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.97** (GDID ValidDeviceId, tracing GUIDs, NVIDIA Installer SystemID, BootCKCL GUID, IE and DefaultProductKey ProductId, WMSDK ids, OneSettings deviceId, hostname mirror fix). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.98** (OneSettings deviceid copies, WOW64 SQM MachineId / BuildGUID, mirror caches for HardwareCache / HardwareConfig / DevDiv / Office, Blizzard Error UserUUID, WMP DMR ids, CHID case fix, MAC override base fix). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 0/1/2/3/4/11/17), the validator,
   audit helpers, the HTML report, the auto-rotate task XML, the restore preview, the system
   volume guard, the CHID count parser, the hostname shape, UUID v4/v5 shape and vectors, MAC OUI
@@ -1513,4 +1567,4 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   against a throwaway `SPECTRE_DATA_DIR` under `%TEMP%`.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
 - Release assets are built by `.github/workflows/release.yml` on every `v*` tag: `spectre.exe`, `SHA256SUMS.txt` and the signed `SHA256SUMS.txt.sig`. The root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe`).
-- Test count: `build\spectre-tests.exe` prints `3950 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `4044 checks, 0 failures`.

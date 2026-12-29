@@ -37,6 +37,7 @@ struct SmbiosPatchOptions {
     bool oemStrings = true;
     bool memory = true;
     std::string biosDate; // 1.75: new "MM/DD/YYYY" for type 0; empty = leave alone
+    std::string uuid;     // 1.98: exact new type 1 UUID text; empty = random v4
 };
 bool patchSmbiosTableEx(std::vector<uint8_t>& blob, SmbiosPatchResult& result,
     std::string& message, const SmbiosPatchOptions& options);
@@ -57,5 +58,11 @@ void fillSmbiosUuid(uint8_t out[16]);
 
 // Version 4 UUID bytes from a seed value, for tests.
 void fillSmbiosUuidSeeded(uint8_t out[16], uint32_t seed);
+
+// 1.98: SMBIOS type 1 UUID bytes (wire order) <-> canonical lowercase GUID
+// text, so the registry mirrors that copy the system UUID can follow it.
+// Pure, tested.
+std::string smbiosUuidToText(const uint8_t uuid[16]);
+bool smbiosUuidFromText(const std::string& text, uint8_t out[16]);
 
 } // namespace spectre

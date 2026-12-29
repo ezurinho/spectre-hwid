@@ -1,10 +1,71 @@
-# Trace research notes (round 27, version 1.97)
+# Trace research notes (round 28, version 1.98)
 
 Date: 2026-12-29
 
-This file lists the public sources read for the 1.84 to 1.97 rounds, what
+This file lists the public sources read for the 1.84 to 1.98 rounds, what
 spectre now rotates or clears, and what is left out on purpose.
 All checks on this PC were read-only (key and folder counts only).
+
+## 1.98 round (round 28)
+
+Sources read for 1.98: no new web search or fetch this round because the
+search quota is exhausted until 2026-12-30 00:00 UTC. Sources were the
+previous repo notes (rounds 1-27 in this file) and local read-only registry
+checks on 2026-12-29.
+
+Read-only counts on this PC (2026-12-29):
+
+| Target | Files or entries on this PC |
+|---|---:|
+| OneSettings `QueryParameters` `deviceid` / `deviceId` copies | 3: `appcompat\runtimesdbincloud` and `WSD\PushButtonReset` (64-bit) hold the SQM MachineId `{50872ca4-d1b2-49a0-b77d-3bae47b0ba23}`; `WOW6432Node\...\WSD\Setup360` holds `{d5d8b4dc-00d5-eb39-0b31-749c9dcc08ee}` |
+| `SQM MachineId` (WOW64) | `{6D61E2C5-D710-4F7B-9AC2-0FAC223411F2}` (old value, differs from 64-bit) |
+| `BuildGUID` (WOW64) | `ffffffff-ffff-ffff-ffff-ffffffffffff` (matches 64-bit) |
+| DevDiv `DevMachineId`, `MachineGuid`, `InstallationId`, `UUID`, `DriveSerialNumber` | all present: `DevMachineId` = DeveloperTools deviceid, `MachineGuid` = registry MachineGuid, `UUID` = firmware SMBIOS UUID, `DriveSerialNumber` = disk 2 SCSI serial |
+| Office `MotherboardUUID` | present (`{BE569074-113C-1180-5D58-2670789E0F22}` = `HardwareCache` `Uuid`) |
+| Blizzard Error `UserUUID` | present (plain uppercase GUID) |
+| WMP DMR `SerialNumber`, `UDN` | both present (braced uppercase GUIDs) |
+| `HardwareCache` `HardDriveSerialNumber`, `MachineGuid` | disk serial = disk 1 SCSI serial; MachineGuid = OneDrive `MachineGuidCollection` (old copy) |
+| `ComputerHardwareId` / `ComputerHardwareIds` | lowercase braced GUIDs (`{538860e2-...}`, list `{24d92c11-...}`) |
+| MAC overrides | old overrides present on the two real NICs (Wi-Fi `46:65:5A:5B:5A:63`, GbE `72:DC:49:6B:11:D1`); the kernel debug adapter is skipped |
+| `--audit` | entries 232 (was 220), present 180, missing 52, user-mode 223, hardware 9; realism 70/100 |
+| `--consistency` | 106 checks (was 79), 5 issues, 2 notes |
+
+What 1.98 adds:
+
+- OneSettings `deviceid` copies: `--spoof` scans both OneSettings trees (64-bit
+  and `WOW6432Node`) for `QueryParameters` subkeys and writes the same new
+  `SQM MachineId` to every `deviceid` / `deviceId` value, keeping each copy's
+  braces and letter case. `--list` shows the copy count; `--audit` adds
+  `registry OneSettings copies`; `--consistency` adds
+  `onesettings-deviceid-shape` and `onesettings-deviceid-mismatch`. On this PC
+  the Setup360 copy held a different id, so the new check reports it as an old
+  leftover.
+- WOW64 copies: `SQM MachineId` under `WOW6432Node\Microsoft\SQMClient` and
+  `BuildGUID` under `WOW6432Node\Microsoft\Windows NT\CurrentVersion` follow
+  the new 64-bit values with their old braces and case. `--list` and `--audit`
+  add `(WOW64)` entries; `--consistency` adds `sqm-machine-id-mismatch` and
+  `build-guid-mismatch`.
+- Mirror caches: `HardwareCache` `HardDriveSerialNumber` follows the matching
+  SCSI disk serial and `MachineGuid` copies the new MachineGuid;
+  `HardwareConfig` key and `LastConfig` use the new SMBIOS UUID; `HardwareCache`
+  `Uuid` feeds Office `MotherboardUUID`; DevDiv `DevMachineId`, `MachineGuid`,
+  `InstallationId`, `UUID` and `DriveSerialNumber` rotate and follow their
+  sources; SMBIOS UUID text sync uses `smbiosUuidToText` / `smbiosUuidFromText`.
+- Blizzard Error `UserUUID` and WMP DMR `SerialNumber` / `UDN` rotate when
+  present (GUID shape kept).
+- CHID case: `--consistency` accepts lowercase braced `ComputerHardwareId` and
+  `ComputerHardwareIds` (Windows 11 style), so two false issues are gone, and
+  `--spoof` keeps the existing CHID letter case. MAC overrides now use
+  `pickMacBase` (permanent MAC, then live MAC, then old override) so a leftover
+  wrong-OUI override heals on the next spoof.
+
+Left out on purpose for 1.98:
+
+- `FileAssociations` `MachineID`: rewriting it can change default app
+  associations.
+- Apple iCloud ids, MuMu / NemuServer UUID, and app-specific ids for Opera,
+  BSXInstaller, osu!, Roblox Studio, i4Tool, Windscribe and Rockstar
+  `ConfigGuid`: too app-specific or tied to app state, so they stay untouched.
 
 ## 1.97 round (round 27)
 
