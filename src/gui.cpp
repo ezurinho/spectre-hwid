@@ -5307,6 +5307,8 @@ int renderGui(const std::string& dir)
         appendLog(state->log, "  + registry DeveloperTools deviceid");
         appendLog(state->log, "  + registry OneDrive ids");
         appendLog(state->log, "  + registry XboxLive DeviceId");
+        appendLog(state->log, "  + registry WppRecorder TraceGuid");
+        appendLog(state->log, "  + registry MSI cache");
         appendLog(state->log, "  + file MachineGuid.txt");
         appendLog(state->log, "  + smbios System UUID");
         appendLog(state->log, "  + smbios System serial");

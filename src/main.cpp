@@ -191,6 +191,7 @@ void usage()
         "machine LID), InstallationID, DigitalProductId (only when present),\n"
         "DeveloperTools deviceid, OneDrive cached ids (MachineGuidCollection and 7 more),\n"
         "XboxLive DeviceId (F + 15 uppercase hex digits).\n"
+        "WppRecorder TraceGuid (kbdhid, kbdclass, mouhid, Win32kWPP), MSI cache.\n"
         "SMBIOS: type 1 UUID, type 1/2/3 serials, type 4 processor ID.\n"
         "\n"
         "Needs an elevated prompt. Backup file: %%ProgramData%%\\Spectre\\backup.json\n");

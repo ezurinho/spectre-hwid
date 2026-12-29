@@ -1,6 +1,6 @@
-# FEATURE-COMPARISON: spectre 1.95 vs popular HWID spoofers (2026-12)
+# FEATURE-COMPARISON: spectre 1.96 vs popular HWID spoofers (2026-12)
 
-Research snapshot (GitHub API + READMEs, Dec 2026; updated for 1.95 on 2026-12-23).
+Research snapshot (GitHub API + READMEs, Dec 2026; updated for 1.96 on 2026-12-28).
 Stars and licenses as read from the GitHub API on 2026-12-19. Goal: list every
 feature the popular open-source tools cover and show which ones spectre covers in
 user mode (no driver, no kernel).
@@ -49,6 +49,7 @@ user mode (no driver, no kernel).
 | Windows InstallationID rotation | some (HWIDInspector) | **yes** | `--spoof` rotates `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` `InstallationID` when it is a plain GUID; `--list` and `--audit` show it, `--consistency` adds `installation-id-shape` (1.92) |
 | DeveloperTools deviceid / OneDrive cached ids | some (VixenCleanerV2) | **yes** | `--spoof` rotates `HKCU\SOFTWARE\Microsoft\DeveloperTools\deviceid` (plain UUID) and the OneDrive cached ids: `MachineGuidCollection` (same new MachineGuid, style kept) plus 7 ODC / Office / QoS UUIDs; `--list`, `--audit` and `--consistency` cover them (1.94) |
 | Xbox Live Device ID / Xbox caches | some (VixenCleanerV2, AC-Zero) | **yes** | `--spoof` rotates `HKLM\SOFTWARE\Microsoft\XboxLive\DeviceId` (F + 15 uppercase hex digits, shape kept); `--list`, `--audit` and `--consistency` cover it; `--clean` / `--traces` clear Xbox GamingServices WebView cache, Game Bar overlay `AC` / `DiagOutputDir`, Xbox app `AC` and `ProgramData\Microsoft\XboxLive\NSALCache` (1.95) |
+| WPP recorder trace GUIDs / MSI cache | some (VixenCleanerV2, gmh5225) | **yes** | `--spoof` rotates `WppRecorder_TraceGuid` under `kbdhid`, `kbdclass`, `mouhid` and `Win32kWPP` (GUID shape kept) and `HKCU\Software\Classes\Installer\Dependencies` `MSICache` (same-length random bytes); `--list`, `--audit` and `--consistency` cover them (1.96) |
 | Focused anti-cheat clean | some (AwareCheats, KyTech) | **yes** | `--clean --only anticheat` clears only anti-cheat logs, caches and EAC registry keys (EAC, BattlEye, Vanguard, EA AC cache and crash dumps, EAAntiCheat installer tool, Fortnite, Call of Duty, VALORANT, Epic, Xbox caches); EAC registry moved to `antiCheatRegistryTargets()`; `--all-users` clears other profile folders (1.94, 1.95) |
 | Roblox logs / UPnP folder / Rockstar log | some | **yes** | `--clean` and `--traces` clear `%LOCALAPPDATA%\Roblox\logs`, `%LOCALAPPDATA%\Microsoft\Windows\UPnP` and `Rockstar Games\Social Club\ipc.log`; `--audit` adds `trace Roblox logs` and counts the UPnP folder (1.91) |
 | Spoof one app, then restore / clean then run | no | **yes** | `--spoof --run <exe>` starts one app after the spoof and restores the backup when the app exits; `--clean --run <exe>` starts one app after the clean; `--dry-run` prints the plan and starts nothing (1.92, 1.93) |

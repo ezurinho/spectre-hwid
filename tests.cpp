@@ -1544,7 +1544,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.95");
+    CHECK(std::string(versionString()) == "1.96");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -5061,6 +5061,48 @@ int main()
         CHECK(verifyDeviceClass("trace Diagnosis store") == "other");
 
         std::filesystem::remove_all(std::filesystem::path(widen(root)), ec);
+    }
+
+    // 1.96: WPP recorder trace GUIDs and the MSI cache value.
+    {
+        const std::string braced = randomGuidLike("{d88ace07-cac0-11d8-a4c6-000d560bcba5}");
+        CHECK(braced.size() == 38 && braced.front() == '{' && braced.back() == '}');
+        CHECK(isGuidText(braced, true, false, 0) || isGuidText(braced, true, true, 0));
+        const std::string plain = randomGuidLike("d88ace07-cac0-11d8-a4c6-000d560bcba5");
+        CHECK(plain.size() == 36);
+        CHECK(isGuidText(plain, false, false, 0) || isGuidText(plain, false, true, 0));
+        const std::string upper = randomGuidLike("{D88ACE07-CAC0-11D8-A4C6-000D560BCBA5}");
+        CHECK(upper.size() == 38 && upper.find_first_of("abcdef") == std::string::npos);
+        CHECK(isGuidText(upper, true, true, 0));
+
+        auto hasCode = [](const ConsistencyReport& report, const char* code) {
+            for (const ConsistencyFinding& f : report.findings) if (f.code == code) return true;
+            return false;
+        };
+        {
+            ConsistencyInput in;
+            in.entries.push_back(AuditEntry{ "registry WppRecorder kbdhid", "{d88ace07-cac0-11d8-a4c6-000d560bcba5}", true });
+            const ConsistencyReport ok = consistencyCheck(in);
+            CHECK(ok.clean());
+            CHECK(ok.checks == 1);
+            in.entries.clear();
+            in.entries.push_back(AuditEntry{ "registry WppRecorder kbdhid", "not-a-guid", true });
+            const ConsistencyReport bad = consistencyCheck(in);
+            CHECK(hasCode(bad, "wpp-trace-guid-shape"));
+            CHECK(bad.issues == 1);
+            in.entries.clear();
+            in.entries.push_back(AuditEntry{ "registry WppRecorder Win32kWPP", "", true });
+            const ConsistencyReport missing = consistencyCheck(in);
+            CHECK(missing.clean());
+            CHECK(missing.checks == 0);
+        }
+        CHECK(auditIsUserMode("registry WppRecorder kbdhid"));
+        CHECK(auditIsUserMode("registry WppRecorder kbdclass"));
+        CHECK(auditIsUserMode("registry WppRecorder mouhid"));
+        CHECK(auditIsUserMode("registry WppRecorder Win32kWPP"));
+        CHECK(auditIsUserMode("registry MSI cache"));
+        CHECK(verifyDeviceClass("registry WppRecorder kbdhid") == "registry");
+        CHECK(verifyDeviceClass("registry MSI cache") == "registry");
     }
 
     restoreDataDir();

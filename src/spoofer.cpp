@@ -49,6 +49,16 @@ const wchar_t* kIdentityProperty = L"SOFTWARE\\Microsoft\\IdentityCRL\\Immersive
 const wchar_t* kTcpip = L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters";
 const wchar_t* kDeveloperTools = L"SOFTWARE\\Microsoft\\DeveloperTools"; // 1.94
 const wchar_t* kXboxLive = L"SOFTWARE\\Microsoft\\XboxLive"; // 1.95
+// 1.96: WPP recorder trace GUIDs (keyboard and mouse drivers plus the
+// Win32k WPP parameters) and the MSI installer cache value.
+struct WppTraceTarget { const wchar_t* path; const wchar_t* label; };
+const WppTraceTarget kWppTraceTargets[] = {
+    { L"SYSTEM\\CurrentControlSet\\Services\\kbdhid\\Parameters", L"kbdhid" },
+    { L"SYSTEM\\CurrentControlSet\\Services\\kbdclass\\Parameters", L"kbdclass" },
+    { L"SYSTEM\\CurrentControlSet\\Services\\mouhid\\Parameters", L"mouhid" },
+    { L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows\\Win32kWPP\\Parameters", L"Win32kWPP" },
+};
+const wchar_t* kMsiDependencies = L"Software\\Classes\\Installer\\Dependencies"; // 1.96
 const wchar_t* kOneDrive = L"SOFTWARE\\Microsoft\\OneDrive"; // 1.94
 const wchar_t* kOneDriveQos = L"SOFTWARE\\Microsoft\\OneDrive\\QoS"; // 1.94
 struct OneDriveIdTarget { const wchar_t* path; const wchar_t* name; };
@@ -756,6 +766,54 @@ void spoofRegistryIds(Backup& backup, const SpoofOptions& opt, SpoofReport& repo
             }
         } else {
             report.skipped.push_back("XboxLive DeviceId: not present");
+        }
+    }
+    // 1.96: WPP recorder trace GUIDs (HKLM). The keyboard and mouse drivers
+    // and the Win32k WPP parameters keep a per-install trace GUID. Missing
+    // values and different shapes are skipped and reported.
+    {
+        int changed = 0;
+        int present = 0;
+        for (const WppTraceTarget& target : kWppTraceTargets) {
+            std::wstring value;
+            if (!regReadString(HKEY_LOCAL_MACHINE, target.path, L"WppRecorder_TraceGuid", value)) continue;
+            ++present;
+            const std::string old = utf8(value);
+            const bool shapeOk = isGuidText(old, true, false, 0) || isGuidText(old, true, true, 0)
+                || isGuidText(old, false, false, 0) || isGuidText(old, false, true, 0);
+            if (!shapeOk) {
+                report.skipped.push_back(std::string("WppRecorder TraceGuid ") + utf8(target.label) + ": shape kept");
+                continue;
+            }
+            const std::string next = randomGuidLike(old);
+            if (writeRegValue(backup, HKEY_LOCAL_MACHINE, target.path, L"WppRecorder_TraceGuid", REG_SZ,
+                    stringBytes(widen(next)), opt.dryRun)) {
+                ++changed;
+            } else {
+                report.failed.push_back(std::string("registry WppRecorder TraceGuid ") + utf8(target.label) + ": " + winError());
+            }
+        }
+        if (changed > 0) report.applied.push_back("registry WppRecorder TraceGuid -> " + std::to_string(changed) + " value(s)");
+        if (present == 0) report.skipped.push_back("WppRecorder TraceGuid: not present");
+    }
+    // 1.96: MSI installer cache value (HKCU). Same length random bytes, only
+    // when present.
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> raw;
+        if (regRead(HKEY_CURRENT_USER, kMsiDependencies, L"MSICache", type, raw) && type == REG_BINARY && !raw.empty()) {
+            std::vector<uint8_t> next(raw.size(), 0);
+            if (!randomBytes(next.data(), next.size())) {
+                report.failed.push_back("registry MSI cache: random failed");
+            } else {
+                if (next == raw) next[0] ^= 0x5A;
+                if (writeRegValue(backup, HKEY_CURRENT_USER, kMsiDependencies, L"MSICache", REG_BINARY, next, opt.dryRun))
+                    report.applied.push_back("registry MSI cache -> " + std::to_string(next.size()) + " random bytes");
+                else
+                    report.failed.push_back("registry MSI cache: " + winError());
+            }
+        } else {
+            report.skipped.push_back("MSI cache: not present");
         }
     }
     // 1.81: Windows Activation Technologies MachineId (EAC GetMachineId reads
@@ -2444,6 +2502,17 @@ void printIdentifiers()
     printValue("OneDrive MachineGuid", HKEY_CURRENT_USER, kOneDrive, L"MachineGuidCollection");
     // 1.95: Xbox Network Device ID.
     printValue("XboxLive DeviceId", HKEY_LOCAL_MACHINE, kXboxLive, L"DeviceId");
+    // 1.96: WPP recorder trace GUIDs and the MSI cache value.
+    for (const WppTraceTarget& target : kWppTraceTargets)
+        printValue((std::string("WppTrace ") + utf8(target.label)).c_str(), HKEY_LOCAL_MACHINE, target.path, L"WppRecorder_TraceGuid");
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> raw;
+        if (regRead(HKEY_CURRENT_USER, kMsiDependencies, L"MSICache", type, raw) && !raw.empty())
+            std::printf("  %-20s: %zu bytes (%s...)\n", "MSI cache", raw.size(), hexEncode(raw).substr(0, 12).c_str());
+        else
+            std::printf("  %-20s: (not set)\n", "MSI cache");
+    }
     printValue("WAT MachineId", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows Activation Technologies\\AdminObject\\Store", L"MachineId");
     {
         std::vector<uint8_t> bytes;
@@ -2866,6 +2935,17 @@ std::vector<AuditEntry> collectAudit()
     }
     // 1.95: Xbox Network Device ID.
     regString("registry XboxLive DeviceId", HKEY_LOCAL_MACHINE, kXboxLive, L"DeviceId");
+    // 1.96: WPP recorder trace GUIDs and the MSI cache value.
+    for (const WppTraceTarget& target : kWppTraceTargets)
+        regString(std::string("registry WppRecorder ") + utf8(target.label), HKEY_LOCAL_MACHINE, target.path, L"WppRecorder_TraceGuid");
+    {
+        DWORD type = 0;
+        std::vector<uint8_t> raw;
+        if (regRead(HKEY_CURRENT_USER, kMsiDependencies, L"MSICache", type, raw) && !raw.empty())
+            addAuditEntry(out, "registry MSI cache", std::to_string(raw.size()) + " bytes (" + hexEncode(raw).substr(0, 12) + "...)");
+        else
+            addAuditEntry(out, "registry MSI cache", "");
+    }
     regString("registry WAT MachineId", HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows Activation Technologies\\AdminObject\\Store", L"MachineId");
     {
         std::vector<uint8_t> bytes;

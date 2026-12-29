@@ -1,10 +1,80 @@
-# Trace research notes (round 25, version 1.95)
+# Trace research notes (round 26, version 1.96)
 
 Date: 2026-12-23
 
-This file lists the public sources read for the 1.84 to 1.95 trace cleanup
+This file lists the public sources read for the 1.84 to 1.96 trace cleanup
 rounds, what spectre now clears, and what is left out on purpose.
 All checks on this PC were read-only (key and folder counts only).
+
+## 1.96 round (round 26)
+
+Sources read for 1.96:
+
+- `conspiracyrip/VixenCleanerV2` `Cleaner/Traces/HWID.h`: `WppRecorder_TraceGuid`
+  under `Services\kbdhid\Parameters`, `Services\kbdclass\Parameters`,
+  `Services\mouhid\Parameters` and
+  `SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows\Win32kWPP\Parameters`
+  (one new GUID written to all four), and `MSICache` under
+  `HKCU\Software\Classes\Installer\Dependencies` (random binary).
+- UnknownCheats "All methods of retrieving unique identifiers (HWIDs) on your
+  PC": `Win32kWPP\Parameters -> WppRecorder_TraceGuid` listed as a per-install
+  registry serial.
+- `gmh5225/HWID-Kernel-Spoofer` (DeepWiki): WPP trace GUIDs for `kbdclass`
+  and `mouhid` are cleared with the other trace GUIDs.
+- `kesslyy27/Temp-Spoofer-LifeTime` and `ComboUnbanned/first-pasted-imgui-spoofer`:
+  `REG ADD HKCU\Software\Classes\Installer\Dependencies /v MSICache /t REG_BINARY`
+  with random bytes.
+
+Read-only counts on this PC (2026-12-28):
+
+| Target | Files or entries on this PC |
+|---|---:|
+| `Services\kbdhid\Parameters` `WppRecorder_TraceGuid` | missing (`WppRecorder_UseTimeStamp` present) |
+| `Services\kbdclass\Parameters` `WppRecorder_TraceGuid` | missing (`WppRecorder_UseTimeStamp` present) |
+| `Services\mouhid\Parameters` `WppRecorder_TraceGuid` | missing (`WppRecorder_UseTimeStamp` present) |
+| `Win32kWPP\Parameters` `WppRecorder_TraceGuid` | missing (5 other values present) |
+| `HKCU\Software\Classes\Installer\Dependencies` `MSICache` | missing (21 subkeys, no values) |
+| `--audit` | entries 205 (was 200), present 157, missing 48, user-mode 196, hardware 9 |
+| `--consistency` | 46 checks, 5 issues, 2 notes (no WPP value present to check) |
+
+What 1.96 adds:
+
+- `--spoof` rotates `WppRecorder_TraceGuid` in the four WPP recorder keys when
+  present (braced or plain GUID shape kept, one new GUID per key). Missing
+  values and different shapes are skipped and reported. `--list` shows
+  `WppTrace kbdhid`, `WppTrace kbdclass`, `WppTrace mouhid` and
+  `WppTrace Win32kWPP`; `--audit` adds `registry WppRecorder kbdhid`,
+  `registry WppRecorder kbdclass`, `registry WppRecorder mouhid` and
+  `registry WppRecorder Win32kWPP`; `--consistency` adds
+  `wpp-trace-guid-shape`; `--restore` writes the old values back.
+- `--spoof` rotates `MSICache` under `HKCU\Software\Classes\Installer\Dependencies`
+  with same-length random bytes when present. `--list` shows `MSI cache`;
+  `--audit` adds `registry MSI cache`.
+- `--help` and the GUI demo log list the new items.
+
+What 1.96 leaves out on purpose:
+
+- `Services\BTHPORT\Parameters` `WppRecorder_TraceGuid`: a fixed Microsoft
+  Bluetooth trace GUID (`{d88ace07-cac0-11d8-a4c6-000d560bcba5}`), the same on
+  every PC, so rotating it is not an id change.
+- `WppRecorder_UseTimeStamp`, `WppRecorder_PerBufferMaxBytes` and
+  `WppRecorder_PerBufferMinBytes`: trace settings, not ids.
+- `TPM\WMI` `WindowsAIKHash` and `TPM\ODUID` `RandomSeed`: already rotated
+  since 1.78.
+- `ClipSVC` `LastBiosKey` and `SoftwareProtectionPlatform` values: activation
+  state, not hardware ids (same as 1.95).
+- Same as 1.84 to 1.95: shadow copies, Credential Manager tokens, the WMI
+  repository, the Windows Search index, SYSTEM.LOG1/2, pagefile, hiberfil,
+  swapfile, Windows.old, Appraiser, TelemetryController, Orchestrator,
+  AppRepository, UserChoice, OpenWithProgids, Search settings, GameDVR
+  settings, TPM quote key, EAC service settings and the `Security` blob, ReFS
+  volume serial, removable drive volume serials, `SleepStudy`,
+  `StartupApproved`, `BackgroundAccessApplications`, `MountedDevices`,
+  `DeviceContainers`, `DeviceClasses`, `PendingFileRenameOperations`,
+  `Enum\DISPLAY`, `Enum\STORAGE\VolumeSnapshot`, `Enum\PCI`, `Enum\ACPI`,
+  `Enum\ROOT`, browser cookies and history,
+  `%LOCALAPPDATA%\Microsoft\Windows\Clipboard`, `DevQuery` UUID, Direct3D
+  `WHQLClass` and `SoftwareProtectionPlatform` values.
 
 ## 1.95 round (round 25)
 

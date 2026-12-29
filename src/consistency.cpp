@@ -249,6 +249,17 @@ ConsistencyReport consistencyCheck(const ConsistencyInput& input)
             issue("xboxlive-deviceid-shape", "XboxLive DeviceId is not 16 uppercase hex digits starting with F");
     }
 
+    // 1.96: WPP recorder trace GUIDs are braced or plain GUIDs.
+    for (const char* label : { "registry WppRecorder kbdhid", "registry WppRecorder kbdclass",
+             "registry WppRecorder mouhid", "registry WppRecorder Win32kWPP" }) {
+        const std::string wppGuid = entryValue(input.entries, label);
+        if (wppGuid.empty()) continue;
+        ++report.checks;
+        const bool ok = isGuidText(wppGuid, true, false, 0) || isGuidText(wppGuid, true, true, 0)
+            || isGuidText(wppGuid, false, false, 0) || isGuidText(wppGuid, false, true, 0);
+        if (!ok) issue("wpp-trace-guid-shape", std::string(label) + " is not a GUID");
+    }
+
     // 1.81: WAT MachineId is letters, digits and - _ { } only.
     const std::string watMachineId = entryValue(input.entries, "registry WAT MachineId");
     if (!watMachineId.empty()) {

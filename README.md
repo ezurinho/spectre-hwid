@@ -1,8 +1,34 @@
 # spectre
 
-[![Download spectre 1.95](https://img.shields.io/badge/Download-v1.95-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.95](https://img.shields.io/badge/Download-v1.96-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.96 changes
+
+- **WPP recorder trace GUIDs.** `--spoof` now rotates `WppRecorder_TraceGuid`
+  under `Services\kbdhid\Parameters`, `Services\kbdclass\Parameters`,
+  `Services\mouhid\Parameters` and
+  `SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows\Win32kWPP\Parameters`
+  when present (braced or plain GUID shape kept, one new GUID per key). `--list`
+  shows `WppTrace kbdhid`, `WppTrace kbdclass`, `WppTrace mouhid` and
+  `WppTrace Win32kWPP`; `--audit` adds `registry WppRecorder kbdhid`,
+  `registry WppRecorder kbdclass`, `registry WppRecorder mouhid` and
+  `registry WppRecorder Win32kWPP`; `--consistency` adds
+  `wpp-trace-guid-shape` and `--restore` puts the old values back. Missing
+  values and different shapes are skipped and reported.
+- **MSI cache.** `--spoof` now rotates `MSICache` under
+  `HKCU\Software\Classes\Installer\Dependencies` with same-length random
+  bytes when present. `--list` shows `MSI cache`; `--audit` adds
+  `registry MSI cache`.
+- **Audit and consistency.** `--audit` now has 205 entries (was 200): present
+  157, missing 48, user-mode 196, hardware 9. `--consistency` still runs 46
+  checks on this PC (none of the four WPP values is present to check).
+- **GUI.** The demo log adds `registry WppRecorder TraceGuid` and
+  `registry MSI cache` (50 lines).
+- **Research.** `docs/TRACE-RESEARCH.md` has the round 26 sources and what is
+  left out.
+- **Tests.** 3875 checks, 0 failures. Renders at docs/renders/spectre-1.96-*.png.
 
 ## What 1.95 changes
 
