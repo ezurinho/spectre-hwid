@@ -1,5 +1,6 @@
 #include "gui.hpp"
 
+#include "agent.hpp"
 #include "backup.hpp"
 #include "consistency.hpp"
 #include "selfupdate.hpp"
@@ -78,6 +79,9 @@ constexpr int kIdAllUsers = 145; // 1.87: clean file traces of other user profil
 constexpr int kIdUsbHistory = 146; // 1.89: clean old device history (USB, HID, Bluetooth)
 constexpr int kIdRebootDelete = 147; // 1.89: delete locked traces on next reboot
 constexpr int kIdEventLogs = 148; // 1.90: clear trace event logs
+constexpr int kIdAgentRun = 149; // 1.99: repo agent cycle
+constexpr int kIdAgentDryRun = 150; // 1.99: repo agent dry run
+constexpr int kIdAgentStatus = 151; // 1.99: repo agent one-line status
 constexpr int kIdSlotCombo = 126;
 constexpr int kIdSlotSave = 127;
 constexpr int kIdSlotRestore = 128;
@@ -262,6 +266,10 @@ struct GuiState {
     HWND btnExportCsv = nullptr; // 1.29
     HWND btnDoctor = nullptr; // 1.38
     HWND btnConsistency = nullptr; // 1.71
+    // 1.99: repo agent panel (Advanced view).
+    HWND btnAgentRun = nullptr;
+    HWND btnAgentDryRun = nullptr;
+    HWND agentStatus = nullptr;
     // 1.43: status chip rects for click-to-act.
     struct ChipHit { RECT rc; std::string text; };
     std::vector<ChipHit> chipRects;
@@ -692,6 +700,23 @@ void refreshRotateStatus(GuiState& state)
         SetWindowTextW(state.btnRotateTask, rotateTaskInstalled() ? L"Remove task" : L"Install task");
         InvalidateRect(state.btnRotateTask, nullptr, FALSE);
     }
+}
+
+// 1.99: one-line repo agent status for the Advanced panel:
+// "agent: <last> · hit rate NN% (wins/tries) · N blocked".
+void refreshAgentStatus(GuiState& state)
+{
+    if (!state.agentStatus) return;
+    const std::string root = agentFindRepoRoot();
+    std::string text = "agent: no repo found";
+    if (!root.empty()) {
+        AgentMemory memory;
+        std::string err;
+        if (agentMemoryLoad(root, memory, err)) text = agentStatusLine(memory);
+        else text = agentStatusLine(AgentMemory{});
+    }
+    SetWindowTextW(state.agentStatus, toWide(text).c_str());
+    InvalidateRect(state.agentStatus, nullptr, FALSE);
 }
 
 void refreshVerifyStatus(GuiState& state)
@@ -2551,6 +2576,9 @@ void updateSummaryAndControls(HWND hwnd, GuiState& state)
     show(state.btnExportCsv, adv); // 1.29
     show(state.btnDoctor, adv); // 1.38
     show(state.btnConsistency, adv); // 1.71
+    show(state.btnAgentRun, adv); // 1.99
+    show(state.btnAgentDryRun, adv);
+    show(state.agentStatus, adv);
     show(state.btnStream, adv); // 1.53
     show(state.slotCombo, adv);
     show(state.btnSlotSave, adv);
@@ -2664,6 +2692,29 @@ void runConsistencyNow(HWND hwnd, GuiState& state)
     appendLog(state.log, "[consistency] " + consistencySummaryLine(report));
     for (const ConsistencyFinding& finding : report.findings)
         appendLog(state.log, consistencyLine(finding));
+    state.activityTick = GetTickCount64();
+}
+
+// 1.99: same cycle the CLI --agent-run / --agent-dry-run runs, reported to the log.
+void runAgentNow(HWND hwnd, GuiState& state, bool dryRun)
+{
+    (void)hwnd;
+    AgentOptions opt;
+    opt.dryRun = dryRun;
+    opt.skipGh = true; // keep the window responsive: no network wait in the GUI
+    const AgentCycleReport report = agentRunCycle(opt);
+    appendLog(state.log, "[agent] " + report.reportLine);
+    if (report.hasChosen) {
+        appendLog(state.log, "[agent] " + report.chosen.kind + " (" + report.chosen.context + "): "
+            + (report.result.ok ? "ok" : "failed") + " - " + report.result.detail);
+    } else if (report.candidates.empty()) {
+        appendLog(state.log, "[agent] 0 candidates - nothing to do");
+    } else {
+        appendLog(state.log, "[agent] " + std::to_string(report.skippedBlocked) + " blocked - nothing to do");
+    }
+    if (dryRun) appendLog(state.log, "[agent] dry run - nothing written, memory unchanged");
+    else if (report.hasChosen && !report.memorySaved) appendLog(state.log, "[!] agent memory not saved: " + report.memoryError);
+    refreshAgentStatus(state);
     state.activityTick = GetTickCount64();
 }
 
@@ -2930,6 +2981,11 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             BS_OWNERDRAW | WS_TABSTOP, kIdDoctor); // 1.38
         state->btnConsistency = make(L"BUTTON", L"Check consistency",
             BS_OWNERDRAW | WS_TABSTOP, kIdConsistency); // 1.71
+        state->btnAgentRun = make(L"BUTTON", L"Run agent cycle",
+            BS_OWNERDRAW | WS_TABSTOP, kIdAgentRun); // 1.99
+        state->btnAgentDryRun = make(L"BUTTON", L"Agent dry run",
+            BS_OWNERDRAW | WS_TABSTOP, kIdAgentDryRun); // 1.99
+        state->agentStatus = make(L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE | SS_ENDELLIPSIS, kIdAgentStatus); // 1.99
         state->slotCombo = make(L"COMBOBOX", L"",
             CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP, kIdSlotCombo);
         state->btnSlotSave = make(L"BUTTON", L"Save slot",
@@ -3020,6 +3076,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         fillRotatePanel(*state);
         fillSlots(*state, "");
         refreshVerifyStatus(*state); // 1.28: start with the real staleness line
+        refreshAgentStatus(*state); // 1.99: repo agent one-line status from agent-memory.json
         updateSummaryAndControls(hwnd, *state);
         startUpdateCheckAsync(hwnd); // 1.17: silent launch check
         return 0;
@@ -3433,7 +3490,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         // 1.72: the status lines sit on cards. Paint the card color at their
         // own position so the gradient shows through and no box appears.
-        if (id == kIdRotateStatus || id == kIdVerifyStatus || id == kIdSlotStatus) {
+        if (id == kIdRotateStatus || id == kIdVerifyStatus || id == kIdSlotStatus || id == kIdAgentStatus) {
             HWND parent = GetParent(control);
             GuiState* state = parent ? stateOf(parent) : nullptr;
             COLORREF bg = gColor[BrSurface];
@@ -3780,6 +3837,14 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (id == kIdConsistency) {
             runConsistencyNow(hwnd, *state);
+            return 0;
+        }
+        if (id == kIdAgentRun) {
+            runAgentNow(hwnd, *state, false);
+            return 0;
+        }
+        if (id == kIdAgentDryRun) {
+            runAgentNow(hwnd, *state, true);
             return 0;
         }
         if (id == kIdExportCsv) {
@@ -4468,6 +4533,27 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         return cy - vy;
     };
 
+    auto buildAgentCard = [&](int x, int vy, int w) -> int {
+        const int innerX = x + innerPad;
+        const int innerW = w - innerPad * 2;
+        int cy = vy + cardHeader;
+        const int rowH = S(scale, 30);
+        placeBody(state.agentStatus, innerX, cy, innerW, S(scale, 18));
+        cy += S(scale, 18) + S(scale, 8);
+        if (narrow) {
+            const int half = (innerW - gap) / 2;
+            placeBody(state.btnAgentRun, innerX, cy, half, rowH);
+            placeBody(state.btnAgentDryRun, innerX + half + gap, cy, innerW - half - gap, rowH);
+        } else {
+            const int btnW = S(scale, 132);
+            placeBody(state.btnAgentRun, innerX, cy, btnW, rowH);
+            placeBody(state.btnAgentDryRun, innerX + btnW + gap, cy, btnW, rowH);
+        }
+        cy += rowH + cardBottom;
+        addCard(x, vy, w, cy - vy, L"Repo agent", L"observe · decide · act · learn");
+        return cy - vy;
+    };
+
     auto buildSlotsCard = [&](int x, int vy, int w) -> int {
         const int innerX = x + innerPad;
         const int innerW = w - innerPad * 2;
@@ -4594,6 +4680,7 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
             ly += buildRecentCard(left, ly, leftW) + cardGap;
         } else {
             ly += buildRotateCard(left, ly, leftW) + cardGap;
+            ly += buildAgentCard(left, ly, leftW) + cardGap;
             ly += buildDriftCard(left, ly, leftW) + cardGap;
             ly += buildSlotsCard(left, ly, leftW) + cardGap;
         }
@@ -4611,6 +4698,7 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         } else {
             if (narrow) cy += buildMaintenanceCard(left, cy, contentWidth) + cardGap;
             cy += buildRotateCard(left, cy, contentWidth) + cardGap;
+            cy += buildAgentCard(left, cy, contentWidth) + cardGap;
             cy += buildDriftCard(left, cy, contentWidth) + cardGap;
             cy += buildSlotsCard(left, cy, contentWidth) + cardGap;
         }
@@ -4669,6 +4757,9 @@ void layout(HWND hwnd, GuiState& state, int width, int height, int scale)
         hide(state.btnExportCsv);
         hide(state.btnDoctor);
         hide(state.btnConsistency);
+        hide(state.btnAgentRun);
+        hide(state.btnAgentDryRun);
+        hide(state.agentStatus);
         hide(state.btnStream);
         hide(state.slotCombo);
         hide(state.btnSlotSave);
@@ -4715,6 +4806,8 @@ int guiControlIcon(int controlId)
     case kIdVerifyNow: return GuiIconShield;
     case kIdDoctor: return GuiIconPulse;
     case kIdConsistency: return GuiIconCheck;
+    case kIdAgentRun: return GuiIconPulse;
+    case kIdAgentDryRun: return GuiIconEye;
     case kIdExportCsv: return GuiIconDownload;
     case kIdStream: return GuiIconEye;
     case kIdCopyLog:
@@ -4839,7 +4932,8 @@ std::vector<int> guiControlIds()
         kIdRotateToggle, kIdRotateHours, kIdRotateNow, kIdRotateStatus, kIdRotateTask,
         kIdVerifyNow, kIdVerifyStatus, kIdExportCsv, kIdDoctor, kIdConsistency, kIdStream, kIdAccent,
         kIdSlotCombo, kIdSlotSave, kIdSlotRestore, kIdSlotDelete, kIdSlotStatus, kIdAllowSystem, kIdTemporary,
-        kIdQuarantine, kIdAllUsers, kIdUsbHistory, kIdRebootDelete, kIdEventLogs
+        kIdQuarantine, kIdAllUsers, kIdUsbHistory, kIdRebootDelete, kIdEventLogs,
+        kIdAgentRun, kIdAgentDryRun, kIdAgentStatus
     };
 }
 

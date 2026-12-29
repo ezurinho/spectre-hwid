@@ -11,6 +11,7 @@
 #include "gui.hpp"
 #include "selfupdate.hpp"
 #include "util.hpp"
+#include "agent.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -654,6 +655,578 @@ static void testDataPaths()
     // Leave the isolated history empty for the GUI chip tests below.
     std::error_code ec;
     std::filesystem::remove(std::filesystem::path(widen(spoofHistoryPath())), ec);
+}
+
+// 1.99: repo agent tests. Pure learning math and memory JSON first, then a
+// throwaway fixture repo for observe / decide / act / learn / run_cycle.
+static void testAgent()
+{
+    auto closeEnough = [](double a, double b) { return (a > b ? a - b : b - a) < 1e-9; };
+
+    // ---- initial rate is 0.5 and scores use it ----
+    {
+        AgentMemory mem;
+        CHECK(agentRate(mem, "sync_readme_badge") == 0.5);
+        CHECK(agentScore(1.0, 0.5) == 0.625);
+        CHECK(closeEnough(agentScore(0.8, 0.5), 0.8 * 0.625));
+        CHECK(agentHitRate(mem) == 0.0);
+        CHECK(agentHitRatePercent(4, 6) == "67%");
+        CHECK(agentHitRatePercent(1, 3) == "33%");
+        CHECK(agentHitRatePercent(3, 3) == "100%");
+        CHECK(agentHitRatePercent(0, 0) == "0%");
+        CHECK(agentStatusLine(mem) == "agent: no runs yet · hit rate 0% (0/0) · 0 blocked");
+        CHECK(agentReportLine("nothing to do", mem) == "agent: nothing to do · hit rate 0% (0/0) · 0 blocked");
+    }
+
+    // ---- learn: a win raises the rate, two failures block, a win clears the block ----
+    {
+        AgentMemory mem;
+        AgentCandidate c;
+        c.id = "k:c1"; c.kind = "k"; c.context = "c1"; c.base = 0.8; c.score = agentScore(0.8, agentRate(mem, "k"));
+        AgentActResult okr; okr.ok = true; okr.changed = true; okr.detail = "done";
+        agentLearnInto(mem, c, okr, "2026-12-29T20:00:00Z");
+        CHECK(mem.stats["k"].wins == 1 && mem.stats["k"].losses == 0 && mem.stats["k"].tries == 1);
+        CHECK(closeEnough(agentRate(mem, "k"), 2.0 / 3.0));
+        CHECK(closeEnough(agentHitRate(mem), 1.0));
+        CHECK(agentScore(0.8, agentRate(mem, "k")) > agentScore(0.8, 0.5));
+        CHECK(mem.history.size() == 1 && mem.history[0].ok && mem.history[0].kind == "k");
+        CHECK(mem.stats["k"].last == "2026-12-29T20:00:00Z");
+
+        AgentCandidate f;
+        f.id = "refresh_test_results:x"; f.kind = "refresh_test_results"; f.context = ".agent/test-results.json"; f.base = 0.55;
+        AgentActResult fail; fail.ok = false; fail.detail = "build\\spectre-tests.exe not found";
+        agentLearnInto(mem, f, fail, "t1");
+        CHECK(!agentIsBlocked(mem, f.kind, f.context));
+        CHECK(agentConsecutiveFailures(mem, f.kind, f.context) == 1);
+        CHECK(closeEnough(agentRate(mem, f.kind), 1.0 / 3.0));
+        agentLearnInto(mem, f, fail, "t2");
+        CHECK(agentIsBlocked(mem, f.kind, f.context));
+        CHECK(mem.blocked.size() == 1 && mem.blocked[0].failures == 2 && mem.blocked[0].kind == f.kind);
+        CHECK(closeEnough(agentRate(mem, f.kind), 1.0 / 4.0));
+        agentLearnInto(mem, f, okr, "t3");
+        CHECK(!agentIsBlocked(mem, f.kind, f.context));
+        CHECK(mem.blocked.empty());
+        CHECK(mem.stats[f.kind].wins == 1 && mem.stats[f.kind].losses == 2 && mem.stats[f.kind].tries == 3);
+        CHECK(closeEnough(agentRate(mem, f.kind), 2.0 / 5.0));
+
+        // failures that are not consecutive do not block
+        AgentMemory mem2;
+        AgentCandidate c3; c3.kind = "k3"; c3.context = "ctx";
+        agentLearnInto(mem2, c3, fail, "t1");
+        agentLearnInto(mem2, c3, okr, "t2");
+        agentLearnInto(mem2, c3, fail, "t3");
+        CHECK(!agentIsBlocked(mem2, "k3", "ctx"));
+        CHECK(agentConsecutiveFailures(mem2, "k3", "ctx") == 1);
+    }
+
+    // ---- history keeps the 200 newest entries ----
+    {
+        AgentMemory mem;
+        AgentCandidate c; c.kind = "k"; c.context = "c";
+        AgentActResult okr; okr.ok = true; okr.detail = "d";
+        for (int i = 0; i < 205; ++i) agentLearnInto(mem, c, okr, "t" + std::to_string(i));
+        CHECK(mem.history.size() == 200);
+        CHECK(mem.history.front().ts == "t5");
+        CHECK(mem.history.back().ts == "t204");
+    }
+
+    // ---- memory JSON round trip and invalid memory rejection ----
+    {
+        AgentMemory mem;
+        AgentCandidate c; c.kind = "sync_readme_badge"; c.context = "README.md"; c.base = 0.85; c.score = 0.53125;
+        AgentActResult okr; okr.ok = true; okr.changed = true; okr.detail = "README badge set to v1.99";
+        agentLearnInto(mem, c, okr, "2026-12-29T20:00:00Z");
+        AgentCandidate f; f.kind = "refresh_test_results"; f.context = ".agent/test-results.json"; f.base = 0.55;
+        AgentActResult fail; fail.ok = false; fail.detail = "no exe";
+        agentLearnInto(mem, f, fail, "t1");
+        agentLearnInto(mem, f, fail, "t2");
+        const std::string json = agentMemoryToJson(mem);
+        CHECK(json.find("\"version\": 1") != std::string::npos);
+        CHECK(json.find("\"blocked\"") != std::string::npos);
+        AgentMemory back;
+        std::string err;
+        CHECK(agentMemoryFromJson(json, back, err));
+        CHECK(err.empty());
+        CHECK(back.stats.size() == 2);
+        CHECK(back.stats["sync_readme_badge"].wins == 1 && back.stats["sync_readme_badge"].tries == 1);
+        CHECK(back.stats["refresh_test_results"].losses == 2 && back.stats["refresh_test_results"].tries == 2);
+        CHECK(back.blocked.size() == 1 && back.blocked[0].kind == "refresh_test_results");
+        CHECK(back.history.size() == 3 && back.history[0].ok && !back.history[2].ok);
+        CHECK(closeEnough(agentHitRate(back), 1.0 / 3.0));
+        CHECK(!agentMemoryFromJson("{not json", back, err));
+        CHECK(err.find("invalid JSON") != std::string::npos);
+        CHECK(!agentMemoryFromJson("{\"version\":2,\"stats\":{},\"blocked\":[],\"history\":[]}", back, err));
+        CHECK(!agentMemoryFromJson("{\"version\":1}", back, err));
+        CHECK(!agentMemoryFromJson("[]", back, err));
+        CHECK(agentMemoryFromJson("{\"version\":1,\"stats\":{},\"blocked\":[],\"history\":[]}", back, err));
+        CHECK(agentHitRate(back) == 0.0);
+    }
+
+    // ---- fixture repo for observe / decide / act / learn / run_cycle ----
+    const std::string V = versionString();
+    std::error_code ec;
+    const std::filesystem::path base = std::filesystem::temp_directory_path()
+        / (std::wstring(L"Spectre-agent-tests-") + std::to_wstring(GetCurrentProcessId()));
+    std::filesystem::remove_all(base, ec);
+    const std::string dir = utf8(base.wstring());
+    auto put = [&](const std::string& rel, const std::string& text) {
+        const std::string path = dir + "\\" + rel;
+        std::filesystem::create_directories(std::filesystem::path(widen(path)).parent_path(), ec);
+        std::ofstream out(widen(path), std::ios::binary | std::ios::trunc);
+        out << text;
+    };
+    auto get = [&](const std::string& rel) {
+        std::ifstream in(widen(dir + "\\" + rel), std::ios::binary);
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        return ss.str();
+    };
+    auto exists = [&](const std::string& rel) {
+        return std::filesystem::exists(std::filesystem::path(widen(dir + "\\" + rel)), ec);
+    };
+    auto makeReadme = [&](const std::string& badge, bool withAgent, int checks) {
+        std::string r = "# spectre\n\n";
+        r += "[![Download spectre " + badge + "](https://img.shields.io/badge/Download-v" + badge
+            + "-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)\n\n";
+        r += "[Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)\n\n";
+        r += "## What " + V + " changes\n\n";
+        r += "- **Repo agent.** New agent.\n";
+        r += "- **Tests.** " + std::to_string(checks) + " checks, 0 failures. Renders at docs/renders/spectre-" + V + "-*.png.\n\n";
+        if (withAgent) r += "## Repo agent\n\nSee docs/TRACE-RESEARCH.md, docs/FEATURE-COMPARISON.md and docs/EXTRA.md.\n\n";
+        r += "## Notes\n\n- Version: **" + V + "**.\n";
+        r += "- Test count: `build\\spectre-tests.exe` prints `" + std::to_string(checks) + " checks, 0 failures`.\n";
+        return r;
+    };
+    auto freshFixture = [&]() {
+        std::filesystem::remove_all(base, ec);
+        put("README.md", makeReadme(V, true, 4100));
+        put("SECURITY.md", "# Security\n");
+        put("LICENSE", "MIT\n");
+        put("SHA256SUMS.txt", "# Release asset checksums are generated at release time; this file mirrors the v" + V
+            + " assets.\n0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef *spectre.exe\n");
+        put("docs\\FEATURE-COMPARISON.md", "# FEATURE-COMPARISON: spectre " + V + " vs popular HWID spoofers (2026-12)\n");
+        put("docs\\TRACE-RESEARCH.md", "# Trace research notes (round 29, version " + V + ")\n");
+        put("docs\\EXTRA.md", "# Extra notes\n");
+        put("docs\\releases\\v" + V + ".md", "# spectre " + V + " - release notes\n\n- Tests: 4100 checks, 0 failures.\n");
+        put("docs\\renders\\spectre-" + V + "-1440x900-simple.png", "png");
+        put("src\\selfupdate.cpp", "// fixture source for the repo agent tests\nconst char* versionString() { return \"" + V + "\"; }\n");
+        put("src\\extra.cpp", "int extraValue = 0;\n");
+        put(".github\\workflows\\windows.yml",
+            "name: windows\non: push\njobs:\n  build:\n    runs-on: windows-latest\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n");
+        put(".github\\workflows\\release.yml",
+            "name: release\non:\n  push:\n    tags: ['v*']\njobs:\n  release:\n    runs-on: windows-latest\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n");
+        put("tools\\sign-update.mjs", "// fixture\n");
+        put("third_party\\json\\nlohmann\\json.hpp", "// fixture\n");
+        put(".agent\\test-results.json",
+            "{\"timestamp\":\"2026-12-29T20:00:00Z\",\"command\":\"tests.bat\",\"total\":4100,\"passed\":4100,\"failed\":0,\"skipped\":0}\n");
+        std::string err;
+        agentMemorySave(dir, AgentMemory{}, err);
+    };
+    auto checkOk = [](const AgentObservation& o, const std::string& name) {
+        for (const AgentCheck& c : o.checks) if (c.name == name) return c.ok;
+        return false;
+    };
+    AgentOptions opt;
+    opt.repoRoot = dir;
+    opt.skipMachine = true;
+    opt.skipGh = true;
+    opt.runTests = false;
+
+    // ---- clean fixture: every check passes and there is nothing to do ----
+    freshFixture();
+    {
+        const AgentObservation obs = agentObserve(opt);
+        CHECK(obs.repoFound);
+        CHECK(obs.version == V);
+        CHECK(obs.tests.total == 4100 && obs.tests.failed == 0 && obs.tests.passed == 4100);
+        CHECK(obs.deps.pinned == 2 && obs.deps.outdated == 0 && obs.deps.missing == 0);
+        CHECK(obs.englishHits == 0 && obs.englishFiles >= 5);
+        CHECK(obs.ci == "workflows present");
+        CHECK(obs.memoryValid);
+        CHECK(obs.checks.size() >= 9);
+        bool allOk = true;
+        for (const AgentCheck& c : obs.checks) if (!c.ok) allOk = false;
+        CHECK(allOk);
+        CHECK(checkOk(obs, "version_consistency"));
+        CHECK(checkOk(obs, "readme_truth"));
+        CHECK(checkOk(obs, "docs_index"));
+        CHECK(checkOk(obs, "english_check"));
+        CHECK(checkOk(obs, "checksums"));
+        CHECK(checkOk(obs, "memory_valid"));
+        CHECK(checkOk(obs, "deps"));
+        const AgentCycleReport rep = agentRunCycle(opt);
+        CHECK(!rep.hasChosen);
+        CHECK(rep.candidates.empty());
+        CHECK(rep.reportLine == "agent: nothing to do · hit rate 0% (0/0) · 0 blocked");
+        CHECK(rep.result.ok && !rep.result.changed && rep.result.detail == "nothing to do");
+        CHECK(rep.memorySaved);
+    }
+
+    // ---- ranking uses the learned rate; two failures block; a win changes the pick ----
+    freshFixture();
+    put("README.md", makeReadme("1.98", true, 4100));
+    std::filesystem::remove(base / "docs" / "releases" / ("v" + V + ".md"), ec);
+    {
+        const AgentObservation obs = agentObserve(opt);
+        CHECK(!checkOk(obs, "version_consistency"));
+        CHECK(obs.readmeBadgeVersion == "1.98" && obs.readmeAltVersion == "1.98");
+        CHECK(!obs.releaseNotesExists);
+        AgentMemory mem;
+        const std::vector<AgentCandidate> cands = agentDecide(obs, mem);
+        CHECK(cands.size() >= 2);
+        CHECK(cands[0].kind == "sync_readme_badge");
+        CHECK(cands[0].base == 0.85);
+        CHECK(closeEnough(cands[0].score, 0.85 * 0.625));
+        CHECK(cands[1].kind == "create_release_notes");
+        CHECK(cands[1].base == 0.80);
+        CHECK(closeEnough(cands[1].score, 0.80 * 0.625));
+        CHECK(cands[0].score > cands[1].score);
+
+        AgentActResult fail; fail.ok = false; fail.detail = "simulated failure";
+        AgentActResult okr; okr.ok = true; okr.changed = true; okr.detail = "simulated win";
+        agentLearnInto(mem, cands[0], fail, "t1");
+        CHECK(!agentIsBlocked(mem, "sync_readme_badge", "README.md"));
+        agentLearnInto(mem, cands[0], fail, "t2");
+        CHECK(agentIsBlocked(mem, "sync_readme_badge", "README.md"));
+        CHECK(closeEnough(agentRate(mem, "sync_readme_badge"), 1.0 / 4.0));
+        agentLearnInto(mem, cands[1], okr, "t3");
+        agentLearnInto(mem, cands[1], okr, "t4");
+        CHECK(agentRate(mem, "create_release_notes") > 0.5);
+        CHECK(agentScore(0.80, agentRate(mem, "create_release_notes")) > agentScore(0.80, 0.5));
+        const std::vector<AgentCandidate> ranked = agentDecide(obs, mem);
+        CHECK(!ranked.empty());
+        CHECK(ranked[0].kind == "create_release_notes");
+        CHECK(ranked[0].score > cands[0].score);
+        CHECK(ranked[0].score > cands[1].score);
+
+        // run_cycle skips the blocked action and picks the next one
+        std::string err;
+        CHECK(agentMemorySave(dir, mem, err));
+        const AgentCycleReport rep = agentRunCycle(opt);
+        CHECK(rep.hasChosen);
+        CHECK(rep.chosen.kind == "create_release_notes");
+        CHECK(rep.skippedBlocked == 0);
+        CHECK(rep.result.ok && rep.result.changed);
+        CHECK(exists("docs\\releases\\v" + V + ".md"));
+        CHECK(rep.memorySaved);
+        CHECK(rep.reportLine.find("hit rate 60% (3/5)") != std::string::npos);
+        CHECK(rep.reportLine.find("1 blocked") != std::string::npos);
+        CHECK(rep.reportLine.find("agent: Write release notes for v" + V + " ") == 0);
+        AgentMemory after;
+        CHECK(agentMemoryLoad(dir, after, err));
+        CHECK(after.history.size() == 5);
+        CHECK(after.stats["create_release_notes"].wins == 3 && after.stats["create_release_notes"].tries == 3);
+        CHECK(agentIsBlocked(after, "sync_readme_badge", "README.md"));
+
+        // a success clears the block
+        const AgentMemorySummary cleared = agentLearn(cands[0], okr, dir, "2026-12-29T20:05:00Z");
+        CHECK(cleared.loaded);
+        CHECK(agentMemoryLoad(dir, after, err));
+        CHECK(!agentIsBlocked(after, "sync_readme_badge", "README.md"));
+        CHECK(after.stats["sync_readme_badge"].wins == 1);
+        CHECK(after.blocked.empty());
+    }
+
+    // ---- a blocked top candidate is skipped and the next ranked one is chosen ----
+    freshFixture();
+    put("README.md", makeReadme("1.98", true, 4100));
+    std::filesystem::remove(base / "docs" / "releases" / ("v" + V + ".md"), ec);
+    {
+        AgentMemory mem;
+        AgentCandidate badge; badge.kind = "sync_readme_badge"; badge.context = "README.md"; badge.base = 0.85;
+        AgentActResult okr; okr.ok = true; okr.detail = "win";
+        AgentActResult fail; fail.ok = false; fail.detail = "fail";
+        for (int i = 0; i < 6; ++i) agentLearnInto(mem, badge, okr, "w" + std::to_string(i));
+        agentLearnInto(mem, badge, fail, "f1");
+        agentLearnInto(mem, badge, fail, "f2");
+        CHECK(agentIsBlocked(mem, "sync_readme_badge", "README.md"));
+        std::string err;
+        CHECK(agentMemorySave(dir, mem, err));
+        const AgentObservation obs = agentObserve(opt);
+        const std::vector<AgentCandidate> ranked = agentDecide(obs, mem);
+        CHECK(ranked.size() >= 2);
+        CHECK(ranked[0].kind == "sync_readme_badge");
+        CHECK(agentIsBlocked(mem, ranked[0].kind, ranked[0].context));
+        CHECK(ranked[1].kind == "create_release_notes");
+        CHECK(ranked[0].score > ranked[1].score);
+        const AgentCycleReport rep = agentRunCycle(opt);
+        CHECK(rep.hasChosen);
+        CHECK(rep.chosen.kind == "create_release_notes");
+        CHECK(rep.skippedBlocked == 1);
+        CHECK(rep.result.ok && rep.result.changed);
+        CHECK(get("README.md").find("Download-v1.98-") != std::string::npos);
+        CHECK(exists("docs\\releases\\v" + V + ".md"));
+    }
+
+    // ---- every candidate blocked: run_cycle reports nothing to do and leaves the file alone ----
+    freshFixture();
+    put("README.md", makeReadme("1.98", true, 4100));
+    {
+        AgentMemory mem;
+        AgentCandidate c; c.kind = "sync_readme_badge"; c.context = "README.md"; c.base = 0.85;
+        AgentActResult fail; fail.ok = false; fail.detail = "x";
+        agentLearnInto(mem, c, fail, "t1");
+        agentLearnInto(mem, c, fail, "t2");
+        std::string err;
+        CHECK(agentMemorySave(dir, mem, err));
+        const AgentCycleReport rep = agentRunCycle(opt);
+        CHECK(!rep.hasChosen);
+        CHECK(rep.skippedBlocked == 1);
+        CHECK(rep.candidates.size() == 1);
+        CHECK(rep.result.ok && !rep.result.changed && rep.result.detail == "nothing to do");
+        CHECK(rep.reportLine.find("agent: nothing to do") == 0);
+        CHECK(rep.reportLine.find("0% (0/2)") != std::string::npos);
+        CHECK(rep.reportLine.find("1 blocked") != std::string::npos);
+        CHECK(get("README.md").find("Download-v1.98-") != std::string::npos);
+    }
+
+    // ---- dry run writes nothing and leaves memory alone ----
+    freshFixture();
+    put("README.md", makeReadme("1.98", true, 4100));
+    {
+        const std::string memBefore = get("agent-memory.json");
+        const std::string readmeBefore = get("README.md");
+        AgentOptions dry = opt;
+        dry.dryRun = true;
+        const AgentCycleReport rep = agentRunCycle(dry);
+        CHECK(rep.dryRun);
+        CHECK(rep.hasChosen && rep.chosen.kind == "sync_readme_badge");
+        CHECK(rep.result.ok && rep.result.changed);
+        CHECK(rep.result.detail.find("would") == 0);
+        CHECK(get("agent-memory.json") == memBefore);
+        CHECK(get("README.md") == readmeBefore);
+        CHECK(rep.memory.wins == 0 && rep.memory.tries == 0);
+        CHECK(rep.reportLine.find("hit rate 0% (0/0)") != std::string::npos);
+        AgentCandidate c; c.kind = "refresh_test_results"; c.context = ".agent/test-results.json";
+        const AgentActResult r = agentAct(c, dry);
+        CHECK(!r.ok);
+        CHECK(r.detail.find("tests.bat") != std::string::npos);
+    }
+
+    // ---- act: README badge, release notes, docs titles, test count, agent section, docs index ----
+    freshFixture();
+    put("README.md", makeReadme("1.98", true, 4100));
+    {
+        AgentCandidate c; c.kind = "sync_readme_badge"; c.context = "README.md"; c.base = 0.85;
+        const AgentActResult r1 = agentAct(c, opt);
+        CHECK(r1.ok && r1.changed);
+        CHECK(get("README.md").find("Download-v" + V + "-") != std::string::npos);
+        CHECK(get("README.md").find("![Download spectre " + V + "]") != std::string::npos);
+        const AgentActResult r2 = agentAct(c, opt);
+        CHECK(r2.ok && !r2.changed);
+    }
+    {
+        std::filesystem::remove(base / "docs" / "releases" / ("v" + V + ".md"), ec);
+        AgentCandidate c; c.kind = "create_release_notes"; c.context = "docs/releases/v" + V + ".md"; c.base = 0.8;
+        const AgentActResult r1 = agentAct(c, opt);
+        CHECK(r1.ok && r1.changed);
+        const std::string notes = get("docs\\releases\\v" + V + ".md");
+        CHECK(notes.find("# spectre " + V + " - release notes") == 0);
+        CHECK(notes.find("**Repo agent.**") != std::string::npos);
+        CHECK(notes.find("**Tests.** 4100 checks") != std::string::npos);
+        const AgentActResult r2 = agentAct(c, opt);
+        CHECK(r2.ok && !r2.changed);
+    }
+    {
+        put("docs\\FEATURE-COMPARISON.md", "# FEATURE-COMPARISON: spectre 1.98 vs popular HWID spoofers (2026-12)\n");
+        put("docs\\TRACE-RESEARCH.md", "# Trace research notes (round 28, version 1.98)\n");
+        AgentCandidate c; c.kind = "sync_docs_version"; c.context = "docs/FEATURE-COMPARISON.md";
+        const AgentActResult r1 = agentAct(c, opt);
+        CHECK(r1.ok && r1.changed);
+        CHECK(get("docs\\FEATURE-COMPARISON.md").find("spectre " + V + " vs") != std::string::npos);
+        CHECK(!agentAct(c, opt).changed);
+        c.context = "docs/TRACE-RESEARCH.md";
+        const AgentActResult r2 = agentAct(c, opt);
+        CHECK(r2.ok && r2.changed);
+        CHECK(get("docs\\TRACE-RESEARCH.md").find("version " + V + ")") != std::string::npos);
+        CHECK(!agentAct(c, opt).changed);
+    }
+    {
+        put(".agent\\test-results.json", "{\"command\":\"tests.bat\",\"total\":4200,\"passed\":4200,\"failed\":0,\"skipped\":0}\n");
+        AgentCandidate c; c.kind = "sync_readme_tests"; c.context = "README.md";
+        const AgentActResult r1 = agentAct(c, opt);
+        CHECK(r1.ok && r1.changed);
+        CHECK(get("README.md").find("**Tests.** 4200 checks, 0 failures") != std::string::npos);
+        CHECK(get("README.md").find("prints `4200 checks, 0 failures`") != std::string::npos);
+        CHECK(!agentAct(c, opt).changed);
+    }
+    {
+        put("README.md", makeReadme(V, false, 4100));
+        AgentCandidate c; c.kind = "add_readme_agent_section"; c.context = "README.md";
+        const AgentActResult r1 = agentAct(c, opt);
+        CHECK(r1.ok && r1.changed);
+        CHECK(get("README.md").find("## Repo agent") != std::string::npos);
+        CHECK(get("README.md").find("agent-memory.json") != std::string::npos);
+        CHECK(!agentAct(c, opt).changed);
+    }
+    {
+        freshFixture();
+        put("docs\\NEW.md", "# New doc\n");
+        const AgentObservation obs = agentObserve(opt);
+        CHECK(!checkOk(obs, "docs_index"));
+        CHECK(obs.unlinkedDocs.size() == 1 && obs.unlinkedDocs[0] == "docs/NEW.md");
+        AgentCandidate c; c.kind = "add_docs_index"; c.context = "README.md";
+        const AgentActResult r1 = agentAct(c, opt);
+        CHECK(r1.ok && r1.changed);
+        CHECK(get("README.md").find("[docs/NEW.md](docs/NEW.md)") != std::string::npos);
+        CHECK(!agentAct(c, opt).changed);
+    }
+
+    // ---- act: checksum format, memory repair, missing test exe, consistency snapshot, audit score ----
+    {
+        freshFixture();
+        put("SHA256SUMS.txt", "# mirror\nABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789  spectre.exe\n");
+        const AgentObservation obs = agentObserve(opt);
+        CHECK(obs.sumsExists && !obs.sumsFormatOk);
+        CHECK(!checkOk(obs, "checksums"));
+        AgentCandidate c; c.kind = "fix_checksums_format"; c.context = "SHA256SUMS.txt";
+        const AgentActResult r1 = agentAct(c, opt);
+        CHECK(r1.ok && r1.changed);
+        CHECK(get("SHA256SUMS.txt").find("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789 *spectre.exe\n") != std::string::npos);
+        CHECK(!agentAct(c, opt).changed);
+        std::filesystem::remove(base / "SHA256SUMS.txt", ec);
+        CHECK(!agentAct(c, opt).ok);
+    }
+    {
+        freshFixture();
+        put("agent-memory.json", "not json at all");
+        const AgentObservation obs = agentObserve(opt);
+        CHECK(!obs.memoryValid);
+        CHECK(!checkOk(obs, "memory_valid"));
+        AgentCandidate c; c.kind = "repair_memory"; c.context = "agent-memory.json";
+        const AgentActResult r1 = agentAct(c, opt);
+        CHECK(r1.ok && r1.changed);
+        AgentMemory mem; std::string err;
+        CHECK(agentMemoryLoad(dir, mem, err));
+        CHECK(mem.stats.empty() && mem.history.empty() && mem.blocked.empty());
+        bool archived = false;
+        for (const auto& entry : std::filesystem::directory_iterator(base / ".agent", ec)) {
+            const std::string name = utf8(entry.path().filename().wstring());
+            if (name.rfind("memory-corrupt-", 0) == 0) archived = true;
+        }
+        CHECK(archived);
+        CHECK(!agentAct(c, opt).changed);
+        std::filesystem::remove(base / "agent-memory.json", ec);
+        CHECK(!agentObserve(opt).memoryValid);
+        const AgentActResult r2 = agentAct(c, opt);
+        CHECK(r2.ok && r2.changed);
+        CHECK(agentMemoryLoad(dir, mem, err));
+    }
+    {
+        freshFixture();
+        AgentCandidate c; c.kind = "refresh_test_results"; c.context = ".agent/test-results.json";
+        const AgentActResult r = agentAct(c, opt);
+        CHECK(!r.ok);
+        CHECK(r.detail.find("build\\spectre-tests.exe not found") != std::string::npos);
+        AgentMemory mem;
+        agentLearnInto(mem, c, r, "t1");
+        agentLearnInto(mem, c, r, "t2");
+        CHECK(agentIsBlocked(mem, c.kind, c.context));
+    }
+    {
+        freshFixture();
+        AgentCandidate c; c.kind = "snapshot_consistency"; c.context = ".agent/consistency.json";
+        const AgentActResult r1 = agentAct(c, opt);
+        CHECK(r1.ok && r1.changed);
+        CHECK(exists(".agent\\consistency.json"));
+        const AgentActResult r2 = agentAct(c, opt);
+        CHECK(r2.ok && !r2.changed);
+        AgentCandidate a; a.kind = "record_audit_score"; a.context = "audit-history.txt";
+        const AgentActResult s1 = agentAct(a, opt);
+        CHECK(s1.ok && s1.changed);
+        CHECK(!exists("audit-history.txt"));
+        CHECK(std::filesystem::exists(std::filesystem::path(widen(dataDir() + "\\audit-history.txt")), ec));
+        const AgentActResult s2 = agentAct(a, opt);
+        CHECK(s2.ok && !s2.changed);
+        AgentCandidate u; u.kind = "no_such_action"; u.context = "x";
+        const AgentActResult ur = agentAct(u, opt);
+        CHECK(!ur.ok && ur.detail.find("unknown action kind") != std::string::npos);
+    }
+
+    // ---- persistence across runs and memory reset ----
+    freshFixture();
+    {
+        AgentCandidate c; c.kind = "k"; c.context = "c"; c.base = 0.5; c.score = 0.3;
+        AgentActResult okr; okr.ok = true; okr.changed = true; okr.detail = "d";
+        const AgentMemorySummary s1 = agentLearn(c, okr, dir, "2026-12-29T20:00:00Z");
+        CHECK(s1.loaded);
+        AgentMemory loaded; std::string err;
+        CHECK(agentMemoryLoad(dir, loaded, err));
+        CHECK(loaded.stats["k"].wins == 1 && loaded.stats["k"].tries == 1);
+        CHECK(loaded.history.size() == 1 && loaded.history[0].detail == "d");
+        const AgentMemorySummary s2 = agentLearn(c, okr, dir, "2026-12-29T20:01:00Z");
+        CHECK(s2.wins == 2 && s2.tries == 2);
+        CHECK(agentMemoryLoad(dir, loaded, err));
+        CHECK(loaded.stats["k"].wins == 2);
+        CHECK(closeEnough(agentHitRate(loaded), 1.0));
+        const AgentMemorySummary st = agentStatus(dir);
+        CHECK(st.loaded && st.wins == 2 && st.tries == 2 && st.hasLast);
+        CHECK(st.last.kind == "k");
+        std::string archived, rerr;
+        CHECK(agentMemoryReset(dir, archived, rerr));
+        CHECK(!archived.empty() && std::filesystem::exists(std::filesystem::path(widen(archived)), ec));
+        CHECK(agentMemoryLoad(dir, loaded, rerr));
+        CHECK(loaded.history.empty() && loaded.stats.empty());
+    }
+
+    // ---- English check catches Spanish text (sample built from pieces so this file stays English) ----
+    {
+        freshFixture();
+        std::string es;
+        es += "est"; es += "o "; es += "e"; es += "s "; es += "un"; es += "a "; es += "prue"; es += "ba";
+        std::string acc;
+        acc += char(0xC3);
+        acc += char(0xB1);
+        put("README.md", get("README.md") + "\n" + es + " " + acc + "\n");
+        put("src\\extra.cpp", "// " + es + "\nint extraValue = 0;\n");
+        const AgentObservation obs = agentObserve(opt);
+        CHECK(obs.englishHits >= 4);
+        CHECK(!checkOk(obs, "english_check"));
+        CHECK(obs.englishSamples.size() >= 1);
+    }
+
+    // ---- real cycle on the fixture repo writes agent-memory.json ----
+    freshFixture();
+    put("README.md", makeReadme("1.98", true, 4100));
+    {
+        const AgentCycleReport rep = agentRunCycle(opt);
+        CHECK(rep.hasChosen && rep.chosen.kind == "sync_readme_badge");
+        CHECK(rep.result.ok && rep.result.changed);
+        CHECK(rep.memorySaved);
+        CHECK(get("README.md").find("Download-v" + V + "-") != std::string::npos);
+        AgentMemory mem; std::string err;
+        CHECK(agentMemoryLoad(dir, mem, err));
+        CHECK(mem.history.size() == 1 && mem.history[0].kind == "sync_readme_badge" && mem.history[0].ok);
+        CHECK(mem.stats["sync_readme_badge"].wins == 1 && mem.stats["sync_readme_badge"].tries == 1);
+        CHECK(rep.reportLine.find("hit rate 100% (1/1)") != std::string::npos);
+        CHECK(rep.reportLine.find("0 blocked") != std::string::npos);
+    }
+
+    // ---- the real repo passes its own checks (read-only, no machine reads) ----
+    {
+        AgentOptions ro;
+        ro.skipMachine = true;
+        ro.skipGh = true;
+        ro.runTests = false;
+        const AgentObservation obs = agentObserve(ro);
+        CHECK(obs.repoFound);
+        CHECK(obs.version == V);
+        CHECK(obs.checks.size() >= 9);
+        CHECK(checkOk(obs, "version_consistency"));
+        CHECK(checkOk(obs, "readme_truth"));
+        CHECK(checkOk(obs, "docs_index"));
+        CHECK(checkOk(obs, "english_check"));
+        CHECK(checkOk(obs, "checksums"));
+        CHECK(checkOk(obs, "memory_valid"));
+        CHECK(checkOk(obs, "deps"));
+        CHECK(obs.englishHits == 0);
+        CHECK(obs.unlinkedDocs.empty());
+        CHECK(obs.brokenLinks.empty());
+        CHECK(obs.memoryValid);
+        CHECK(obs.ci == "workflows present");
+    }
+
+    std::filesystem::remove_all(base, ec);
 }
 
 int main()
@@ -1544,7 +2117,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.98");
+    CHECK(std::string(versionString()) == "1.99");
 
     // 1.23: backup integrity (pure helpers).
     {
@@ -5479,6 +6052,9 @@ int main()
         CHECK(verifyDeviceClass("registry SQM MachineId (WOW64)") == "registry");
         CHECK(verifyDeviceClass("registry DevDiv DriveSerial") == "registry");
     }
+
+    // ---- 1.99: repo agent --------------------------------------------------------
+    testAgent();
 
     restoreDataDir();
     std::printf("\n%d checks, %d failures\n", gChecks, gFailures);

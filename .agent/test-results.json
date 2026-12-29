@@ -1,0 +1,9 @@
+{
+  "timestamp": "2026-12-29T22:05:50Z",
+  "command": "tests.bat",
+  "exe": "build\\spectre-tests.exe",
+  "total": 4283,
+  "passed": 4283,
+  "failed": 0,
+  "skipped": 0
+}

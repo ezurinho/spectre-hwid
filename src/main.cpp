@@ -4,6 +4,7 @@
 #include "gui.hpp"
 #include "selfupdate.hpp"
 #include "util.hpp"
+#include "agent.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -79,6 +80,12 @@ void usage()
         "  spectre --audit-trend          score drift over the last 10 runs\n"
         "  spectre --audit-html FILE      write the audit as a standalone HTML report (values masked)\n"
         "  spectre --consistency          check that the IDs look real and agree with each other (--json supported)\n"
+        "  spectre --agent-run            run one repo agent cycle: observe, decide, act, learn (--agent-dry-run supported)\n"
+        "  spectre --agent-status         show the repo agent memory summary (--agent-json or --json supported)\n"
+        "  spectre --agent-dry-run        observe and decide only, write nothing\n"
+        "  spectre --agent-json           machine output for --agent-run and --agent-status\n"
+        "  spectre --agent-reset-memory   archive agent-memory.json to .agent/ and start fresh\n"
+        "  spectre --agent-repo DIR       run the repo agent against another checkout (default: this repo)\n"
         "  spectre --spoof-report FILE  write the spoof report as JSON\n"
         "  spectre --history-streak     current/longest streak and active days over the run history\n"
         "  spectre --audit-save           save the current audit as the baseline --verify compares against\n"
@@ -1088,6 +1095,9 @@ int main(int argc, char** argv)
     std::string quarantineDeleteId; // 1.87
     std::string renderDir;
     bool flagJson = false; // 1.26: machine-readable output for the main commands
+    bool flagAgentDryRun = false; // 1.99: repo agent
+    bool flagAgentJson = false;
+    std::string agentRepoDir;
     int watchSecs = 0; // 1.45: --status --watch N re-runs every N seconds (1-3600)
     std::string flagSince; // 1.32: --since YYYY-MM-DD for history
     bool flagCsv = false; // 1.35: --history --csv prints the shared CSV
@@ -1123,6 +1133,18 @@ int main(int argc, char** argv)
             mode = "audit-html";
         }
         else if (std::strcmp(arg, "--consistency") == 0) mode = "consistency"; // 1.71
+        else if (std::strcmp(arg, "--agent-run") == 0) mode = "agent-run"; // 1.99
+        else if (std::strcmp(arg, "--agent-status") == 0) mode = "agent-status";
+        else if (std::strcmp(arg, "--agent-dry-run") == 0) {
+            flagAgentDryRun = true;
+            if (mode.empty()) mode = "agent-run";
+        }
+        else if (std::strcmp(arg, "--agent-json") == 0) flagAgentJson = true;
+        else if (std::strcmp(arg, "--agent-reset-memory") == 0) mode = "agent-reset";
+        else if (std::strcmp(arg, "--agent-repo") == 0) {
+            if (i + 1 >= argc) { std::printf("[!] --agent-repo needs a folder\n"); return 1; }
+            agentRepoDir = argv[++i];
+        }
         else if (std::strcmp(arg, "--audit-last") == 0) {
             // 1.62: an optional count rides the flag; a following non-number
             // (or nothing) keeps the default.
@@ -1886,6 +1908,46 @@ int main(int argc, char** argv)
         return 0;
     }
 
+    // 1.99: repo agent (observe -> decide -> act -> learn). Read-only against the machine IDs.
+    if (mode == "agent-run" || mode == "agent-status" || mode == "agent-reset") {
+        const bool jsonOut = flagAgentJson || flagJson;
+        const std::string root = agentFindRepoRoot(agentRepoDir);
+        if (mode == "agent-reset") {
+            std::string archived;
+            std::string error;
+            if (!agentMemoryReset(root, archived, error)) {
+                std::printf("[agent] reset failed: %s\n", error.c_str());
+                return 1;
+            }
+            if (jsonOut) {
+                std::printf("%s\n", jsonObject({ {"command", "agent-reset-memory"}, {"archived", archived},
+                    {"memory", root.empty() ? std::string() : agentDefaultMemoryPath(root)} }).c_str());
+            } else if (archived.empty()) {
+                std::printf("[agent] fresh memory written to %s\n", agentDefaultMemoryPath(root).c_str());
+            } else {
+                std::printf("[agent] old memory archived to %s\n[agent] fresh memory written to %s\n",
+                    archived.c_str(), agentDefaultMemoryPath(root).c_str());
+            }
+            return 0;
+        }
+        if (mode == "agent-status") {
+            AgentMemory memory;
+            std::string err;
+            if (!root.empty()) agentMemoryLoad(root, memory, err);
+            const AgentMemorySummary summary = agentStatus(agentRepoDir);
+            if (jsonOut) std::printf("%s\n", agentStatusJson(summary, memory, root).c_str());
+            else std::printf("%s", agentStatusText(summary, memory, root).c_str());
+            return summary.loaded ? 0 : 1;
+        }
+        AgentOptions agentOpt;
+        agentOpt.dryRun = flagAgentDryRun;
+        agentOpt.repoRoot = agentRepoDir;
+        const AgentCycleReport report = agentRunCycle(agentOpt);
+        if (jsonOut) std::printf("%s\n", agentCycleJson(report).c_str());
+        else std::printf("%s", agentRunText(report).c_str());
+        if (!report.observation.repoFound) return 1;
+        return report.memorySaved ? 0 : 1;
+    }
     if (mode == "render-gui") return renderGui(renderDir.empty() ? "." : renderDir);
     if (mode == "doctor") {
         const int waitMs = watchSecs <= 0 ? 0 : (watchSecs > 3600 ? 3600 : watchSecs) * 1000;

@@ -1,10 +1,59 @@
-# Trace research notes (round 28, version 1.98)
+# Trace research notes (round 29, version 1.99)
 
 Date: 2026-12-29
 
-This file lists the public sources read for the 1.84 to 1.98 rounds, what
+This file lists the public sources read for the 1.84 to 1.99 rounds, what
 spectre now rotates or clears, and what is left out on purpose.
 All checks on this PC were read-only (key and folder counts only).
+
+## 1.99 round (round 29)
+
+Sources read for 1.99: no new web search or fetch this round because the
+search quota is exhausted until 2026-12-30 00:00 UTC. Sources were the
+previous repo notes (rounds 1-28 in this file), the repo's own checks
+(`--consistency`, `--audit`, `tests.bat`) and read-only local checks on
+2026-12-29. No new spoof targets this round: the work is the repo agent.
+
+What 1.99 adds:
+
+- Repo agent (`src/agent.hpp`, `src/agent.cpp`): same contract as the other
+  ezurinho repos. `agentObserve` (observe), `agentDecide` (decide),
+  `agentAct` (act), `agentLearn` (learn), `agentRunCycle` (run_cycle),
+  `agentStatus` (status). No LLM, rules only, no new dependencies.
+- Checks: `repo_root`, `version_consistency` (README badge, badge text,
+  `## What 1.99 changes`, release notes file, 1.99 renders,
+  FEATURE-COMPARISON and TRACE-RESEARCH titles), `readme_truth` (local links,
+  Repo agent section, test count vs `.agent/test-results.json`),
+  `docs_index`, `english_check` (README, docs, release notes and code
+  comments; code spans and URLs are stripped; the word list lives in string
+  literals so the scanner never flags itself), `checksums` (`SHA256SUMS.txt`
+  format and signature when present), `memory_valid`, `deps` (pinned workflow
+  actions and required files), plus the read-only `consistency_report` and
+  `audit_report` on this PC.
+- Actions: `sync_readme_badge`, `create_release_notes`, `sync_docs_version`,
+  `sync_readme_tests`, `add_readme_agent_section`, `add_docs_index`,
+  `fix_checksums_format`, `repair_memory`, `refresh_test_results`,
+  `snapshot_consistency`, `record_audit_score`. Every action is safe and
+  idempotent; a second run reports `changed: false`.
+- Learning: `agent-memory.json` stores per-kind `wins`, `losses`, `tries`,
+  `last`, the `blocked` list and the 200 newest history entries. The rate is
+  `(wins + 1) / (wins + losses + 2)` (0.5 at the start), the score is
+  `base * (0.25 + 0.75 * rate)`, and an action that fails twice for the same
+  kind + context is blocked until a success clears it.
+- GUI: Advanced view "Repo agent" card with the one-line status, "Run agent
+  cycle" and "Agent dry run" buttons (same dark glass look as the other cards).
+- CLI: `--agent-run`, `--agent-status`, `--agent-dry-run`, `--agent-json`,
+  `--agent-reset-memory`, `--agent-repo DIR`.
+- On this PC: ran 5 real cycles: `repair_memory` -> `refresh_test_results` (4283 checks, 0 failures) -> `snapshot_consistency` (5 issues, 2 notes, 106 checks, codes only) -> `record_audit_score` (realism 70/100, mixed) -> `nothing to do`. Hit rate 100% (4/4), 0 blocked. Observe: version 1.99, tests 4283/4283, 9/10 checks ok (failed: `consistency_report`, 5 read-only issues on this PC); audit report 232 entries, present 180, missing 52, realism 70/100 (mixed).
+
+Left out on purpose for 1.99:
+
+- No automatic release or push from the agent: it never tags, publishes or
+  pushes. The GitHub release stays a manual step.
+- No automatic spoof: the agent reads `--consistency` and `--audit` only and
+  never writes machine IDs.
+- `.agent/consistency.json` keeps finding codes only (no values), and
+  `agent-memory.json` stores no hardware ids.
 
 ## 1.98 round (round 28)
 

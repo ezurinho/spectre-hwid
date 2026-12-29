@@ -1,0 +1,16 @@
+{
+  "timestamp": "2026-12-29T22:06:01Z",
+  "checks": 106,
+  "issues": 5,
+  "notes": 2,
+  "clean": false,
+  "codes": [
+    "sqm-machine-id-mismatch",
+    "onedrive-machine-guid-mismatch",
+    "onesettings-deviceid-mismatch",
+    "eventlog-hostname-differs",
+    "machine-guid-file-mismatch",
+    "smbios-uuid-shape",
+    "smbios-cache-firmware"
+  ]
+}

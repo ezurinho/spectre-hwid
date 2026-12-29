@@ -1,6 +1,6 @@
-# FEATURE-COMPARISON: spectre 1.98 vs popular HWID spoofers (2026-12)
+# FEATURE-COMPARISON: spectre 1.99 vs popular HWID spoofers (2026-12)
 
-Research snapshot (GitHub API + READMEs, Dec 2026; updated for 1.98 on 2026-12-29).
+Research snapshot (GitHub API + READMEs, Dec 2026; updated for 1.99 on 2026-12-29).
 Stars and licenses as read from the GitHub API on 2026-12-19. Goal: list every
 feature the popular open-source tools cover and show which ones spectre covers in
 user mode (no driver, no kernel).
@@ -80,6 +80,7 @@ user mode (no driver, no kernel).
 | Backup + restore | some | **yes** | atomic JSON, first backup kept |
 | Profiles (full / quick / stealth + custom) | no | **yes** | `--only`, `--profile-save` |
 | Dark GUI | some | **yes** | owner-draw, DPI, chips, tone log |
+| Repo agent (self-checking release agent) | no | **yes** | `--agent-run`, `--agent-status`, `--agent-dry-run`, `--agent-json`, `--agent-reset-memory`; observes repo checks, acts with safe fixes, learns from outcomes in `agent-memory.json`, blocks actions that fail twice; Advanced view "Repo agent" card (1.99) |
 | Auto update (SHA256 verified) | no | **yes** | GitHub releases |
 | Disk firmware serial / ATA IDENTIFY / SMART | kernel only | **no** | `IOCTL_STORAGE_QUERY_PROPERTY` |
 | GPU serial / UUID (NVIDIA SMIL) | kernel only | **no** | firmware/driver backed |

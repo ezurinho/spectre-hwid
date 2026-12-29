@@ -1,8 +1,84 @@
 # spectre
 
-[![Download spectre 1.98](https://img.shields.io/badge/Download-v1.98-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.99](https://img.shields.io/badge/Download-v1.99-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.99 changes
+
+- **Repo agent.** spectre now has its own small self-learning agent (no LLM,
+  not a chatbot). It runs the same loop as the other ezurinho repos: OBSERVE
+  the repo signals (version places, README truth, docs, checksums, English
+  check, saved tests, memory health, and the read-only `--consistency` and
+  `--audit` reports), DECIDE with rules, ACT with safe idempotent fixes, and
+  LEARN in `agent-memory.json`: every decision is saved with its outcome, each
+  action kind has a learned success rate `(wins + 1) / (wins + losses + 2)`,
+  the score is `base * (0.25 + 0.75 * rate)`, and an action that fails twice
+  for the same context is blocked and skipped until a success clears it.
+- **Agent actions.** `sync_readme_badge`, `create_release_notes`,
+  `sync_docs_version`, `sync_readme_tests`, `add_readme_agent_section`,
+  `add_docs_index`, `fix_checksums_format`, `repair_memory`,
+  `refresh_test_results` (runs `build\spectre-tests.exe` hidden and saves
+  `.agent/test-results.json`), `snapshot_consistency` (writes
+  `.agent/consistency.json` with finding codes only, never values) and
+  `record_audit_score` (the same `audit-history.txt` line `--audit-score`
+  writes, at most once a day).
+- **Agent commands.** `spectre --agent-run` runs one cycle and prints the
+  one-line report, `--agent-status` shows hit rate, per-kind stats, blocked
+  list and the last decision, `--agent-dry-run` observes and decides only,
+  `--agent-json` prints machine output, `--agent-reset-memory` archives
+  `agent-memory.json` to `.agent/` and starts fresh, and `--agent-repo DIR`
+  points at another checkout.
+- **Agent checks.** `repo_root`, `version_consistency` (README badge, badge
+  text, `## What 1.99 changes`, release notes file, 1.99 renders,
+  FEATURE-COMPARISON and TRACE-RESEARCH titles), `readme_truth` (local links,
+  Repo agent section, test count vs saved tests), `docs_index`,
+  `english_check` (README, docs, release notes and code comments, with code
+  spans and URLs stripped), `checksums` (`SHA256SUMS.txt` format and signature
+  when present), `memory_valid`, `deps` (pinned workflow actions and required
+  files), plus `consistency_report` and `audit_report` on this PC.
+- **GUI.** The Advanced view has a new "Repo agent" card: the one-line status
+  (`agent: <last> · hit rate NN% (wins/tries) · N blocked`), a "Run agent
+  cycle" button and an "Agent dry run" button. Cycles run in the GUI thread
+  with the `gh` lookup off, so the window never waits on the network.
+- **Agent run on this PC.** Ran 5 cycles on the 1.99 checkout: `repair_memory`, `refresh_test_results` (4283 checks, 0 failures), `snapshot_consistency` (5 issues, 2 notes, 106 checks, codes only) and `record_audit_score` (realism 70/100, mixed); the 5th cycle says `nothing to do`. Hit rate 100% (4/4), 0 blocked. Observe on this PC: version 1.99, tests 4283/4283, 9/10 checks ok (failed: `consistency_report` with 5 read-only machine issues, saved as codes in `.agent/consistency.json`).
+- **Tests.** 4283 checks, 0 failures. Renders at docs/renders/spectre-1.99-*.png.
+
+## Repo agent
+
+spectre has a small self-learning agent (no LLM, rules only). It runs a loop:
+
+- **OBSERVE**: reads the repo signals: version places, README truth, docs
+  links, checksum format, English check, saved test results, memory health,
+  dependency pins, CI state, and on this PC the read-only `--consistency` and
+  `--audit` reports. No full build runs inside a cycle.
+- **DECIDE**: ranks safe actions with rules. `score = base * (0.25 + 0.75 * rate)`
+  where `rate = (wins + 1) / (wins + losses + 2)` is the learned success rate
+  of that action kind (0.5 at the start).
+- **ACT**: applies the best non-blocked action for real. Actions are safe,
+  idempotent and never touch the machine IDs.
+- **LEARN**: saves every decision and its outcome in `agent-memory.json`
+  (history capped at the 200 newest entries). An action that fails twice for
+  the same context is added to `blocked` and skipped; a success clears the
+  block. Hit rate = wins / tries.
+
+Commands:
+
+- `spectre --agent-run` - one cycle: observe, decide, act, learn (prints the one-line report)
+- `spectre --agent-status` - memory summary: hit rate, per-kind stats, blocked list, last decision
+- `spectre --agent-dry-run` - observe and decide only, write nothing
+- `spectre --agent-json` - machine output for `--agent-run` and `--agent-status`
+- `spectre --agent-reset-memory` - archive `agent-memory.json` to `.agent/` and start fresh
+- `spectre --agent-repo DIR` - run against another checkout
+
+Memory file: `agent-memory.json` at the repo root. Saved test results:
+`.agent/test-results.json`. Consistency snapshot: `.agent/consistency.json`
+(finding codes only). The GUI Advanced view "Repo agent" card shows the same
+one-line status:
+
+```text
+agent: <last decision> · hit rate NN% (wins/tries) · N blocked
+```
 
 ## What 1.98 changes
 
@@ -1558,13 +1634,14 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.98** (OneSettings deviceid copies, WOW64 SQM MachineId / BuildGUID, mirror caches for HardwareCache / HardwareConfig / DevDiv / Office, Blizzard Error UserUUID, WMP DMR ids, CHID case fix, MAC override base fix). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.99** (repo agent: observe / decide / act / learn, `agent-memory.json`, agent CLI flags, GUI Repo agent card). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 0/1/2/3/4/11/17), the validator,
   audit helpers, the HTML report, the auto-rotate task XML, the restore preview, the system
   volume guard, the CHID count parser, the hostname shape, UUID v4/v5 shape and vectors, MAC OUI
-  helpers, CHID derivation, serial/product-id generators and hex encoding.
+  helpers, CHID derivation, serial/product-id generators, hex encoding, and the repo agent
+  (rate math, blocking and unblocking, memory JSON, fixture cycles, every action).
   They do not touch the registry or the real `%ProgramData%\Spectre` folder: file-path tests run
   against a throwaway `SPECTRE_DATA_DIR` under `%TEMP%`.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
 - Release assets are built by `.github/workflows/release.yml` on every `v*` tag: `spectre.exe`, `SHA256SUMS.txt` and the signed `SHA256SUMS.txt.sig`. The root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe`).
-- Test count: `build\spectre-tests.exe` prints `4044 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `4283 checks, 0 failures`.
