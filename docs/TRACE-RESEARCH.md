@@ -1,10 +1,60 @@
-# Trace research notes (round 30, version 1.100)
+# Trace research notes (round 31, version 1.101)
 
-Date: 2026-12-29
+Date: 2026-12-30
 
-This file lists the public sources read for the 1.84 to 1.100 rounds, what
+This file lists the public sources read for the 1.84 to 1.101 rounds, what
 spectre now rotates or clears, and what is left out on purpose.
 All checks on this PC were read-only (key and folder counts only).
+
+## 1.101 round (round 31)
+
+Sources read for 1.101: the repo code (`src/agent.cpp`, `src/agent.hpp`,
+`tests.cpp`), the 1.100 agent memory and docs, and the read-only local checks
+on this PC. No new web sources this round because the work is the third round
+of the repo agent. No new spoof targets this round.
+
+What 1.101 adds to the repo agent:
+
+- Context recency: after 5 tries of the same kind + context, `agentRateFor`
+  blends the shrunk context rate with the rate over the last 5 outcomes of
+  that kind + context, so a context that starts failing drops faster. With 5
+  or fewer tries the 1.100 behavior stays.
+- Fresh-failure score penalty: `agentStreakPenalty` lowers a candidate score
+  by `1 / 1.2` when its kind or context has one fresh failure
+  (`agentScoreWithStreak`), so a just-failed action drops below a clean one
+  before the block rule kicks in. Blocked kinds are handled by the cooldown.
+- Cooldown backoff: `agentBlockCooldownSecondsFor` keeps the 6 hour cooldown
+  at 2 failures, then waits 12 hours at 3 and 24 hours from 4 failures on.
+  `agentIsBlockedAt`, `agentBlockedRemainingSeconds` and `--agent-status` use
+  the failure count.
+- Recent hit rate: `agentRecentHitRate` computes the hit rate of the last 10
+  history entries. `--agent-status` prints `recent NN% (wins/count)` and
+  `--agent-json` adds `recent_hit_rate`, `recent_hit_rate_percent`,
+  `recent_wins` and `recent_count`.
+- New actions: `sync_release_notes` fixes the release notes title version and
+  test count (or appends a `Tests` line when the count is missing);
+  `sync_sums_comment` updates the version in the `SHA256SUMS.txt` comment line
+  (or adds the standard comment when the line is missing).
+- New checks: `docs_links` (local links in `docs/*.md` and the release notes
+  resolve from the repo root or the file's folder), `release_notes_truth`
+  (title starts with `# spectre <ver>` and the test count matches the saved
+  tests), `verify_repo` (core files exist, `build.bat` and `tests.bat` compile
+  `src\agent.cpp`, `tests.bat` runs `spectre-tests.exe`, `release.yml`
+  publishes `spectre.exe` and `SHA256SUMS.txt.sig`). `version_consistency`
+  adds the `SHA256SUMS.txt` comment version and requires all 6 renders.
+- Safer observe: `agentObserve` computes `testExeStale` (the built test exe is
+  older than the newest source edit) and skips the live run when it is stale;
+  `refresh_test_results` refuses a stale exe. Observation JSON adds
+  `tests.exe_stale`, `memory.recent_hit_rate` and `memory.contexts`.
+- On this PC: ran 2 real cycles: `record_observation` (13/14 checks ok, tests 4547/4547, saved) -> `nothing to do`. Hit rate 90% (9/10), 0 blocked; exact last line `agent: nothing to do · hit rate 90% (9/10) · 0 blocked`. Observe: version 1.101, tests 4547/4547 (saved), 13/14 checks ok (failed: `consistency_report`, 5 read-only issues on this PC, codes in `.agent/consistency.json`), CI windows: success @e9c9b3a; audit report 232 entries, present 180, missing 52, realism 70/100 (mixed).
+
+Left out on purpose for 1.101:
+
+- No automatic release, tag or push from the agent.
+- No automatic spoof: the agent reads `--consistency` and `--audit` only and
+  never writes machine IDs.
+- No auto-fix for broken docs links: `docs_links` reports them, because the
+  right target is a human choice.
 
 ## 1.100 round (round 30)
 

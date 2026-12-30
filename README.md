@@ -1,8 +1,38 @@
 # spectre
 
-[![Download spectre 1.100](https://img.shields.io/badge/Download-v1.100-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.101](https://img.shields.io/badge/Download-v1.101-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.101 changes
+
+- **Repo agent round 3.** The repo agent learns faster and checks more.
+  Context rates now blend with the last 5 outcomes of that kind + context after
+  5 tries (`agentRateFor`), a fresh failure lowers the action score by
+  `1 / 1.2` (`agentStreakPenalty`), the block cooldown backs off from 6 hours
+  to 12 and then 24 hours as failures repeat (`agentBlockCooldownSecondsFor`),
+  and `--agent-status` shows the hit rate of the last 10 outcomes
+  (`agentRecentHitRate`). `--agent-json` adds `recent_hit_rate`,
+  `recent_hit_rate_percent`, `recent_wins`, `recent_count`, `tests.exe_stale`,
+  `memory.recent_hit_rate` and `memory.contexts`.
+- **New actions.** `sync_release_notes` keeps the title version and test count
+  of `docs/releases/v<version>.md` in sync with the exe and the saved test
+  results, and `sync_sums_comment` keeps the version in the `SHA256SUMS.txt`
+  comment line in sync (or adds the standard comment when it is missing).
+- **New checks.** `docs_links` verifies every local link in `docs/*.md` and the
+  release notes file resolves from the repo root or the file's folder;
+  `release_notes_truth` checks the release notes title and test count against
+  the saved tests; `verify_repo` checks the core files and the build/release
+  wiring (`build.bat` and `tests.bat` compile `src\agent.cpp`, `tests.bat` runs
+  `spectre-tests.exe`, `release.yml` publishes `spectre.exe` and
+  `SHA256SUMS.txt.sig`). `version_consistency` now also checks the
+  `SHA256SUMS.txt` comment version and requires all 6 render PNGs.
+- **Safer observe and test refresh.** `agentObserve` skips a
+  `build\spectre-tests.exe` that is older than the newest source edit
+  (`tests.exe_stale` in the JSON), and `refresh_test_results` refuses a stale
+  exe instead of saving old counts.
+- **Agent run on this PC.** Ran 2 cycles on the 1.101 checkout: `record_observation` (13/14 checks ok, tests 4547/4547, saved) and then `nothing to do`. Hit rate 90% (9/10), 0 blocked. Exact last line: `agent: nothing to do · hit rate 90% (9/10) · 0 blocked`. Observe on this PC: version 1.101, tests 4547/4547 (saved), 13/14 checks ok (failed: `consistency_report` with 5 read-only machine issues, codes in `.agent/consistency.json`), CI windows: success @e9c9b3a.
+- **Tests.** 4547 checks, 0 failures. Renders at docs/renders/spectre-1.101-*.png.
 
 ## What 1.100 changes
 
@@ -88,27 +118,34 @@
 spectre has a small self-learning agent (no LLM, rules only). It runs a loop:
 
 - **OBSERVE**: reads the repo signals: version places (including the README
-  Notes version line), README truth, docs links, checksum format, English
-  check, saved test results, memory health, dependency pins, CI state, the
-  saved cycle snapshot (`.agent/last-cycle.json`), and on this PC the
-  read-only `--consistency` and `--audit` reports. It reuses fresh saved test
-  results and only runs the test exe when the stamp is missing or stale. No
-  full build runs inside a cycle.
+  Notes version line and the `SHA256SUMS.txt` comment version), README truth,
+  docs index, local docs links (`docs_links`), release notes truth
+  (`release_notes_truth`), checksum format, English check, repo wiring
+  (`verify_repo`), saved test results, memory health, dependency pins, CI
+  state, the saved cycle snapshot (`.agent/last-cycle.json`), and on this PC
+  the read-only `--consistency` and `--audit` reports. It reuses fresh saved
+  test results and only runs the test exe when the stamp is missing or stale
+  and the exe is not older than the sources. No full build runs inside a
+  cycle.
 - **DECIDE**: ranks safe actions with rules. `score = base * (0.25 + 0.75 * rate)`
   where `rate` is the context-aware learned rate: the kind rate blends the
   Laplace rate `(wins + 1) / (wins + losses + 2)` with the last 10 outcomes of
-  that kind (recency weighting), and the kind + context rate shrinks toward
-  the kind rate with a prior of 2 tries. Both start at 0.5.
+  that kind (recency weighting), the kind + context rate shrinks toward the
+  kind rate with a prior of 2 tries and blends with the last 5 outcomes of
+  that context after 5 tries, and a fresh failure lowers the score by
+  `1 / 1.2`. Both rates start at 0.5.
 - **ACT**: applies the best non-blocked action for real (including
-  `sync_notes_version`, `compact_memory` and `record_observation`). Actions
-  are safe, idempotent and never touch the machine IDs. When the top action
-  is blocked the next ranked action is explored; a blocked action is retried
-  after a 6 hour cooldown.
+  `sync_notes_version`, `sync_release_notes`, `sync_sums_comment`,
+  `compact_memory` and `record_observation`). Actions are safe, idempotent
+  and never touch the machine IDs. When the top action is blocked the next
+  ranked action is explored; a blocked action is retried after its cooldown
+  (6 hours, 12 hours after a third failure, 24 hours cap).
 - **LEARN**: saves every decision and its outcome in `agent-memory.json`
   (history capped at the 200 newest entries, `contexts` per kind + context,
   `fail_streak` that resets on a win). An action that fails twice in a row
   for the same kind + context is added to `blocked` and skipped until its
-  cooldown passes; a success clears the block. Hit rate = wins / tries.
+  cooldown passes; a success clears the block. Hit rate = wins / tries; the
+  status also shows the hit rate of the last 10 outcomes.
 
 Commands:
 
@@ -1682,15 +1719,16 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.100** (repo agent round 2: context-aware and recency-weighted rates, failure streaks, 6 hour cooldown retries, confidence in status, new actions `sync_notes_version`, `compact_memory`, `record_observation`, faster observe). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.101** (repo agent round 3: context recency, fresh-failure score penalty, 6/12/24 hour cooldown backoff, recent-10 hit rate in status, new actions `sync_release_notes` and `sync_sums_comment`, new checks `docs_links`, `release_notes_truth`, `verify_repo`, stale test exe guard). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 0/1/2/3/4/11/17), the validator,
   audit helpers, the HTML report, the auto-rotate task XML, the restore preview, the system
   volume guard, the CHID count parser, the hostname shape, UUID v4/v5 shape and vectors, MAC OUI
   helpers, CHID derivation, serial/product-id generators, hex encoding, and the repo agent
-  (rate math, context and recency rates, confidence, failure streaks, cooldown retries,
-  blocking and unblocking, memory JSON, fixture cycles, every action).
+  (rate math, context and recency rates, confidence, failure streaks, cooldown backoff,
+  streak penalty, recent hit rate, blocking and unblocking, memory JSON, fixture cycles,
+  every action, release notes and checksum comment sync, docs links, repo wiring).
   They do not touch the registry or the real `%ProgramData%\Spectre` folder: file-path tests run
   against a throwaway `SPECTRE_DATA_DIR` under `%TEMP%`.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
 - Release assets are built by `.github/workflows/release.yml` on every `v*` tag: `spectre.exe`, `SHA256SUMS.txt` and the signed `SHA256SUMS.txt.sig`. The root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe`).
-- Test count: `build\spectre-tests.exe` prints `4444 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `4547 checks, 0 failures`.

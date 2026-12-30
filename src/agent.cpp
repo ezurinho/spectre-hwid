@@ -122,6 +122,24 @@ std::vector<std::string> listDir(const std::string& dir, const std::string& suff
     return out;
 }
 
+// 1.101: newest modification time across tests.cpp and src/*.cpp / *.hpp.
+bool newestSourceTime(const std::string& root, std::filesystem::file_time_type& newest)
+{
+    bool have = false;
+    auto consider = [&](const std::string& path) {
+        std::filesystem::file_time_type t{};
+        if (!fileTime(path, t)) return;
+        if (!have || t > newest) {
+            newest = t;
+            have = true;
+        }
+    };
+    consider(joinPath(root, "tests.cpp"));
+    for (const std::string& name : listDir(joinPath(root, "src"), ".cpp")) consider(joinPath(root, "src\\" + name));
+    for (const std::string& name : listDir(joinPath(root, "src"), ".hpp")) consider(joinPath(root, "src\\" + name));
+    return have;
+}
+
 std::vector<std::string> splitLines(const std::string& text)
 {
     std::vector<std::string> out;
@@ -210,6 +228,17 @@ std::string versionAfterMarker(const std::string& text, const std::string& marke
     const size_t pos = text.find(marker);
     if (pos == std::string::npos) return {};
     return versionAt(text, pos + marker.size());
+}
+
+// 1.101: the Notes version line starts with "- Version: **"; history sections
+// can mention the same text inside backticks, so only a line start counts.
+std::string notesVersionFromReadme(const std::string& readme)
+{
+    for (const std::string& line : splitLines(readme)) {
+        const std::string t = trimText(line);
+        if (startsWith(t, "- Version: **")) return versionAfterMarker(t, "- Version: **");
+    }
+    return {};
 }
 
 std::string replaceVersionAfter(const std::string& line, const std::string& marker, const std::string& version)
@@ -343,7 +372,10 @@ std::string extractSumsCommentVersion(const std::string& sums)
         const std::string t = trimText(line);
         if (t.empty() || t[0] != '#') continue;
         const size_t pos = t.find(" v");
-        if (pos != std::string::npos) return versionAt(t, pos + 1);
+        if (pos == std::string::npos) continue;
+        // 1.101: skip comment lines that do not name a version token.
+        const std::string v = versionAt(t, pos + 1);
+        if (!v.empty()) return v;
     }
     return {};
 }
@@ -363,6 +395,52 @@ std::vector<std::string> unlinkedDocs(const std::string& root, const std::string
         if (readme.find("docs/" + name) != std::string::npos) continue;
         if (readme.find(name) != std::string::npos) continue;
         out.push_back("docs/" + name);
+    }
+    return out;
+}
+
+// 1.101: collapses "." and ".." segments so doc links can be checked from the repo root.
+std::string collapseRelPath(const std::string& path)
+{
+    std::vector<std::string> parts;
+    std::string cur;
+    auto flush = [&]() {
+        if (cur.empty() || cur == ".") {
+            cur.clear();
+            return;
+        }
+        if (cur == "..") {
+            if (!parts.empty()) parts.pop_back();
+        } else {
+            parts.push_back(cur);
+        }
+        cur.clear();
+    };
+    for (char c : path) {
+        if (c == '/' || c == '\\') flush();
+        else cur += c;
+    }
+    flush();
+    return joinList(parts, "/");
+}
+
+// 1.101: local links in one markdown file that do not resolve from the repo root
+// or from the file's own folder.
+std::vector<std::string> brokenDocLinks(const std::string& root, const std::string& rel, const std::string& text)
+{
+    std::vector<std::string> out;
+    const std::string folder = parentDir(rel);
+    for (const std::string& target : extractLocalLinks(text)) {
+        const std::string fromRoot = collapseRelPath(target);
+        if (!fromRoot.empty() && (fileExists(joinPath(root, normalizeSlashes(fromRoot)))
+            || dirExists(joinPath(root, normalizeSlashes(fromRoot))))) continue;
+        bool ok = false;
+        if (!folder.empty() && folder != ".") {
+            const std::string fromDoc = collapseRelPath(folder + "/" + target);
+            if (!fromDoc.empty() && (fileExists(joinPath(root, normalizeSlashes(fromDoc)))
+                || dirExists(joinPath(root, normalizeSlashes(fromDoc))))) ok = true;
+        }
+        if (!ok) out.push_back(rel + ": " + target);
     }
     return out;
 }
@@ -936,13 +1014,15 @@ AgentActResult actAddReadmeAgentSection(const std::string& root, bool dryRun)
         "- OBSERVE: reads the repo signals: version places, README truth, docs, checksums, English check,\n"
         "  saved tests, memory health, and (on this PC) the read-only `--consistency` and `--audit` reports.\n"
         "- DECIDE: ranks safe actions with rules. Each score is `base * (0.25 + 0.75 * rate)`, where\n"
-        "  `rate = (wins + 1) / (wins + losses + 2)` is the learned success rate of that action kind.\n"
-        "- ACT: applies the best action for real (fix the README badge, write release notes, sync a docs\n"
-        "  title, update the README test count, fix checksum format, repair memory, save test results,\n"
-        "  save a consistency snapshot, record the audit score). Actions are safe, idempotent and never\n"
-        "  touch the machine IDs.\n"
+        "  `rate` blends the kind Laplace rate with the last 10 outcomes and the kind + context rate\n"
+        "  shrinks toward it. A fresh failure lowers the score.\n"
+        "- ACT: applies the best action for real (fix the README badge, write or sync release notes, sync\n"
+        "  docs titles, README counts, README Notes and the SHA256SUMS.txt comment, fix checksum format,\n"
+        "  repair or compact memory, save test results, save a consistency snapshot, record the audit\n"
+        "  score, record the cycle observation). Actions are safe, idempotent and never touch the machine IDs.\n"
         "- LEARN: saves every decision and its outcome in `agent-memory.json`. An action that fails twice\n"
-        "  for the same context is blocked and skipped; a success clears the block. Hit rate = wins / tries.\n"
+        "  for the same context is blocked with a 6 hour cooldown that doubles to 24 hours on more\n"
+        "  failures; a success clears the block. Hit rate = wins / tries.\n"
         "\n"
         "Commands:\n"
         "\n"
@@ -1042,6 +1122,11 @@ AgentActResult actRefreshTestResults(const std::string& root, bool dryRun)
 {
     const std::string exe = joinPath(root, "build\\spectre-tests.exe");
     if (!fileExists(exe)) return { false, false, "build\\spectre-tests.exe not found - run tests.bat first" };
+    // 1.101: an exe built before the last source edit would report old counts.
+    std::filesystem::file_time_type exeTime{};
+    std::filesystem::file_time_type newest{};
+    if (fileTime(exe, exeTime) && newestSourceTime(root, newest) && newest > exeTime + std::chrono::seconds(2))
+        return { false, false, "build\\spectre-tests.exe is older than the sources - run tests.bat first" };
     if (dryRun) return { true, true, "would run build\\spectre-tests.exe and save .agent/test-results.json" };
     std::string out;
     DWORD code = 1;
@@ -1144,7 +1229,8 @@ AgentActResult actSyncNotesVersion(const std::string& root, const std::string& v
     bool found = false;
     bool changed = false;
     for (std::string& line : lines) {
-        if (line.find("- Version: **") == std::string::npos) continue;
+        // 1.101: skip history text that only mentions the Notes line inline.
+        if (!startsWith(trimText(line), "- Version: **")) continue;
         found = true;
         const std::string fixed = replaceVersionAfter(line, "- Version: **", ver);
         if (fixed != line) {
@@ -1164,6 +1250,96 @@ AgentActResult actSyncNotesVersion(const std::string& root, const std::string& v
     std::string err;
     if (!writeFileAtomic(path, out, err)) return { false, false, err };
     return { true, true, "README Notes version set to " + ver };
+}
+
+// 1.101: keep the release notes title and test count in sync with the exe and
+// the saved test results.
+AgentActResult actSyncReleaseNotes(const std::string& root, const std::string& ver, bool dryRun)
+{
+    const std::string rel = "docs/releases/v" + ver + ".md";
+    const std::string path = joinPath(root, normalizeSlashes(rel));
+    std::string text;
+    if (!readTextFile(path, text)) return { false, false, rel + " not found" };
+    int total = 0;
+    int failed = 0;
+    bool haveStamp = false;
+    {
+        nlohmann::json stamp;
+        if (readJsonObject(joinPath(root, ".agent\\test-results.json"), stamp)) {
+            try {
+                total = stamp.value("total", 0);
+                failed = stamp.value("failed", 0);
+                haveStamp = total > 0;
+            } catch (...) {
+                haveStamp = false;
+            }
+        }
+    }
+    std::string out = text;
+    bool changed = false;
+    const std::string first = firstLineOf(out);
+    if (first.find("# spectre " + ver) != 0) {
+        std::string newFirst;
+        if (first.find("# spectre ") == 0) newFirst = replaceVersionAfter(first, "# spectre ", ver);
+        else newFirst = "# spectre " + ver + " - release notes";
+        out.replace(0, first.size(), newFirst);
+        changed = true;
+    }
+    if (haveStamp) {
+        int c = 0, f = 0;
+        if (findTestCounts(out, c, f)) {
+            if (c != total || f != failed) {
+                out = replaceTestCounts(out, total, failed);
+                changed = true;
+            }
+        } else {
+            if (!out.empty() && out.back() != '\n') out += "\n";
+            out += "- **Tests.** " + std::to_string(total) + " checks, " + std::to_string(failed) + " failures.\n";
+            changed = true;
+        }
+    }
+    if (!changed) return { true, false, rel + " already matches v" + ver + " and saved tests" };
+    if (dryRun) return { true, true, "would sync " + rel + " title and test count" };
+    std::string err;
+    if (!writeFileAtomic(path, out, err)) return { false, false, err };
+    return { true, true, rel + " title and test count synced to v" + ver };
+}
+
+// 1.101: keep the version in the SHA256SUMS.txt comment line in sync.
+AgentActResult actSyncSumsComment(const std::string& root, const std::string& ver, bool dryRun)
+{
+    const std::string path = joinPath(root, "SHA256SUMS.txt");
+    std::string text;
+    if (!readTextFile(path, text)) return { false, false, "SHA256SUMS.txt not found" };
+    std::vector<std::string> lines = splitLines(text);
+    if (!lines.empty() && lines.back().empty()) lines.pop_back();
+    bool found = false;
+    bool changed = false;
+    for (std::string& line : lines) {
+        const std::string t = trimText(line);
+        if (t.empty() || t[0] != '#') continue;
+        const size_t pos = t.find(" v");
+        if (pos == std::string::npos) continue;
+        if (versionAt(t, pos + 1).empty()) continue;
+        found = true;
+        const std::string fixed = replaceVersionAfter(line, " v", ver);
+        if (fixed != line) {
+            line = fixed;
+            changed = true;
+        }
+        break;
+    }
+    if (!found) {
+        lines.insert(lines.begin(), "# Release asset checksums are generated at release time; this file mirrors the v" + ver + " assets.");
+        changed = true;
+    }
+    if (!changed) return { true, false, "SHA256SUMS.txt comment already says v" + ver };
+    if (dryRun) return { true, true, "would set the SHA256SUMS.txt comment to v" + ver };
+    std::string out;
+    for (const std::string& line : lines) out += line + "\n";
+    std::string err;
+    if (!writeFileAtomic(path, out, err)) return { false, false, err };
+    return { true, true, "SHA256SUMS.txt comment set to v" + ver };
 }
 
 // 1.100: memory health. Archive the oldest history entries and keep the newest 100.
@@ -1288,7 +1464,57 @@ double agentRateFor(const AgentMemory& memory, const std::string& kind, const st
     if (it == memory.contexts.end() || it->second.tries <= 0) return kindRate;
     // 1.100: shrink the context rate toward the kind rate with a prior of 2 tries.
     const double prior = 2.0;
-    return (static_cast<double>(it->second.wins) + prior * kindRate) / (static_cast<double>(it->second.tries) + prior);
+    const double base = (static_cast<double>(it->second.wins) + prior * kindRate) / (static_cast<double>(it->second.tries) + prior);
+    if (it->second.tries <= 5) return base;
+    // 1.101: context recency: after 5 tries, blend with the last 5 outcomes of this context.
+    int recentWins = 0;
+    int recentCount = 0;
+    for (auto h = memory.history.rbegin(); h != memory.history.rend() && recentCount < 5; ++h) {
+        if (h->kind != kind || h->context != context) continue;
+        ++recentCount;
+        if (h->ok) ++recentWins;
+    }
+    if (recentCount == 0) return base;
+    const double recent = static_cast<double>(recentWins + 1) / static_cast<double>(recentCount + 2);
+    return 0.5 * (base + recent);
+}
+
+double agentStreakPenalty(int failStreak)
+{
+    // 1.101: only a single fresh failure (streak 1) lowers the score; from 2
+    // failures on the block and cooldown rules take over.
+    if (failStreak == 1) return 1.0 / 1.2;
+    return 1.0;
+}
+
+double agentScoreWithStreak(double base, double rate, int failStreak)
+{
+    return agentScore(base, rate) * agentStreakPenalty(failStreak);
+}
+
+double agentRecentHitRate(const AgentMemory& memory, int window)
+{
+    if (window <= 0) return 0.0;
+    int wins = 0;
+    int count = 0;
+    for (auto h = memory.history.rbegin(); h != memory.history.rend() && count < window; ++h) {
+        ++count;
+        if (h->ok) ++wins;
+    }
+    return count > 0 ? static_cast<double>(wins) / static_cast<double>(count) : 0.0;
+}
+
+std::vector<std::string> agentExpectedRenderNames(const std::string& version)
+{
+    const std::string base = "spectre-" + version + "-";
+    return {
+        base + "1440x900-simple.png",
+        base + "1920x1080-advanced.png",
+        base + "390x844-simple.png",
+        base + "390x844-advanced.png",
+        base + "1440x900-simple-rgb2.png",
+        base + "1440x900-simple-accent.png",
+    };
 }
 
 double agentConfidence(int tries)
@@ -1348,6 +1574,20 @@ long long agentBlockCooldownSeconds()
     return 6 * 3600;
 }
 
+long long agentBlockCooldownSecondsFor(int failures)
+{
+    // 1.101: exponential backoff: 6 hours at 2 failures, 12 at 3, 24 cap.
+    const long long base = agentBlockCooldownSeconds();
+    if (failures <= 2) return base;
+    const long long cap = 24 * 3600;
+    long long cooldown = base;
+    for (int i = 2; i < failures; ++i) {
+        cooldown *= 2;
+        if (cooldown >= cap) return cap;
+    }
+    return cooldown > cap ? cap : cooldown;
+}
+
 bool agentIsBlockedAt(const AgentMemory& memory, const std::string& kind, const std::string& context, long long nowEpoch)
 {
     const AgentBlocked* found = nullptr;
@@ -1362,7 +1602,7 @@ bool agentIsBlockedAt(const AgentMemory& memory, const std::string& kind, const 
     const long long since = agentEpochFromIso(found->since);
     if (since <= 0) return true;
     if (nowEpoch < since) return true;
-    return nowEpoch - since < agentBlockCooldownSeconds();
+    return nowEpoch - since < agentBlockCooldownSecondsFor(found->failures);
 }
 
 long long agentBlockedRemainingSeconds(const AgentMemory& memory, const std::string& kind, const std::string& context, long long nowEpoch)
@@ -1375,7 +1615,7 @@ long long agentBlockedRemainingSeconds(const AgentMemory& memory, const std::str
         }
     }
     if (!found) return 0;
-    const long long cooldown = agentBlockCooldownSeconds();
+    const long long cooldown = agentBlockCooldownSecondsFor(found->failures);
     if (nowEpoch <= 0) return cooldown;
     const long long since = agentEpochFromIso(found->since);
     if (since <= 0) return cooldown;
@@ -1387,8 +1627,14 @@ long long agentBlockedRemainingSeconds(const AgentMemory& memory, const std::str
 
 bool agentShouldRunLiveTests(const AgentOptions& options, bool stampOk, bool stampStale)
 {
+    return agentShouldRunLiveTests(options, stampOk, stampStale, true);
+}
+
+bool agentShouldRunLiveTests(const AgentOptions& options, bool stampOk, bool stampStale, bool exeFresh)
+{
     if (!options.runTests) return false;
-    if (options.forceTests) return true;
+    if (options.forceTests) return exeFresh;
+    if (!exeFresh) return false;
     return !stampOk || stampStale;
 }
 
@@ -1448,6 +1694,12 @@ AgentMemorySummary agentSummarize(const AgentMemory& memory)
     s.contexts = memory.contexts;
     s.blocked = memory.blocked;
     s.blockedCount = static_cast<int>(memory.blocked.size());
+    // 1.101: hit rate over the last 10 outcomes, so the status shows the trend.
+    for (auto h = memory.history.rbegin(); h != memory.history.rend() && s.recentCount < 10; ++h) {
+        ++s.recentCount;
+        if (h->ok) ++s.recentWins;
+    }
+    s.recentHitRate = s.recentCount > 0 ? static_cast<double>(s.recentWins) / static_cast<double>(s.recentCount) : 0.0;
     if (!memory.history.empty()) {
         s.hasLast = true;
         s.last = memory.history.back();
@@ -1789,15 +2041,25 @@ AgentObservation agentObserve(const AgentOptions& options)
     readTextFile(joinPath(root, "README.md"), readme);
     obs.readmeBadgeVersion = versionAfterMarker(readme, "Download-v");
     obs.readmeAltVersion = versionAfterMarker(readme, "![Download spectre ");
-    obs.readmeNotesVersion = versionAfterMarker(readme, "- Version: **"); // 1.100
+    obs.readmeNotesVersion = notesVersionFromReadme(readme); // 1.100, 1.101 line-start match
     obs.readmeHasCurrentSection = readmeHasHeading(readme, "## What " + ver + " changes");
     obs.readmeHasAgentSection = readmeHasHeading(readme, "## Repo agent");
 
     // version places
     const std::string releaseNotesRel = "docs/releases/v" + ver + ".md";
     obs.releaseNotesExists = fileExists(joinPath(root, normalizeSlashes(releaseNotesRel)));
-    for (const std::string& name : listDir(joinPath(root, "docs\\renders"), ".png")) {
-        if (startsWith(name, "spectre-" + ver + "-")) ++obs.rendersForVersion;
+    if (obs.releaseNotesExists) {
+        std::string notes;
+        if (readTextFile(joinPath(root, normalizeSlashes(releaseNotesRel)), notes)) {
+            obs.releaseNotesTitleOk = startsWith(firstLineOf(notes), "# spectre " + ver);
+            obs.releaseNotesTestLine = findTestCounts(notes, obs.releaseNotesTestChecks, obs.releaseNotesTestFailures);
+        }
+    }
+    const std::vector<std::string> expectedRenders = agentExpectedRenderNames(ver);
+    obs.rendersExpected = static_cast<int>(expectedRenders.size());
+    const std::vector<std::string> haveRenders = listDir(joinPath(root, "docs\\renders"), ".png");
+    for (const std::string& name : expectedRenders) {
+        if (std::find(haveRenders.begin(), haveRenders.end(), name) != haveRenders.end()) ++obs.rendersForVersion;
     }
     {
         std::string text;
@@ -1837,14 +2099,24 @@ AgentObservation agentObserve(const AgentOptions& options)
         else ++places;
         if (!obs.releaseNotesExists) problems.push_back(releaseNotesRel + " is missing");
         else ++places;
-        if (obs.rendersForVersion == 0) problems.push_back("no docs/renders/spectre-" + ver + "-*.png files");
-        else ++places;
+        if (obs.rendersForVersion < obs.rendersExpected) {
+            std::vector<std::string> missing;
+            for (const std::string& name : expectedRenders) {
+                if (std::find(haveRenders.begin(), haveRenders.end(), name) == haveRenders.end()) missing.push_back(name);
+            }
+            problems.push_back("missing renders: " + joinList(missing, ", "));
+        } else ++places;
         if (obs.featureComparisonVersion.empty()) problems.push_back("docs/FEATURE-COMPARISON.md title has no version");
         else { ++places; if (obs.featureComparisonVersion != ver) problems.push_back("FEATURE-COMPARISON title says " + obs.featureComparisonVersion); }
         if (obs.traceResearchVersion.empty()) problems.push_back("docs/TRACE-RESEARCH.md title has no version");
         else { ++places; if (obs.traceResearchVersion != ver) problems.push_back("TRACE-RESEARCH title says " + obs.traceResearchVersion); }
         if (obs.readmeNotesVersion.empty()) problems.push_back("README Notes has no Version line");
         else { ++places; if (obs.readmeNotesVersion != ver) problems.push_back("README Notes says " + obs.readmeNotesVersion); }
+        // 1.101: the SHA256SUMS.txt comment line also names the release version.
+        if (obs.sumsExists) {
+            if (obs.sumsCommentVersion.empty()) problems.push_back("SHA256SUMS.txt has no version comment");
+            else { ++places; if (obs.sumsCommentVersion != ver) problems.push_back("SHA256SUMS.txt comment says " + obs.sumsCommentVersion); }
+        }
         obs.checks.push_back({ "version_consistency", problems.empty(),
             problems.empty() ? ("all " + std::to_string(places) + " places say " + ver) : joinList(problems, "; ") });
     }
@@ -1853,6 +2125,25 @@ AgentObservation agentObserve(const AgentOptions& options)
     obs.unlinkedDocs = unlinkedDocs(root, readme);
     obs.checks.push_back({ "docs_index", obs.unlinkedDocs.empty(),
         obs.unlinkedDocs.empty() ? "every docs/*.md is linked from README.md" : ("not linked from README.md: " + joinList(obs.unlinkedDocs, ", ")) });
+
+    // 1.101: local links in docs/*.md and the release notes file must resolve.
+    {
+        std::vector<std::string> broken;
+        for (const std::string& name : listDir(joinPath(root, "docs"), ".md")) {
+            std::string text;
+            if (!readTextFile(joinPath(root, "docs\\" + name), text)) continue;
+            for (const std::string& b : brokenDocLinks(root, "docs/" + name, text)) broken.push_back(b);
+        }
+        if (obs.releaseNotesExists) {
+            std::string text;
+            if (readTextFile(joinPath(root, normalizeSlashes(releaseNotesRel)), text)) {
+                for (const std::string& b : brokenDocLinks(root, releaseNotesRel, text)) broken.push_back(b);
+            }
+        }
+        obs.docsBrokenLinks = broken;
+        obs.checks.push_back({ "docs_links", broken.empty(),
+            broken.empty() ? "local links in docs resolve" : ("broken docs links: " + joinList(broken, "; ")) });
+    }
 
     // README links + test count line
     {
@@ -1893,30 +2184,29 @@ AgentObservation agentObserve(const AgentOptions& options)
             }
         }
         obs.testStampExists = stampOk;
+        std::filesystem::file_time_type newestSource{};
+        const bool haveNewestSource = newestSourceTime(root, newestSource);
+        std::filesystem::file_time_type exeTime{};
+        const bool haveExeTime = fileTime(joinPath(root, "build\\spectre-tests.exe"), exeTime);
+        // 1.101: an exe built before the newest source edit reports old results.
+        obs.testExeStale = haveNewestSource && haveExeTime && newestSource > exeTime + std::chrono::seconds(2);
         if (stampOk) {
             std::filesystem::file_time_type stampTime{};
             const bool haveStampTime = fileTime(joinPath(root, ".agent\\test-results.json"), stampTime);
-            std::filesystem::file_time_type newest{};
-            bool haveNewest = false;
-            auto consider = [&](const std::string& path) {
-                std::filesystem::file_time_type t{};
-                if (!fileTime(path, t)) return;
-                if (!haveNewest || t > newest) {
-                    newest = t;
-                    haveNewest = true;
-                }
-            };
-            consider(joinPath(root, "tests.cpp"));
-            consider(joinPath(root, "build\\spectre-tests.exe"));
-            for (const std::string& name : listDir(joinPath(root, "src"), ".cpp")) consider(joinPath(root, "src\\" + name));
-            for (const std::string& name : listDir(joinPath(root, "src"), ".hpp")) consider(joinPath(root, "src\\" + name));
+            std::filesystem::file_time_type newest = newestSource;
+            bool haveNewest = haveNewestSource;
+            if (haveExeTime && (!haveNewest || exeTime > newest)) {
+                newest = exeTime;
+                haveNewest = true;
+            }
             if (haveStampTime && haveNewest && newest > stampTime + std::chrono::seconds(2)) obs.testStampStale = true;
         }
     }
 
     // live tests (light: runs the built test exe only when the saved results are
-    // missing or stale; 1.100 reuses a fresh stamp so observe stays fast)
-    if (agentShouldRunLiveTests(options, stampOk, obs.testStampStale)) {
+    // missing or stale; 1.100 reuses a fresh stamp so observe stays fast; 1.101
+    // skips an exe that is older than the sources)
+    if (agentShouldRunLiveTests(options, stampOk, obs.testStampStale, !obs.testExeStale)) {
         const std::string testExe = joinPath(root, "build\\spectre-tests.exe");
         if (fileExists(testExe)) {
             std::string out;
@@ -1969,6 +2259,28 @@ AgentObservation agentObserve(const AgentOptions& options)
                 : joinList(problems, "; ") });
     }
 
+    // 1.101: release notes truth: title version and test count match the repo.
+    {
+        std::vector<std::string> problems;
+        if (!obs.releaseNotesExists) problems.push_back(releaseNotesRel + " is missing");
+        else {
+            if (!obs.releaseNotesTitleOk) problems.push_back("title does not start with '# spectre " + ver + "'");
+            if (stampOk) {
+                if (!obs.releaseNotesTestLine) problems.push_back("no test count in " + releaseNotesRel);
+                else if (obs.releaseNotesTestChecks != stampTotal || obs.releaseNotesTestFailures != stampFailed) {
+                    obs.releaseNotesTestMismatch = true;
+                    problems.push_back("release notes say " + std::to_string(obs.releaseNotesTestChecks) + " checks, "
+                        + std::to_string(obs.releaseNotesTestFailures) + " failures; saved tests say " + std::to_string(stampTotal)
+                        + " checks, " + std::to_string(stampFailed) + " failures");
+                }
+            }
+        }
+        obs.checks.push_back({ "release_notes_truth", problems.empty(),
+            problems.empty()
+                ? ("title and test count match v" + ver + (stampOk ? " and saved tests (" + std::to_string(stampTotal) + ")" : std::string()))
+                : joinList(problems, "; ") });
+    }
+
     // English check
     scanEnglishRepo(root, obs.englishFiles, obs.englishHits, obs.englishSamples);
     obs.checks.push_back({ "english_check", obs.englishHits == 0,
@@ -1990,6 +2302,31 @@ AgentObservation agentObserve(const AgentOptions& options)
                 : joinList(problems, "; ") });
     }
 
+    // 1.101: verify_repo: core files and the build/release wiring stay connected.
+    {
+        std::vector<std::string> problems;
+        if (!startsWith(readme, "# spectre")) problems.push_back("README title is not '# spectre'");
+        const char* core[] = {
+            "tests.cpp", "build.bat", "tests.bat", "src\\agent.cpp", "src\\agent.hpp",
+            "src\\selfupdate.cpp", "tools\\sign-update.mjs", ".github\\workflows\\release.yml"
+        };
+        for (const char* rel : core) {
+            if (!fileExists(joinPath(root, rel))) problems.push_back(std::string(rel) + " is missing");
+        }
+        auto requireText = [&](const char* rel, const char* needle, const std::string& label) {
+            std::string text;
+            if (!readTextFile(joinPath(root, rel), text)) return;
+            if (text.find(needle) == std::string::npos) problems.push_back(label);
+        };
+        requireText("build.bat", "src\\agent.cpp", "build.bat does not compile src\\agent.cpp");
+        requireText("tests.bat", "src\\agent.cpp", "tests.bat does not compile src\\agent.cpp");
+        requireText("tests.bat", "spectre-tests.exe", "tests.bat does not run spectre-tests.exe");
+        requireText(".github\\workflows\\release.yml", "spectre.exe", "release.yml does not publish spectre.exe");
+        requireText(".github\\workflows\\release.yml", "SHA256SUMS.txt.sig", "release.yml does not publish SHA256SUMS.txt.sig");
+        obs.checks.push_back({ "verify_repo", problems.empty(),
+            problems.empty() ? "core files and build/release wiring ok" : joinList(problems, "; ") });
+    }
+
     // memory
     AgentMemory memory;
     std::string memErr;
@@ -2009,6 +2346,8 @@ AgentObservation agentObserve(const AgentOptions& options)
         obs.memoryHistoryCount = static_cast<int>(memory.history.size());
         obs.memoryBlockedCount = static_cast<int>(memory.blocked.size());
         obs.memoryHitRate = msum.hitRate;
+        obs.memoryContextCount = static_cast<int>(memory.contexts.size()); // 1.101
+        obs.memoryRecentHitRate = msum.recentHitRate; // 1.101
         obs.memoryHealthOk = obs.memoryHistoryCount <= 150 && obs.memoryBlockedCount <= 20;
         obs.checks.push_back({ "memory_health", obs.memoryHealthOk,
             std::to_string(memory.stats.size()) + " kinds, " + std::to_string(obs.memoryHistoryCount) + " history, "
@@ -2164,7 +2503,13 @@ std::vector<AgentCandidate> agentDecide(const AgentObservation& obs, const Agent
         c.title = title;
         c.reason = reason;
         c.base = base;
-        c.score = agentScore(base, agentRateFor(memory, kind, context)); // 1.100: context-aware rate
+        // 1.100: context-aware rate. 1.101: a fresh failure lowers the score.
+        int streak = 0;
+        const auto sit = memory.stats.find(kind);
+        if (sit != memory.stats.end()) streak = std::max(streak, sit->second.failStreak);
+        const auto cit = memory.contexts.find(agentContextKey(kind, context));
+        if (cit != memory.contexts.end()) streak = std::max(streak, cit->second.failStreak);
+        c.score = agentScoreWithStreak(base, agentRateFor(memory, kind, context), streak);
         c.expected = expected;
         out.push_back(c);
     };
@@ -2181,6 +2526,15 @@ std::vector<AgentCandidate> agentDecide(const AgentObservation& obs, const Agent
     if (!obs.releaseNotesExists) {
         add("create_release_notes", "docs/releases/v" + ver + ".md", "Write release notes for v" + ver,
             "docs/releases/v" + ver + ".md is missing", 0.80, "docs/releases/v" + ver + ".md created");
+    }
+    if (obs.releaseNotesExists && (!obs.releaseNotesTitleOk || obs.releaseNotesTestMismatch
+        || (obs.testStampExists && !obs.releaseNotesTestLine))) {
+        std::string why;
+        if (!obs.releaseNotesTitleOk) why = "release notes title does not start with '# spectre " + ver + "'";
+        else if (!obs.releaseNotesTestLine) why = "release notes have no test count";
+        else why = "release notes test count does not match .agent/test-results.json";
+        add("sync_release_notes", "docs/releases/v" + ver + ".md", "Sync release notes for v" + ver,
+            why, 0.68, "release notes title and test count match");
     }
     if (!obs.featureComparisonVersion.empty() && obs.featureComparisonVersion != ver) {
         add("sync_docs_version", "docs/FEATURE-COMPARISON.md", "Sync FEATURE-COMPARISON title to " + ver,
@@ -2210,6 +2564,12 @@ std::vector<AgentCandidate> agentDecide(const AgentObservation& obs, const Agent
     if (obs.sumsExists && !obs.sumsFormatOk) {
         add("fix_checksums_format", "SHA256SUMS.txt", "Fix SHA256SUMS.txt format",
             "no lowercase '<64 hex> *spectre.exe' line", 0.65, "valid checksum line");
+    }
+    if (obs.sumsExists && obs.sumsCommentVersion != ver) {
+        add("sync_sums_comment", "SHA256SUMS.txt", "Sync SHA256SUMS.txt comment to v" + ver,
+            obs.sumsCommentVersion.empty() ? "SHA256SUMS.txt has no version comment"
+                : "comment says " + obs.sumsCommentVersion + ", the exe is " + ver,
+            0.62, "SHA256SUMS.txt comment says v" + ver);
     }
     if (!obs.testStampExists || obs.testStampStale) {
         add("refresh_test_results", ".agent/test-results.json", "Refresh saved test results",
@@ -2267,6 +2627,8 @@ AgentActResult agentAct(const AgentCandidate& candidate, const AgentOptions& opt
     if (candidate.kind == "sync_docs_version") return actSyncDocsVersion(root, candidate.context, ver, dry);
     if (candidate.kind == "sync_readme_tests") return actSyncReadmeTests(root, ver, dry);
     if (candidate.kind == "sync_notes_version") return actSyncNotesVersion(root, ver, dry);
+    if (candidate.kind == "sync_release_notes") return actSyncReleaseNotes(root, ver, dry);
+    if (candidate.kind == "sync_sums_comment") return actSyncSumsComment(root, ver, dry);
     if (candidate.kind == "add_readme_agent_section") return actAddReadmeAgentSection(root, dry);
     if (candidate.kind == "add_docs_index") return actAddDocsIndex(root, dry);
     if (candidate.kind == "fix_checksums_format") return actFixChecksumsFormat(root, dry);
@@ -2410,6 +2772,7 @@ std::string agentObservationJson(const AgentObservation& obs)
     tests["skipped"] = obs.tests.skipped;
     tests["command"] = obs.tests.command;
     tests["source"] = obs.testsSource;
+    tests["exe_stale"] = obs.testExeStale; // 1.101
     j["tests"] = tests;
     nlohmann::ordered_json checks = nlohmann::ordered_json::array();
     for (const AgentCheck& c : obs.checks) {
@@ -2432,6 +2795,8 @@ std::string agentObservationJson(const AgentObservation& obs)
     mem["history"] = obs.memoryHistoryCount;
     mem["blocked"] = obs.memoryBlockedCount;
     mem["hit_rate"] = obs.memoryHitRate;
+    mem["recent_hit_rate"] = obs.memoryRecentHitRate; // 1.101
+    mem["contexts"] = obs.memoryContextCount; // 1.101
     j["memory"] = mem;
     j["timestamp"] = obs.timestamp;
     j["repo"] = obs.repoRoot;
@@ -2465,6 +2830,9 @@ static nlohmann::ordered_json memoryJson(const AgentMemorySummary& summary)
     j["hit_rate"] = summary.hitRate;
     j["wins"] = summary.wins;
     j["tries"] = summary.tries;
+    j["recent_hit_rate"] = summary.recentHitRate; // 1.101
+    j["recent_wins"] = summary.recentWins;
+    j["recent_count"] = summary.recentCount;
     nlohmann::ordered_json perKind = nlohmann::ordered_json::object();
     for (const auto& entry : summary.perKind) {
         nlohmann::ordered_json s;
@@ -2549,6 +2917,10 @@ std::string agentStatusJson(const AgentMemorySummary& summary, const AgentMemory
     j["hit_rate_percent"] = agentHitRatePercent(summary.wins, summary.tries);
     j["wins"] = summary.wins;
     j["tries"] = summary.tries;
+    j["recent_hit_rate"] = summary.recentHitRate; // 1.101
+    j["recent_hit_rate_percent"] = agentHitRatePercent(summary.recentWins, summary.recentCount);
+    j["recent_wins"] = summary.recentWins;
+    j["recent_count"] = summary.recentCount;
     j["blocked_count"] = summary.blockedCount;
     const nlohmann::ordered_json memJ = memoryJson(summary);
     j["per_kind"] = memJ["per_kind"];
@@ -2628,8 +3000,9 @@ std::string agentStatusText(const AgentMemorySummary& summary, const AgentMemory
     if (!summary.loaded) out += " (" + (summary.error.empty() ? std::string("not loaded") : summary.error) + ")";
     out += "\n";
     out += "[agent] hit rate " + agentHitRatePercent(summary.wins, summary.tries) + " (" + std::to_string(summary.wins) + "/"
-        + std::to_string(summary.tries) + "), " + std::to_string(summary.perKind.size()) + " kinds, "
-        + std::to_string(summary.blockedCount) + " blocked\n";
+        + std::to_string(summary.tries) + "), recent " + agentHitRatePercent(summary.recentWins, summary.recentCount)
+        + " (" + std::to_string(summary.recentWins) + "/" + std::to_string(summary.recentCount) + "), "
+        + std::to_string(summary.perKind.size()) + " kinds, " + std::to_string(summary.blockedCount) + " blocked\n";
     for (const auto& entry : summary.perKind) {
         const int tries = entry.second.wins + entry.second.losses;
         const double conf = agentConfidence(tries);

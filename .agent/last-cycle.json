@@ -1,22 +1,22 @@
 {
-  "timestamp": "2026-12-30T00:43:50Z",
+  "timestamp": "2026-12-30T10:28:36Z",
   "date": "2026-12-30",
-  "version": "1.100",
-  "checks_ok": 10,
-  "checks_total": 11,
+  "version": "1.101",
+  "checks_ok": 13,
+  "checks_total": 14,
   "failed_checks": [
     "consistency_report"
   ],
-  "tests_total": 4444,
+  "tests_total": 4547,
   "tests_failed": 0,
-  "ci": "windows: success @16002d8",
+  "ci": "windows: success @e9c9b3a",
   "errors": [
     "refresh_test_results: tests failed: 4444 checks, 1 failures"
   ],
   "summary": {
     "checks": [
       {
-        "detail": "all 8 places say 1.100",
+        "detail": "all 9 places say 1.101",
         "name": "version_consistency",
         "ok": true
       },
@@ -26,18 +26,33 @@
         "ok": true
       },
       {
-        "detail": "links ok, agent section present, test count matches saved tests (4444)",
+        "detail": "local links in docs resolve",
+        "name": "docs_links",
+        "ok": true
+      },
+      {
+        "detail": "links ok, agent section present, test count matches saved tests (4547)",
         "name": "readme_truth",
         "ok": true
       },
       {
-        "detail": "no Spanish leftovers in 67 files",
+        "detail": "title and test count match v1.101 and saved tests (4547)",
+        "name": "release_notes_truth",
+        "ok": true
+      },
+      {
+        "detail": "no Spanish leftovers in 68 files",
         "name": "english_check",
         "ok": true
       },
       {
         "detail": "valid sha256 line for spectre.exe",
         "name": "checksums",
+        "ok": true
+      },
+      {
+        "detail": "core files and build/release wiring ok",
+        "name": "verify_repo",
         "ok": true
       },
       {
@@ -56,7 +71,7 @@
         "ok": true
       }
     ],
-    "ci": "windows: success @16002d8",
+    "ci": "windows: success @e9c9b3a",
     "deps": {
       "missing": 0,
       "outdated": 0,
@@ -67,10 +82,10 @@
     ],
     "tests": {
       "failed": 0,
-      "passed": 4444,
+      "passed": 4547,
       "skipped": 0,
-      "total": 4444
+      "total": 4547
     },
-    "version": "1.100"
+    "version": "1.101"
   }
 }

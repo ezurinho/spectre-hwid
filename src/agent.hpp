@@ -10,6 +10,10 @@
 // 1.100: better learning (context-aware rates, recency-weighted rate, failure
 // streaks, cooldown before retrying a blocked action), new actions
 // (sync_notes_version, compact_memory, record_observation) and faster observe.
+// 1.101: sharper learning (context recency, fresh-failure score penalty,
+// cooldown backoff, recent hit rate), new actions (sync_release_notes,
+// sync_sums_comment), new checks (docs_links, release_notes_truth, verify_repo)
+// and a stale test exe guard.
 // Shared names -> C++ names in this repo:
 //   observe()   -> agentObserve()
 //   decide()    -> agentDecide()
@@ -65,11 +69,18 @@ struct AgentObservation {
     int notesTestFailures = 0;
     bool readmeTestMismatch = false;
     bool releaseNotesExists = false;
+    bool releaseNotesTitleOk = false; // 1.101: first line starts with "# spectre <ver>"
+    bool releaseNotesTestLine = false; // 1.101: release notes have a test count
+    int releaseNotesTestChecks = 0;
+    int releaseNotesTestFailures = 0;
+    bool releaseNotesTestMismatch = false; // 1.101: release notes count differs from saved tests
     int rendersForVersion = 0;
+    int rendersExpected = 0; // 1.101: 6 renders per version (all 6 must exist)
     std::string featureComparisonVersion;
     std::string traceResearchVersion;
     std::string sumsCommentVersion;
     std::vector<std::string> unlinkedDocs;
+    std::vector<std::string> docsBrokenLinks; // 1.101: broken local links in docs
     bool sumsExists = false;
     bool sumsFormatOk = false;
     bool sumsSigPresent = false;
@@ -80,8 +91,11 @@ struct AgentObservation {
     int memoryHistoryCount = 0;
     int memoryBlockedCount = 0;
     double memoryHitRate = 0.0;
+    int memoryContextCount = 0; // 1.101
+    double memoryRecentHitRate = 0.0; // 1.101
     bool testStampExists = false;
     bool testStampStale = false;
+    bool testExeStale = false; // 1.101: build\spectre-tests.exe is older than the sources
     bool testsRan = false;
     std::string testsSource; // 1.100: "live", "saved" or "none"
     bool cycleSnapshotStale = true; // 1.100: .agent/last-cycle.json differs from this observe
@@ -179,6 +193,9 @@ struct AgentMemorySummary {
     std::map<std::string, double> perKindRate;
     std::map<std::string, AgentContextStats> contexts;
     std::vector<AgentBlocked> blocked;
+    double recentHitRate = 0.0; // 1.101: hit rate over the last 10 history entries
+    int recentWins = 0;
+    int recentCount = 0;
     bool hasLast = false;
     AgentHistoryEntry last;
     bool loaded = false;
@@ -207,8 +224,16 @@ struct AgentCycleReport {
 // and half rate over the last 10 outcomes of that kind (recency weighting). Starts at 0.5.
 double agentRate(const AgentMemory& memory, const std::string& kind);
 // 1.100: context-aware rate: the context wins/losses shrunk toward the kind rate (prior 2).
+// 1.101: after 5 context tries the rate also blends with the last 5 outcomes of that context.
 double agentRateFor(const AgentMemory& memory, const std::string& kind, const std::string& context);
 std::string agentContextKey(const std::string& kind, const std::string& context);
+// 1.101: a single fresh failure (streak 1) lowers the score by 1 / 1.2; blocked kinds use cooldown.
+double agentStreakPenalty(int failStreak);
+double agentScoreWithStreak(double base, double rate, int failStreak);
+// 1.101: hit rate over the last `window` history entries (0 when empty).
+double agentRecentHitRate(const AgentMemory& memory, int window = 10);
+// 1.101: the 6 render PNGs each version ships in docs/renders/.
+std::vector<std::string> agentExpectedRenderNames(const std::string& version);
 // 1.100: confidence from tries: tries / (tries + 3). Label: none, low, medium, high.
 double agentConfidence(int tries);
 std::string agentConfidenceLabel(double confidence);
@@ -220,10 +245,14 @@ bool agentIsBlocked(const AgentMemory& memory, const std::string& kind, const st
 // 1.100: blocked only while the cooldown (6 hours since the last failure) has not passed.
 long long agentEpochFromIso(const std::string& iso);
 long long agentBlockCooldownSeconds();
+// 1.101: cooldown backoff: 6 hours at 2 failures, 12 hours at 3, 24 hours cap.
+long long agentBlockCooldownSecondsFor(int failures);
 bool agentIsBlockedAt(const AgentMemory& memory, const std::string& kind, const std::string& context, long long nowEpoch);
 long long agentBlockedRemainingSeconds(const AgentMemory& memory, const std::string& kind, const std::string& context, long long nowEpoch);
 // 1.100: run the test exe only when the saved results are missing, stale or forced.
+// 1.101: also skip the live run when the built test exe is older than the sources.
 bool agentShouldRunLiveTests(const AgentOptions& options, bool stampOk, bool stampStale);
+bool agentShouldRunLiveTests(const AgentOptions& options, bool stampOk, bool stampStale, bool exeFresh);
 int agentConsecutiveFailures(const AgentMemory& memory, const std::string& kind, const std::string& context);
 // "67%" for 4/6, "0%" when tries is 0.
 std::string agentHitRatePercent(int wins, int tries);

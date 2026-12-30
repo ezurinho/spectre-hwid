@@ -859,7 +859,8 @@ static void testAgent()
         agentLearnInto(mem, c, fail, "2026-12-29T07:00:00Z");
         CHECK(mem.blocked.size() == 1 && mem.blocked[0].failures == 3 && mem.blocked[0].since == "2026-12-29T07:00:00Z");
         CHECK(agentIsBlockedAt(mem, "k", "c", agentEpochFromIso("2026-12-29T08:00:00Z")));
-        CHECK(agentBlockedRemainingSeconds(mem, "k", "c", agentEpochFromIso("2026-12-29T08:00:00Z")) == 5 * 3600);
+        // 1.101: the 3rd failure backs the cooldown off to 12 hours
+        CHECK(agentBlockedRemainingSeconds(mem, "k", "c", agentEpochFromIso("2026-12-29T08:00:00Z")) == 11 * 3600);
     }
 
     // ---- 1.100: live test run only when the saved stamp is missing, stale or forced ----
@@ -908,6 +909,102 @@ static void testAgent()
         CHECK(agentStatusText(agentSummarize(fresh), fresh, "").find("retry in ") != std::string::npos);
     }
 
+    // ---- 1.101: context recency blend after 5 tries ----
+    {
+        AgentMemory mem;
+        AgentCandidate c; c.kind = "k"; c.context = "a";
+        AgentActResult okr; okr.ok = true; okr.detail = "w";
+        AgentActResult fail; fail.ok = false; fail.detail = "f";
+        for (int i = 0; i < 6; ++i) agentLearnInto(mem, c, okr, "w" + std::to_string(i));
+        const double kindRate = agentRate(mem, "k");
+        const double base = (6.0 + 2.0 * kindRate) / 8.0;
+        const double recent = 6.0 / 7.0; // last 5 context outcomes: 5 wins
+        CHECK(closeEnough(agentRateFor(mem, "k", "a"), 0.5 * (base + recent)));
+        agentLearnInto(mem, c, fail, "f1");
+        CHECK(agentRateFor(mem, "k", "a") < 0.5 * (base + recent));
+        // 5 or fewer tries: plain shrink toward the kind rate (1.100 behavior)
+        AgentMemory smallMem;
+        c.context = "b";
+        agentLearnInto(smallMem, c, okr, "t1");
+        agentLearnInto(smallMem, c, okr, "t2");
+        CHECK(closeEnough(agentRateFor(smallMem, "k", "b"), (2.0 + 2.0 * agentRate(smallMem, "k")) / 4.0));
+    }
+
+    // ---- 1.101: a fresh failure lowers the score ----
+    {
+        CHECK(agentStreakPenalty(0) == 1.0);
+        CHECK(closeEnough(agentStreakPenalty(1), 1.0 / 1.2));
+        CHECK(agentStreakPenalty(2) == 1.0); // blocked kinds use the cooldown rule
+        CHECK(closeEnough(agentScoreWithStreak(0.8, 0.5, 0), agentScore(0.8, 0.5)));
+        CHECK(closeEnough(agentScoreWithStreak(0.8, 0.5, 1), agentScore(0.8, 0.5) / 1.2));
+        CHECK(closeEnough(agentScoreWithStreak(0.8, 0.5, 2), agentScore(0.8, 0.5)));
+    }
+
+    // ---- 1.101: cooldown backoff grows with repeated failures ----
+    {
+        CHECK(agentBlockCooldownSecondsFor(0) == 6 * 3600);
+        CHECK(agentBlockCooldownSecondsFor(2) == 6 * 3600);
+        CHECK(agentBlockCooldownSecondsFor(3) == 12 * 3600);
+        CHECK(agentBlockCooldownSecondsFor(4) == 24 * 3600);
+        CHECK(agentBlockCooldownSecondsFor(9) == 24 * 3600);
+        AgentMemory mem;
+        AgentCandidate c; c.kind = "k"; c.context = "c";
+        AgentActResult fail; fail.ok = false; fail.detail = "f";
+        agentLearnInto(mem, c, fail, "2026-12-29T00:00:00Z");
+        agentLearnInto(mem, c, fail, "2026-12-29T00:00:00Z");
+        agentLearnInto(mem, c, fail, "2026-12-29T07:00:00Z"); // 3 failures -> 12h
+        CHECK(mem.blocked.size() == 1 && mem.blocked[0].failures == 3);
+        CHECK(agentBlockedRemainingSeconds(mem, "k", "c", agentEpochFromIso("2026-12-29T08:00:00Z")) == 11 * 3600);
+        CHECK(agentIsBlockedAt(mem, "k", "c", agentEpochFromIso("2026-12-29T18:00:00Z")));
+        CHECK(!agentIsBlockedAt(mem, "k", "c", agentEpochFromIso("2026-12-29T19:00:00Z")));
+        agentLearnInto(mem, c, fail, "2026-12-29T20:00:00Z"); // 4 failures -> 24h cap
+        CHECK(mem.blocked[0].failures == 4);
+        CHECK(agentBlockedRemainingSeconds(mem, "k", "c", agentEpochFromIso("2026-12-29T21:00:00Z")) == 23 * 3600);
+        CHECK(!agentIsBlockedAt(mem, "k", "c", agentEpochFromIso("2026-12-30T20:00:00Z")));
+    }
+
+    // ---- 1.101: recent hit rate over the last 10 outcomes ----
+    {
+        AgentMemory mem;
+        CHECK(agentRecentHitRate(mem) == 0.0);
+        AgentCandidate c; c.kind = "k"; c.context = "c";
+        AgentActResult okr; okr.ok = true; okr.detail = "w";
+        AgentActResult fail; fail.ok = false; fail.detail = "f";
+        for (int i = 0; i < 12; ++i) agentLearnInto(mem, c, i < 7 ? okr : fail, "t" + std::to_string(i));
+        // last 10 outcomes: 5 wins (t2..t6) and 5 losses (t7..t11)
+        CHECK(closeEnough(agentRecentHitRate(mem, 10), 0.5));
+        CHECK(closeEnough(agentRecentHitRate(mem, 3), 0.0));
+        CHECK(closeEnough(agentRecentHitRate(mem, 0), 0.0));
+        const AgentMemorySummary sum = agentSummarize(mem);
+        CHECK(sum.recentCount == 10 && sum.recentWins == 5 && closeEnough(sum.recentHitRate, 0.5));
+        CHECK(agentStatusText(sum, mem, "").find("recent 50% (5/10)") != std::string::npos);
+        CHECK(agentStatusJson(sum, mem, "").find("\"recent_hit_rate_percent\": \"50%\"") != std::string::npos);
+    }
+
+    // ---- 1.101: live tests skip a test exe older than the sources ----
+    {
+        AgentOptions o;
+        o.runTests = true;
+        CHECK(agentShouldRunLiveTests(o, false, false, true));
+        CHECK(!agentShouldRunLiveTests(o, false, false, false));
+        CHECK(!agentShouldRunLiveTests(o, true, true, false));
+        o.forceTests = true;
+        CHECK(agentShouldRunLiveTests(o, true, false, true));
+        CHECK(!agentShouldRunLiveTests(o, true, false, false));
+    }
+
+    // ---- 1.101: the 6 expected renders per version ----
+    {
+        const std::vector<std::string> names = agentExpectedRenderNames("1.101");
+        CHECK(names.size() == 6);
+        bool allOk = true;
+        for (const std::string& n : names) {
+            if (n.rfind("spectre-1.101-", 0) != 0) allOk = false;
+            if (n.size() < 4 || n.compare(n.size() - 4, 4, ".png") != 0) allOk = false;
+        }
+        CHECK(allOk);
+    }
+
     // ---- fixture repo for observe / decide / act / learn / run_cycle ----
     const std::string V = versionString();
     std::error_code ec;
@@ -954,13 +1051,18 @@ static void testAgent()
         put("docs\\TRACE-RESEARCH.md", "# Trace research notes (round 29, version " + V + ")\n");
         put("docs\\EXTRA.md", "# Extra notes\n");
         put("docs\\releases\\v" + V + ".md", "# spectre " + V + " - release notes\n\n- Tests: 4100 checks, 0 failures.\n");
-        put("docs\\renders\\spectre-" + V + "-1440x900-simple.png", "png");
+        for (const std::string& render : agentExpectedRenderNames(V)) put("docs\\renders\\" + render, "png");
         put("src\\selfupdate.cpp", "// fixture source for the repo agent tests\nconst char* versionString() { return \"" + V + "\"; }\n");
+        put("src\\agent.cpp", "// fixture agent source\n");
+        put("src\\agent.hpp", "// fixture agent header\n");
         put("src\\extra.cpp", "int extraValue = 0;\n");
+        put("tests.cpp", "// fixture tests\n");
+        put("build.bat", "@echo off\ncl src\\agent.cpp /Fe:build\\spectre.exe\n");
+        put("tests.bat", "@echo off\ncl tests.cpp src\\agent.cpp /Fe:build\\spectre-tests.exe\nbuild\\spectre-tests.exe\n");
         put(".github\\workflows\\windows.yml",
             "name: windows\non: push\njobs:\n  build:\n    runs-on: windows-latest\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n");
         put(".github\\workflows\\release.yml",
-            "name: release\non:\n  push:\n    tags: ['v*']\njobs:\n  release:\n    runs-on: windows-latest\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n");
+            "name: release\non:\n  push:\n    tags: ['v*']\njobs:\n  release:\n    runs-on: windows-latest\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n      - run: gh release create $tag build\\spectre.exe SHA256SUMS.txt SHA256SUMS.txt.sig\n");
         put("tools\\sign-update.mjs", "// fixture\n");
         put("third_party\\json\\nlohmann\\json.hpp", "// fixture\n");
         put(".agent\\test-results.json",
@@ -1350,6 +1452,36 @@ static void testAgent()
         CHECK(!r2.ok && r2.detail.find("no Version line") != std::string::npos);
     }
 
+    // ---- 1.101: Notes version parsing ignores history text that mentions the line ----
+    {
+        freshFixture();
+        std::string r = makeReadme(V, true, 4100);
+        const std::string history = "## What 1.98 changes\n\n- Keeps the `- Version: **1.98**` line in README Notes in sync.\n\n";
+        const size_t notesHeading = r.find("## Notes");
+        CHECK(notesHeading != std::string::npos);
+        r.insert(notesHeading, history);
+        put("README.md", r);
+        const AgentObservation obs = agentObserve(opt);
+        CHECK(obs.readmeNotesVersion == V);
+        CHECK(checkOk(obs, "version_consistency"));
+        std::string wrong = r;
+        const std::string good = "- Version: **" + V + "**";
+        const size_t pos = wrong.rfind(good);
+        CHECK(pos != std::string::npos);
+        wrong.replace(pos, good.size(), "- Version: **1.97**");
+        put("README.md", wrong);
+        const AgentObservation obs2 = agentObserve(opt);
+        CHECK(obs2.readmeNotesVersion == "1.97");
+        CHECK(!checkOk(obs2, "version_consistency"));
+        AgentCandidate c; c.kind = "sync_notes_version"; c.context = "README.md";
+        const AgentActResult r1 = agentAct(c, opt);
+        CHECK(r1.ok && r1.changed);
+        const std::string fixed = get("README.md");
+        CHECK(fixed.find("`- Version: **1.98**`") != std::string::npos);
+        CHECK(fixed.find("- Version: **" + V + "**") != std::string::npos);
+        CHECK(checkOk(agentObserve(opt), "version_consistency"));
+    }
+
     // ---- 1.100: compact_memory archives old history and keeps the newest 100 ----
     {
         freshFixture();
@@ -1431,6 +1563,167 @@ static void testAgent()
         CHECK(ranked[1].kind == "sync_docs_version" && ranked[1].context == "docs/TRACE-RESEARCH.md");
         CHECK(closeEnough(ranked[1].score, agentScore(0.70, 0.25)));
         CHECK(ranked[2].kind == "record_observation");
+    }
+
+    // ---- 1.101: a fresh failure lowers the score and lets the next action win ----
+    {
+        freshFixture();
+        put("README.md", makeReadme("1.98", true, 4100));
+        std::filesystem::remove(base / "docs" / "releases" / ("v" + V + ".md"), ec);
+        AgentMemory mem;
+        AgentCandidate badge; badge.kind = "sync_readme_badge"; badge.context = "README.md"; badge.base = 0.85;
+        AgentActResult fail; fail.ok = false; fail.detail = "fail";
+        agentLearnInto(mem, badge, fail, "t1");
+        const std::vector<AgentCandidate> ranked = agentDecide(agentObserve(opt), mem);
+        CHECK(ranked.size() >= 2);
+        CHECK(ranked[0].kind == "create_release_notes");
+        bool foundBadge = false;
+        for (const AgentCandidate& c : ranked) {
+            if (c.kind == "sync_readme_badge") {
+                foundBadge = true;
+                CHECK(closeEnough(c.score, agentScoreWithStreak(0.85, agentRateFor(mem, "sync_readme_badge", "README.md"), 1)));
+            }
+        }
+        CHECK(foundBadge);
+        std::string err;
+        CHECK(agentMemorySave(dir, mem, err));
+        const AgentCycleReport rep = agentRunCycle(opt);
+        CHECK(rep.hasChosen && rep.chosen.kind == "create_release_notes");
+        CHECK(rep.result.ok && rep.result.changed);
+    }
+
+    // ---- 1.101: sync_release_notes keeps the title and test count true ----
+    {
+        freshFixture();
+        put("docs\\releases\\v" + V + ".md", "# spectre 1.98 - release notes\n\n- Tests: 4000 checks, 0 failures.\n");
+        const AgentObservation obs = agentObserve(opt);
+        CHECK(!obs.releaseNotesTitleOk && obs.releaseNotesTestLine);
+        CHECK(obs.releaseNotesTestChecks == 4000);
+        CHECK(obs.releaseNotesTestMismatch);
+        CHECK(!checkOk(obs, "release_notes_truth"));
+        CHECK(checkOk(obs, "version_consistency"));
+        AgentMemory mem;
+        const std::vector<AgentCandidate> cands = agentDecide(obs, mem);
+        bool hasSync = false;
+        for (const AgentCandidate& c : cands) {
+            if (c.kind == "sync_release_notes" && c.context == "docs/releases/v" + V + ".md") {
+                hasSync = true;
+                CHECK(c.base == 0.68);
+            }
+        }
+        CHECK(hasSync);
+        AgentCandidate c; c.kind = "sync_release_notes"; c.context = "docs/releases/v" + V + ".md";
+        AgentOptions dry = opt; dry.dryRun = true;
+        const AgentActResult rd = agentAct(c, dry);
+        CHECK(rd.ok && rd.changed && rd.detail.find("would") == 0);
+        CHECK(get("docs\\releases\\v" + V + ".md").find("# spectre 1.98") != std::string::npos);
+        const AgentActResult r1 = agentAct(c, opt);
+        CHECK(r1.ok && r1.changed);
+        const std::string notes = get("docs\\releases\\v" + V + ".md");
+        CHECK(notes.find("# spectre " + V + " - release notes") == 0);
+        CHECK(notes.find("4100 checks, 0 failures") != std::string::npos);
+        CHECK(agentAct(c, opt).ok && !agentAct(c, opt).changed);
+        CHECK(checkOk(agentObserve(opt), "release_notes_truth"));
+        // a notes file without a test count gets one appended
+        put("docs\\releases\\v" + V + ".md", "# spectre " + V + " - release notes\n\n- Small notes.\n");
+        const AgentObservation obs3 = agentObserve(opt);
+        CHECK(!obs3.releaseNotesTestLine && !checkOk(obs3, "release_notes_truth"));
+        const AgentActResult r2 = agentAct(c, opt);
+        CHECK(r2.ok && r2.changed);
+        CHECK(get("docs\\releases\\v" + V + ".md").find("- **Tests.** 4100 checks, 0 failures.") != std::string::npos);
+        // missing file fails honestly
+        std::filesystem::remove(base / "docs" / "releases" / ("v" + V + ".md"), ec);
+        const AgentActResult r3 = agentAct(c, opt);
+        CHECK(!r3.ok && r3.detail.find("not found") != std::string::npos);
+    }
+
+    // ---- 1.101: sync_sums_comment keeps the checksum comment version true ----
+    {
+        freshFixture();
+        put("SHA256SUMS.txt", "# Release asset checksums are generated at release time; this file mirrors the v1.98 assets.\n"
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef *spectre.exe\n");
+        const AgentObservation obs = agentObserve(opt);
+        CHECK(obs.sumsCommentVersion == "1.98");
+        CHECK(!checkOk(obs, "version_consistency"));
+        AgentMemory mem;
+        const std::vector<AgentCandidate> cands = agentDecide(obs, mem);
+        bool hasSync = false;
+        for (const AgentCandidate& c : cands) {
+            if (c.kind == "sync_sums_comment" && c.context == "SHA256SUMS.txt") {
+                hasSync = true;
+                CHECK(c.base == 0.62);
+            }
+        }
+        CHECK(hasSync);
+        AgentCandidate c; c.kind = "sync_sums_comment"; c.context = "SHA256SUMS.txt";
+        AgentOptions dry = opt; dry.dryRun = true;
+        const AgentActResult rd = agentAct(c, dry);
+        CHECK(rd.ok && rd.changed && rd.detail.find("would") == 0);
+        CHECK(get("SHA256SUMS.txt").find("mirrors the v1.98 assets") != std::string::npos);
+        const AgentActResult r1 = agentAct(c, opt);
+        CHECK(r1.ok && r1.changed);
+        CHECK(get("SHA256SUMS.txt").find("mirrors the v" + V + " assets") != std::string::npos);
+        const AgentActResult r1b = agentAct(c, opt);
+        CHECK(r1b.ok && !r1b.changed);
+        CHECK(checkOk(agentObserve(opt), "version_consistency"));
+        // no version comment: the check fails and the action adds the standard line
+        put("SHA256SUMS.txt", "# plain checksum list\n0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef *spectre.exe\n");
+        const AgentObservation obs2 = agentObserve(opt);
+        CHECK(obs2.sumsCommentVersion.empty());
+        CHECK(!checkOk(obs2, "version_consistency"));
+        const AgentActResult r2 = agentAct(c, opt);
+        CHECK(r2.ok && r2.changed);
+        CHECK(get("SHA256SUMS.txt").find("# Release asset checksums are generated at release time; this file mirrors the v" + V + " assets.") == 0);
+        const AgentActResult r2b = agentAct(c, opt);
+        CHECK(r2b.ok && !r2b.changed);
+    }
+
+    // ---- 1.101: docs_links catches broken local links in docs ----
+    {
+        freshFixture();
+        put("docs\\EXTRA.md", "# Extra notes\n\nSee [trace](TRACE-RESEARCH.md), [release](releases/v" + V + ".md) and [missing](MISSING.md).\n");
+        const AgentObservation obs = agentObserve(opt);
+        CHECK(!checkOk(obs, "docs_links"));
+        CHECK(obs.docsBrokenLinks.size() == 1);
+        CHECK(obs.docsBrokenLinks[0].find("MISSING.md") != std::string::npos);
+        put("docs\\EXTRA.md", "# Extra notes\n\nSee [trace](TRACE-RESEARCH.md) and [release](releases/v" + V + ".md).\n");
+        const AgentObservation obs2 = agentObserve(opt);
+        CHECK(checkOk(obs2, "docs_links"));
+        CHECK(obs2.docsBrokenLinks.empty());
+    }
+
+    // ---- 1.101: version_consistency requires all 6 renders ----
+    {
+        freshFixture();
+        CHECK(agentObserve(opt).rendersForVersion == 6);
+        std::filesystem::remove(base / "docs" / "renders" / ("spectre-" + V + "-390x844-advanced.png"), ec);
+        const AgentObservation obs = agentObserve(opt);
+        CHECK(obs.rendersForVersion == 5);
+        CHECK(!checkOk(obs, "version_consistency"));
+        bool hasRenderProblem = false;
+        for (const AgentCheck& c : obs.checks) {
+            if (c.name == "version_consistency" && c.detail.find("missing renders") != std::string::npos
+                && c.detail.find("390x844-advanced.png") != std::string::npos) hasRenderProblem = true;
+        }
+        CHECK(hasRenderProblem);
+    }
+
+    // ---- 1.101: verify_repo checks core files and build/release wiring ----
+    {
+        freshFixture();
+        CHECK(checkOk(agentObserve(opt), "verify_repo"));
+        put("tests.bat", "@echo off\ncl tests.cpp src\\util.cpp\n");
+        const AgentObservation obs = agentObserve(opt);
+        CHECK(!checkOk(obs, "verify_repo"));
+        bool mentionsAgent = false;
+        for (const AgentCheck& c : obs.checks) {
+            if (c.name == "verify_repo" && c.detail.find("tests.bat does not compile src\\agent.cpp") != std::string::npos) mentionsAgent = true;
+        }
+        CHECK(mentionsAgent);
+        freshFixture();
+        put(".github\\workflows\\release.yml", "name: release\non:\n  push:\n    tags: ['v*']\njobs:\n  release:\n    runs-on: windows-latest\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n      - run: echo spectre.exe\n");
+        const AgentObservation obs2 = agentObserve(opt);
+        CHECK(!checkOk(obs2, "verify_repo"));
     }
 
     // ---- act: checksum format, memory repair, missing test exe, consistency snapshot, audit score ----
@@ -1572,10 +1865,13 @@ static void testAgent()
         const AgentObservation obs = agentObserve(ro);
         CHECK(obs.repoFound);
         CHECK(obs.version == V);
-        CHECK(obs.checks.size() >= 10);
+        CHECK(obs.checks.size() >= 13);
         CHECK(checkOk(obs, "version_consistency"));
         CHECK(checkOk(obs, "readme_truth"));
         CHECK(checkOk(obs, "docs_index"));
+        CHECK(checkOk(obs, "docs_links"));
+        CHECK(checkOk(obs, "release_notes_truth"));
+        CHECK(checkOk(obs, "verify_repo"));
         CHECK(checkOk(obs, "english_check"));
         CHECK(checkOk(obs, "checksums"));
         CHECK(checkOk(obs, "memory_valid"));
@@ -2480,7 +2776,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.100");
+    CHECK(std::string(versionString()) == "1.101");
 
     // 1.23: backup integrity (pure helpers).
     {

@@ -9,11 +9,11 @@
       "last": "2026-12-29T22:06:13Z"
     },
     "record_observation": {
-      "wins": 2,
+      "wins": 3,
       "losses": 0,
-      "tries": 2,
+      "tries": 3,
       "fail_streak": 0,
-      "last": "2026-12-30T00:43:58Z"
+      "last": "2026-12-30T10:29:01Z"
     },
     "refresh_test_results": {
       "wins": 3,
@@ -39,11 +39,11 @@
   },
   "contexts": {
     "record_observation|.agent/last-cycle.json": {
-      "wins": 2,
+      "wins": 3,
       "losses": 0,
-      "tries": 2,
+      "tries": 3,
       "fail_streak": 0,
-      "last": "2026-12-30T00:43:58Z"
+      "last": "2026-12-30T10:29:01Z"
     },
     "refresh_test_results|.agent/test-results.json": {
       "wins": 2,
@@ -126,6 +126,14 @@
       "score": 0.24999999999999997,
       "ok": true,
       "detail": "recorded cycle observation: 10/11 checks ok, tests 4444/4444"
+    },
+    {
+      "ts": "2026-12-30T10:29:01Z",
+      "kind": "record_observation",
+      "context": ".agent/last-cycle.json",
+      "score": 0.271875,
+      "ok": true,
+      "detail": "recorded cycle observation: 13/14 checks ok, tests 4547/4547"
     }
   ]
 }
