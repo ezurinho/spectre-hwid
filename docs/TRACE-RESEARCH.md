@@ -1,10 +1,68 @@
-# Trace research notes (round 29, version 1.99)
+# Trace research notes (round 30, version 1.100)
 
 Date: 2026-12-29
 
-This file lists the public sources read for the 1.84 to 1.99 rounds, what
+This file lists the public sources read for the 1.84 to 1.100 rounds, what
 spectre now rotates or clears, and what is left out on purpose.
 All checks on this PC were read-only (key and folder counts only).
+
+## 1.100 round (round 30)
+
+Sources read for 1.100: no new web search or fetch this round because the
+search quota is exhausted until 2026-12-30 00:00 UTC. Sources were the
+previous repo notes (rounds 1-29 in this file), the repo's own checks
+(`--consistency`, `--audit`, `tests.bat`), the 1.99 agent code and memory,
+and read-only local checks on 2026-12-29. No new spoof targets this round:
+the work is the second round of the repo agent.
+
+What 1.100 adds to the repo agent:
+
+- Context-aware success rates: `agentRateFor(kind, context)` shrinks the
+  context wins/losses toward the kind rate with a prior of 2 tries. Memory
+  keeps `contexts` keyed `kind|context` (wins, losses, tries, fail_streak,
+  last). `agentDecide` scores each candidate with its own context rate.
+- Recency-weighted kind rate: `agentRate(kind)` is half the Laplace rate
+  `(wins + 1) / (wins + losses + 2)` and half the rate over the last 10
+  outcomes of that kind. With 10 or fewer tries it equals the Laplace rate;
+  after a long streak it reacts faster.
+- Failure streaks: every kind and context stores `fail_streak`, which grows
+  on a failure and resets to 0 on a win.
+- Cooldown before retrying a blocked action: a blocked kind + context waits
+  6 hours (`agentBlockCooldownSeconds`) from its last failure. Inside the
+  cooldown `run_cycle` skips it (`skipped_blocked`); after the cooldown it
+  gets one more try (`retried_after_cooldown`). A new failure restarts the
+  cooldown and counts the failure; a win clears the block.
+- Explore a lower-ranked action when the top one is blocked
+  (`explored` in the cycle JSON and text), and never sit idle:
+  `record_observation` writes `.agent/last-cycle.json` (observation summary,
+  checks, tests, CI state) when nothing is broken, once per UTC day or when a
+  repo signal changes. A second cycle with the same signals reports
+  `nothing to do` honestly.
+- Per-kind confidence in `--agent-status`: `tries / (tries + 3)` with labels
+  `none`, `low`, `medium`, `high`; the status text also shows the failure
+  streak and, for each blocked action, `ready to retry` or the wait time.
+- New actions: `sync_notes_version` (README Notes `- Version: **X**` line,
+  now part of `version_consistency`), `compact_memory` (archives the oldest
+  history entries to `.agent/memory-history-<stamp>.json` and keeps the
+  newest 100 when history passes 150), `record_observation` (saves
+  `.agent/last-cycle.json`).
+- New check: `memory_health` (history length, blocked count, hit rate).
+- Faster observe: `agentObserve` reuses fresh saved test results and only
+  runs `build\spectre-tests.exe` when the stamp is missing or older than the
+  sources (`agentShouldRunLiveTests`). Observation JSON adds `tests.source`
+  and a memory summary. `--agent-repo DIR` and the existing CLI flags stay
+  the same.
+- On this PC: ran 8 real cycles: `refresh_test_results` failed once (4444 checks, 1 failure while the saved stamp was missing), then `refresh_test_results` (4444 checks, 0 failures) -> `record_observation` (10/11 checks ok, saved tests) -> `nothing to do`. Hit rate 89% (8/9), 0 blocked. Observe: version 1.100, tests 4444/4444, 10/11 checks ok (failed: `consistency_report`, 5 read-only issues on this PC), CI windows: success @16002d8; audit report 232 entries, present 180, missing 52, realism 70/100 (mixed).
+
+Left out on purpose for 1.100:
+
+- No automatic release or push from the agent: it never tags, publishes or
+  pushes. The GitHub release stays a manual step.
+- No automatic spoof: the agent reads `--consistency` and `--audit` only and
+  never writes machine IDs.
+- `.agent/consistency.json` keeps finding codes only (no values),
+  `.agent/last-cycle.json` keeps check names and details only (no hardware
+  ids), and `agent-memory.json` stores no hardware ids.
 
 ## 1.99 round (round 29)
 

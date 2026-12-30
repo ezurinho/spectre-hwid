@@ -7,6 +7,9 @@
 // 1.99: repo agent. Same contract in every ezurinho repo: observe -> decide ->
 // act -> learn, with a small memory file (agent-memory.json) that records what
 // worked and what failed. No LLM, no network required, rules only.
+// 1.100: better learning (context-aware rates, recency-weighted rate, failure
+// streaks, cooldown before retrying a blocked action), new actions
+// (sync_notes_version, compact_memory, record_observation) and faster observe.
 // Shared names -> C++ names in this repo:
 //   observe()   -> agentObserve()
 //   decide()    -> agentDecide()
@@ -50,6 +53,7 @@ struct AgentObservation {
     bool repoFound = false;
     std::string readmeBadgeVersion;
     std::string readmeAltVersion;
+    std::string readmeNotesVersion; // 1.100: "- Version: **1.100**" in README Notes
     bool readmeHasCurrentSection = false;
     bool readmeHasAgentSection = false;
     std::vector<std::string> brokenLinks;
@@ -72,9 +76,16 @@ struct AgentObservation {
     bool sumsSigOk = true;
     bool memoryValid = false;
     std::string memoryError;
+    bool memoryHealthOk = true;
+    int memoryHistoryCount = 0;
+    int memoryBlockedCount = 0;
+    double memoryHitRate = 0.0;
     bool testStampExists = false;
     bool testStampStale = false;
     bool testsRan = false;
+    std::string testsSource; // 1.100: "live", "saved" or "none"
+    bool cycleSnapshotStale = true; // 1.100: .agent/last-cycle.json differs from this observe
+    std::string cycleSnapshotDate;
     int consistencyChecks = 0;
     int consistencyIssues = 0;
     int consistencyNotes = 0;
@@ -114,13 +125,24 @@ struct AgentOptions {
     std::string repoRoot; // empty = find the repo from cwd or exe folder
     bool skipMachine = false; // skip live registry reads (tests, CI)
     bool skipGh = false;      // skip the gh CI lookup
-    bool runTests = true;     // run build\spectre-tests.exe during observe when present
+    bool runTests = true;     // run build\spectre-tests.exe during observe when the saved stamp is stale
+    bool forceTests = false;  // 1.100: run the test exe even when the saved stamp is fresh
+    std::string nowIso;       // 1.100: fixed clock for tests (empty = real time)
 };
 
 struct AgentKindStats {
     int wins = 0;
     int losses = 0;
     int tries = 0;
+    int failStreak = 0; // 1.100: consecutive failures, resets on a win
+    std::string last;
+};
+
+struct AgentContextStats {
+    int wins = 0;
+    int losses = 0;
+    int tries = 0;
+    int failStreak = 0; // 1.100: consecutive failures for this kind + context
     std::string last;
 };
 
@@ -143,6 +165,7 @@ struct AgentHistoryEntry {
 struct AgentMemory {
     int version = 1;
     std::map<std::string, AgentKindStats> stats;
+    std::map<std::string, AgentContextStats> contexts; // 1.100: keyed "kind|context"
     std::vector<AgentBlocked> blocked;
     std::vector<AgentHistoryEntry> history;
 };
@@ -154,6 +177,7 @@ struct AgentMemorySummary {
     int blockedCount = 0;
     std::map<std::string, AgentKindStats> perKind;
     std::map<std::string, double> perKindRate;
+    std::map<std::string, AgentContextStats> contexts;
     std::vector<AgentBlocked> blocked;
     bool hasLast = false;
     AgentHistoryEntry last;
@@ -171,19 +195,35 @@ struct AgentCycleReport {
     std::string reportLine;
     bool dryRun = false;
     int skippedBlocked = 0;
+    bool explored = false; // 1.100: skipped a blocked top candidate or retried after cooldown
+    bool retriedAfterCooldown = false;
     std::string memoryPath;
     bool memorySaved = true;
     std::string memoryError;
 };
 
 // ---- pure helpers (no disk or registry, covered by tests.cpp) ----
-// Learned success rate per kind: (wins + 1) / (wins + losses + 2). Starts at 0.5.
+// Learned success rate per kind: half Laplace rate (wins + 1) / (wins + losses + 2)
+// and half rate over the last 10 outcomes of that kind (recency weighting). Starts at 0.5.
 double agentRate(const AgentMemory& memory, const std::string& kind);
+// 1.100: context-aware rate: the context wins/losses shrunk toward the kind rate (prior 2).
+double agentRateFor(const AgentMemory& memory, const std::string& kind, const std::string& context);
+std::string agentContextKey(const std::string& kind, const std::string& context);
+// 1.100: confidence from tries: tries / (tries + 3). Label: none, low, medium, high.
+double agentConfidence(int tries);
+std::string agentConfidenceLabel(double confidence);
 // Total wins / total tries (0 when no tries yet).
 double agentHitRate(const AgentMemory& memory);
 // Candidate score: base * (0.25 + 0.75 * rate).
 double agentScore(double base, double rate);
 bool agentIsBlocked(const AgentMemory& memory, const std::string& kind, const std::string& context);
+// 1.100: blocked only while the cooldown (6 hours since the last failure) has not passed.
+long long agentEpochFromIso(const std::string& iso);
+long long agentBlockCooldownSeconds();
+bool agentIsBlockedAt(const AgentMemory& memory, const std::string& kind, const std::string& context, long long nowEpoch);
+long long agentBlockedRemainingSeconds(const AgentMemory& memory, const std::string& kind, const std::string& context, long long nowEpoch);
+// 1.100: run the test exe only when the saved results are missing, stale or forced.
+bool agentShouldRunLiveTests(const AgentOptions& options, bool stampOk, bool stampStale);
 int agentConsecutiveFailures(const AgentMemory& memory, const std::string& kind, const std::string& context);
 // "67%" for 4/6, "0%" when tries is 0.
 std::string agentHitRatePercent(int wins, int tries);
@@ -209,7 +249,8 @@ bool agentMemoryReset(const std::string& repoRoot, std::string& archivedPath, st
 AgentObservation agentObserve(const AgentOptions& options = {});
 std::vector<AgentCandidate> agentDecide(const AgentObservation& observation, const AgentMemory& memory);
 std::vector<AgentCandidate> agentDecide(const AgentObservation& observation);
-AgentActResult agentAct(const AgentCandidate& candidate, const AgentOptions& options = {});
+AgentActResult agentAct(const AgentCandidate& candidate, const AgentOptions& options = {},
+    const AgentObservation* observation = nullptr);
 AgentMemorySummary agentLearn(const AgentCandidate& candidate, const AgentActResult& result,
     const std::string& repoRoot = "", const std::string& ts = "");
 AgentCycleReport agentRunCycle(const AgentOptions& options = {});

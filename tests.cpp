@@ -691,6 +691,8 @@ static void testAgent()
         CHECK(agentScore(0.8, agentRate(mem, "k")) > agentScore(0.8, 0.5));
         CHECK(mem.history.size() == 1 && mem.history[0].ok && mem.history[0].kind == "k");
         CHECK(mem.stats["k"].last == "2026-12-29T20:00:00Z");
+        CHECK(mem.stats["k"].failStreak == 0);
+        CHECK(mem.contexts[agentContextKey("k", "c1")].wins == 1 && mem.contexts[agentContextKey("k", "c1")].failStreak == 0);
 
         AgentCandidate f;
         f.id = "refresh_test_results:x"; f.kind = "refresh_test_results"; f.context = ".agent/test-results.json"; f.base = 0.55;
@@ -699,15 +701,21 @@ static void testAgent()
         CHECK(!agentIsBlocked(mem, f.kind, f.context));
         CHECK(agentConsecutiveFailures(mem, f.kind, f.context) == 1);
         CHECK(closeEnough(agentRate(mem, f.kind), 1.0 / 3.0));
+        CHECK(mem.stats[f.kind].failStreak == 1);
+        CHECK(mem.contexts[agentContextKey(f.kind, f.context)].failStreak == 1);
         agentLearnInto(mem, f, fail, "t2");
         CHECK(agentIsBlocked(mem, f.kind, f.context));
         CHECK(mem.blocked.size() == 1 && mem.blocked[0].failures == 2 && mem.blocked[0].kind == f.kind);
         CHECK(closeEnough(agentRate(mem, f.kind), 1.0 / 4.0));
+        CHECK(mem.stats[f.kind].failStreak == 2);
+        CHECK(mem.contexts[agentContextKey(f.kind, f.context)].failStreak == 2);
         agentLearnInto(mem, f, okr, "t3");
         CHECK(!agentIsBlocked(mem, f.kind, f.context));
         CHECK(mem.blocked.empty());
         CHECK(mem.stats[f.kind].wins == 1 && mem.stats[f.kind].losses == 2 && mem.stats[f.kind].tries == 3);
         CHECK(closeEnough(agentRate(mem, f.kind), 2.0 / 5.0));
+        CHECK(mem.stats[f.kind].failStreak == 0); // 1.100: failure streak resets on success
+        CHECK(mem.contexts[agentContextKey(f.kind, f.context)].failStreak == 0);
 
         // failures that are not consecutive do not block
         AgentMemory mem2;
@@ -743,6 +751,8 @@ static void testAgent()
         const std::string json = agentMemoryToJson(mem);
         CHECK(json.find("\"version\": 1") != std::string::npos);
         CHECK(json.find("\"blocked\"") != std::string::npos);
+        CHECK(json.find("\"contexts\"") != std::string::npos);
+        CHECK(json.find("\"fail_streak\"") != std::string::npos);
         AgentMemory back;
         std::string err;
         CHECK(agentMemoryFromJson(json, back, err));
@@ -750,6 +760,11 @@ static void testAgent()
         CHECK(back.stats.size() == 2);
         CHECK(back.stats["sync_readme_badge"].wins == 1 && back.stats["sync_readme_badge"].tries == 1);
         CHECK(back.stats["refresh_test_results"].losses == 2 && back.stats["refresh_test_results"].tries == 2);
+        CHECK(back.stats["refresh_test_results"].failStreak == 2);
+        CHECK(back.stats["sync_readme_badge"].failStreak == 0);
+        CHECK(back.contexts.size() == 2);
+        CHECK(back.contexts[agentContextKey("refresh_test_results", ".agent/test-results.json")].losses == 2);
+        CHECK(back.contexts[agentContextKey("refresh_test_results", ".agent/test-results.json")].failStreak == 2);
         CHECK(back.blocked.size() == 1 && back.blocked[0].kind == "refresh_test_results");
         CHECK(back.history.size() == 3 && back.history[0].ok && !back.history[2].ok);
         CHECK(closeEnough(agentHitRate(back), 1.0 / 3.0));
@@ -758,8 +773,139 @@ static void testAgent()
         CHECK(!agentMemoryFromJson("{\"version\":2,\"stats\":{},\"blocked\":[],\"history\":[]}", back, err));
         CHECK(!agentMemoryFromJson("{\"version\":1}", back, err));
         CHECK(!agentMemoryFromJson("[]", back, err));
+        CHECK(!agentMemoryFromJson("{\"version\":1,\"stats\":{},\"contexts\":[],\"blocked\":[],\"history\":[]}", back, err));
         CHECK(agentMemoryFromJson("{\"version\":1,\"stats\":{},\"blocked\":[],\"history\":[]}", back, err));
         CHECK(agentHitRate(back) == 0.0);
+        CHECK(back.contexts.empty());
+        // 1.100: memory from 1.99 (no contexts, no fail_streak) still loads
+        CHECK(agentMemoryFromJson("{\"version\":1,\"stats\":{\"k\":{\"wins\":1,\"losses\":1,\"tries\":2,\"last\":\"t\"}},\"blocked\":[],\"history\":[]}", back, err));
+        CHECK(back.stats["k"].failStreak == 0);
+        CHECK(back.contexts.empty());
+        CHECK(closeEnough(agentRate(back, "k"), 0.5));
+        CHECK(!agentMemoryFromJson("{\"version\":1,\"stats\":{\"k\":{\"wins\":1,\"losses\":1,\"tries\":2,\"fail_streak\":-1,\"last\":\"t\"}},\"blocked\":[],\"history\":[]}", back, err));
+    }
+
+    // ---- 1.100: recency-weighted rate reacts faster after a long streak ----
+    {
+        AgentMemory mem;
+        AgentCandidate c; c.kind = "k"; c.context = "c";
+        AgentActResult okr; okr.ok = true; okr.detail = "w";
+        AgentActResult fail; fail.ok = false; fail.detail = "f";
+        for (int i = 0; i < 12; ++i) agentLearnInto(mem, c, okr, "w" + std::to_string(i));
+        // half Laplace (13/14) + half last-10 (11/12) = 155/168
+        CHECK(closeEnough(agentRate(mem, "k"), 155.0 / 168.0));
+        agentLearnInto(mem, c, fail, "f1");
+        // half Laplace (13/15) + half last-10 (10/12) = 17/20, below the pure Laplace rate
+        CHECK(closeEnough(agentRate(mem, "k"), 17.0 / 20.0));
+        CHECK(agentRate(mem, "k") < 13.0 / 15.0);
+    }
+
+    // ---- 1.100: context-aware rate ----
+    {
+        AgentMemory mem;
+        AgentCandidate c; c.kind = "k"; c.context = "a";
+        AgentActResult okr; okr.ok = true; okr.detail = "w";
+        AgentActResult fail; fail.ok = false; fail.detail = "f";
+        agentLearnInto(mem, c, okr, "t1");
+        agentLearnInto(mem, c, okr, "t2");
+        c.context = "b";
+        agentLearnInto(mem, c, fail, "t3");
+        CHECK(closeEnough(agentRate(mem, "k"), 0.6));
+        CHECK(closeEnough(agentRateFor(mem, "k", "a"), (2.0 + 2.0 * 0.6) / 4.0));
+        CHECK(closeEnough(agentRateFor(mem, "k", "b"), (0.0 + 2.0 * 0.6) / 3.0));
+        CHECK(closeEnough(agentRateFor(mem, "k", "fresh"), 0.6));
+        CHECK(agentRateFor(mem, "k", "a") > agentRate(mem, "k"));
+        CHECK(agentRateFor(mem, "k", "b") < agentRate(mem, "k"));
+        CHECK(agentContextKey("k", "a") == "k|a");
+    }
+
+    // ---- 1.100: per-kind confidence ----
+    {
+        CHECK(agentConfidence(0) == 0.0);
+        CHECK(closeEnough(agentConfidence(1), 0.25));
+        CHECK(closeEnough(agentConfidence(3), 0.5));
+        CHECK(closeEnough(agentConfidence(9), 0.75));
+        CHECK(agentConfidenceLabel(agentConfidence(0)) == "none");
+        CHECK(agentConfidenceLabel(agentConfidence(1)) == "low");
+        CHECK(agentConfidenceLabel(agentConfidence(3)) == "medium");
+        CHECK(agentConfidenceLabel(agentConfidence(9)) == "high");
+    }
+
+    // ---- 1.100: cooldown before retrying a blocked action ----
+    {
+        CHECK(agentEpochFromIso("not-a-date") == 0);
+        CHECK(agentEpochFromIso("") == 0);
+        const long long t0 = agentEpochFromIso("2026-12-29T00:00:00Z");
+        const long long t1 = agentEpochFromIso("2026-12-29T01:00:00Z");
+        CHECK(t0 > 0 && t1 - t0 == 3600);
+        CHECK(agentBlockCooldownSeconds() == 6 * 3600);
+
+        AgentMemory mem;
+        AgentCandidate c; c.kind = "k"; c.context = "c";
+        AgentActResult fail; fail.ok = false; fail.detail = "f";
+        agentLearnInto(mem, c, fail, "2026-12-29T00:00:00Z");
+        agentLearnInto(mem, c, fail, "2026-12-29T00:00:00Z");
+        CHECK(agentIsBlocked(mem, "k", "c"));
+        CHECK(agentIsBlockedAt(mem, "k", "c", t1));
+        CHECK(agentBlockedRemainingSeconds(mem, "k", "c", t1) == 5 * 3600);
+        const long long t6 = agentEpochFromIso("2026-12-29T06:00:00Z");
+        CHECK(!agentIsBlockedAt(mem, "k", "c", t6));
+        CHECK(agentBlockedRemainingSeconds(mem, "k", "c", t6) == 0);
+        CHECK(!agentIsBlockedAt(mem, "k", "c", agentEpochFromIso("2026-12-29T07:00:00Z")));
+        CHECK(agentIsBlockedAt(mem, "k", "c", 0)); // unknown clock: stay blocked
+        CHECK(agentIsBlockedAt(mem, "other", "c", t1) == false);
+
+        // failing again after the cooldown restarts the cooldown and counts the failure
+        agentLearnInto(mem, c, fail, "2026-12-29T07:00:00Z");
+        CHECK(mem.blocked.size() == 1 && mem.blocked[0].failures == 3 && mem.blocked[0].since == "2026-12-29T07:00:00Z");
+        CHECK(agentIsBlockedAt(mem, "k", "c", agentEpochFromIso("2026-12-29T08:00:00Z")));
+        CHECK(agentBlockedRemainingSeconds(mem, "k", "c", agentEpochFromIso("2026-12-29T08:00:00Z")) == 5 * 3600);
+    }
+
+    // ---- 1.100: live test run only when the saved stamp is missing, stale or forced ----
+    {
+        AgentOptions o;
+        o.runTests = true;
+        CHECK(!agentShouldRunLiveTests(o, true, false));
+        CHECK(agentShouldRunLiveTests(o, false, false));
+        CHECK(agentShouldRunLiveTests(o, true, true));
+        o.forceTests = true;
+        CHECK(agentShouldRunLiveTests(o, true, false));
+        o.forceTests = false;
+        o.runTests = false;
+        CHECK(!agentShouldRunLiveTests(o, true, true));
+        CHECK(!agentShouldRunLiveTests(o, false, false));
+    }
+
+    // ---- 1.100: status shows per-kind confidence and blocked retry state ----
+    {
+        AgentMemory mem;
+        AgentCandidate c; c.kind = "k"; c.context = "c";
+        AgentActResult okr; okr.ok = true; okr.detail = "win";
+        AgentActResult fail; fail.ok = false; fail.detail = "fail";
+        for (int i = 0; i < 3; ++i) agentLearnInto(mem, c, okr, "w" + std::to_string(i));
+        const AgentMemorySummary sum = agentSummarize(mem);
+        const std::string statusJson = agentStatusJson(sum, mem, "");
+        CHECK(statusJson.find("\"confidence_label\": \"medium\"") != std::string::npos);
+        CHECK(statusJson.find("\"fail_streak\": 0") != std::string::npos);
+        CHECK(statusJson.find("\"contexts\"") != std::string::npos);
+        CHECK(statusJson.find("k|c") != std::string::npos);
+        const std::string statusText = agentStatusText(sum, mem, "");
+        CHECK(statusText.find("confidence medium (3 tries)") != std::string::npos);
+
+        AgentCandidate b; b.kind = "bad"; b.context = "x";
+        agentLearnInto(mem, b, fail, "2026-01-01T00:00:00Z");
+        agentLearnInto(mem, b, fail, "2026-01-01T00:00:00Z");
+        const AgentMemorySummary sum2 = agentSummarize(mem);
+        const std::string text2 = agentStatusText(sum2, mem, "");
+        CHECK(text2.find("ready to retry") != std::string::npos);
+        CHECK(agentStatusJson(sum2, mem, "").find("\"ready_for_retry\": true") != std::string::npos);
+        CHECK(agentStatusJson(sum2, mem, "").find("bad|x") != std::string::npos);
+
+        AgentMemory fresh;
+        agentLearnInto(fresh, b, fail, agentNowIso());
+        agentLearnInto(fresh, b, fail, agentNowIso());
+        CHECK(agentStatusText(agentSummarize(fresh), fresh, "").find("retry in ") != std::string::npos);
     }
 
     // ---- fixture repo for observe / decide / act / learn / run_cycle ----
@@ -831,19 +977,22 @@ static void testAgent()
     opt.skipMachine = true;
     opt.skipGh = true;
     opt.runTests = false;
+    opt.nowIso = "2026-12-29T23:00:00Z"; // 1.100: fixed clock for snapshot and cooldown tests
 
-    // ---- clean fixture: every check passes and there is nothing to do ----
+    // ---- clean fixture: all checks pass, the agent records the cycle, then nothing to do ----
     freshFixture();
     {
         const AgentObservation obs = agentObserve(opt);
         CHECK(obs.repoFound);
         CHECK(obs.version == V);
         CHECK(obs.tests.total == 4100 && obs.tests.failed == 0 && obs.tests.passed == 4100);
+        CHECK(obs.testsSource == "saved");
         CHECK(obs.deps.pinned == 2 && obs.deps.outdated == 0 && obs.deps.missing == 0);
         CHECK(obs.englishHits == 0 && obs.englishFiles >= 5);
         CHECK(obs.ci == "workflows present");
         CHECK(obs.memoryValid);
-        CHECK(obs.checks.size() >= 9);
+        CHECK(obs.cycleSnapshotStale);
+        CHECK(obs.checks.size() >= 10);
         bool allOk = true;
         for (const AgentCheck& c : obs.checks) if (!c.ok) allOk = false;
         CHECK(allOk);
@@ -853,13 +1002,48 @@ static void testAgent()
         CHECK(checkOk(obs, "english_check"));
         CHECK(checkOk(obs, "checksums"));
         CHECK(checkOk(obs, "memory_valid"));
+        CHECK(checkOk(obs, "memory_health"));
         CHECK(checkOk(obs, "deps"));
+        const std::string obsJson = agentObservationJson(obs);
+        CHECK(obsJson.find("\"source\": \"saved\"") != std::string::npos);
+        CHECK(obsJson.find("\"memory\"") != std::string::npos);
+
+        // 1.100: when nothing is broken the agent still records the observation
         const AgentCycleReport rep = agentRunCycle(opt);
-        CHECK(!rep.hasChosen);
-        CHECK(rep.candidates.empty());
-        CHECK(rep.reportLine == "agent: nothing to do · hit rate 0% (0/0) · 0 blocked");
-        CHECK(rep.result.ok && !rep.result.changed && rep.result.detail == "nothing to do");
+        CHECK(rep.hasChosen && rep.chosen.kind == "record_observation");
+        CHECK(rep.candidates.size() == 1);
+        CHECK(rep.result.ok && rep.result.changed);
+        CHECK(rep.result.detail.find("recorded cycle observation") == 0);
+        CHECK(rep.reportLine.find("agent: Record the cycle observation ") == 0);
+        CHECK(exists(".agent\\last-cycle.json"));
+        CHECK(get(".agent\\last-cycle.json").find("\"checks_ok\"") != std::string::npos);
+        CHECK(get(".agent\\last-cycle.json").find("\"summary\"") != std::string::npos);
         CHECK(rep.memorySaved);
+
+        // same day, same signals: honestly nothing to do
+        const AgentCycleReport rep2 = agentRunCycle(opt);
+        CHECK(!rep2.hasChosen);
+        CHECK(rep2.candidates.empty());
+        CHECK(rep2.reportLine == "agent: nothing to do · hit rate 100% (1/1) · 0 blocked");
+        CHECK(rep2.result.ok && !rep2.result.changed && rep2.result.detail == "nothing to do");
+
+        // dry run on a stale snapshot writes nothing; the real act is idempotent
+        std::filesystem::remove(base / ".agent" / "last-cycle.json", ec);
+        const std::string memBefore = get("agent-memory.json");
+        AgentOptions dry = opt;
+        dry.dryRun = true;
+        const AgentCycleReport dryRep = agentRunCycle(dry);
+        CHECK(dryRep.hasChosen && dryRep.chosen.kind == "record_observation");
+        CHECK(dryRep.result.ok && dryRep.result.changed);
+        CHECK(dryRep.result.detail.find("would record") == 0);
+        CHECK(!exists(".agent\\last-cycle.json"));
+        CHECK(get("agent-memory.json") == memBefore);
+        AgentCandidate ro; ro.kind = "record_observation"; ro.context = ".agent/last-cycle.json";
+        const AgentActResult ra1 = agentAct(ro, opt);
+        CHECK(ra1.ok && ra1.changed);
+        CHECK(exists(".agent\\last-cycle.json"));
+        const AgentActResult ra2 = agentAct(ro, opt);
+        CHECK(ra2.ok && !ra2.changed);
     }
 
     // ---- ranking uses the learned rate; two failures block; a win changes the pick ----
@@ -893,9 +1077,13 @@ static void testAgent()
         agentLearnInto(mem, cands[1], okr, "t4");
         CHECK(agentRate(mem, "create_release_notes") > 0.5);
         CHECK(agentScore(0.80, agentRate(mem, "create_release_notes")) > agentScore(0.80, 0.5));
+        // 1.100: context-aware rates pull the winning context up and the losing one down
+        CHECK(closeEnough(agentRateFor(mem, "sync_readme_badge", "README.md"), (0.0 + 2.0 * 0.25) / 4.0));
+        CHECK(closeEnough(agentRateFor(mem, "create_release_notes", "docs/releases/v" + V + ".md"), (2.0 + 2.0 * 0.75) / 4.0));
         const std::vector<AgentCandidate> ranked = agentDecide(obs, mem);
         CHECK(!ranked.empty());
         CHECK(ranked[0].kind == "create_release_notes");
+        CHECK(closeEnough(ranked[0].score, agentScore(0.80, 0.875)));
         CHECK(ranked[0].score > cands[0].score);
         CHECK(ranked[0].score > cands[1].score);
 
@@ -906,6 +1094,7 @@ static void testAgent()
         CHECK(rep.hasChosen);
         CHECK(rep.chosen.kind == "create_release_notes");
         CHECK(rep.skippedBlocked == 0);
+        CHECK(!rep.explored && !rep.retriedAfterCooldown);
         CHECK(rep.result.ok && rep.result.changed);
         CHECK(exists("docs\\releases\\v" + V + ".md"));
         CHECK(rep.memorySaved);
@@ -953,9 +1142,51 @@ static void testAgent()
         CHECK(rep.hasChosen);
         CHECK(rep.chosen.kind == "create_release_notes");
         CHECK(rep.skippedBlocked == 1);
+        CHECK(rep.explored && !rep.retriedAfterCooldown);
         CHECK(rep.result.ok && rep.result.changed);
         CHECK(get("README.md").find("Download-v1.98-") != std::string::npos);
         CHECK(exists("docs\\releases\\v" + V + ".md"));
+    }
+
+    // ---- 1.100: a blocked action is retried once its cooldown has passed ----
+    freshFixture();
+    put("README.md", makeReadme("1.98", true, 4100));
+    {
+        AgentMemory mem;
+        AgentCandidate badge; badge.kind = "sync_readme_badge"; badge.context = "README.md"; badge.base = 0.85;
+        AgentActResult fail; fail.ok = false; fail.detail = "fail";
+        agentLearnInto(mem, badge, fail, "2026-12-29T00:00:00Z");
+        agentLearnInto(mem, badge, fail, "2026-12-29T00:00:00Z");
+        CHECK(agentIsBlocked(mem, "sync_readme_badge", "README.md"));
+        std::string err;
+        CHECK(agentMemorySave(dir, mem, err));
+
+        // still inside the cooldown: the badge is skipped, the next action is explored
+        AgentOptions cooling = opt;
+        cooling.nowIso = "2026-12-29T01:00:00Z";
+        const AgentCycleReport rep1 = agentRunCycle(cooling);
+        CHECK(rep1.hasChosen && rep1.chosen.kind == "record_observation");
+        CHECK(rep1.skippedBlocked == 1);
+        CHECK(rep1.explored && !rep1.retriedAfterCooldown);
+        CHECK(get("README.md").find("Download-v1.98-") != std::string::npos);
+
+        // after the cooldown the blocked action gets one more try and the win clears the block
+        freshFixture();
+        put("README.md", makeReadme("1.98", true, 4100));
+        CHECK(agentMemorySave(dir, mem, err));
+        AgentOptions later = opt;
+        later.nowIso = "2026-12-29T07:00:00Z";
+        const AgentCycleReport rep2 = agentRunCycle(later);
+        CHECK(rep2.hasChosen && rep2.chosen.kind == "sync_readme_badge");
+        CHECK(rep2.skippedBlocked == 0);
+        CHECK(rep2.explored && rep2.retriedAfterCooldown);
+        CHECK(rep2.result.ok && rep2.result.changed);
+        CHECK(get("README.md").find("Download-v" + V + "-") != std::string::npos);
+        AgentMemory after;
+        CHECK(agentMemoryLoad(dir, after, err));
+        CHECK(!agentIsBlocked(after, "sync_readme_badge", "README.md"));
+        CHECK(after.stats["sync_readme_badge"].wins == 1 && after.stats["sync_readme_badge"].losses == 2);
+        CHECK(after.stats["sync_readme_badge"].failStreak == 0);
     }
 
     // ---- every candidate blocked: run_cycle reports nothing to do and leaves the file alone ----
@@ -964,20 +1195,25 @@ static void testAgent()
     {
         AgentMemory mem;
         AgentCandidate c; c.kind = "sync_readme_badge"; c.context = "README.md"; c.base = 0.85;
+        AgentCandidate ro; ro.kind = "record_observation"; ro.context = ".agent/last-cycle.json"; ro.base = 0.30;
         AgentActResult fail; fail.ok = false; fail.detail = "x";
         agentLearnInto(mem, c, fail, "t1");
         agentLearnInto(mem, c, fail, "t2");
+        agentLearnInto(mem, ro, fail, "t3");
+        agentLearnInto(mem, ro, fail, "t4");
         std::string err;
         CHECK(agentMemorySave(dir, mem, err));
         const AgentCycleReport rep = agentRunCycle(opt);
         CHECK(!rep.hasChosen);
-        CHECK(rep.skippedBlocked == 1);
-        CHECK(rep.candidates.size() == 1);
+        CHECK(rep.skippedBlocked == 2);
+        CHECK(rep.candidates.size() == 2);
+        CHECK(!rep.explored);
         CHECK(rep.result.ok && !rep.result.changed && rep.result.detail == "nothing to do");
         CHECK(rep.reportLine.find("agent: nothing to do") == 0);
-        CHECK(rep.reportLine.find("0% (0/2)") != std::string::npos);
-        CHECK(rep.reportLine.find("1 blocked") != std::string::npos);
+        CHECK(rep.reportLine.find("0% (0/4)") != std::string::npos);
+        CHECK(rep.reportLine.find("2 blocked") != std::string::npos);
         CHECK(get("README.md").find("Download-v1.98-") != std::string::npos);
+        CHECK(!exists(".agent\\last-cycle.json"));
     }
 
     // ---- dry run writes nothing and leaves memory alone ----
@@ -1070,6 +1306,131 @@ static void testAgent()
         CHECK(r1.ok && r1.changed);
         CHECK(get("README.md").find("[docs/NEW.md](docs/NEW.md)") != std::string::npos);
         CHECK(!agentAct(c, opt).changed);
+    }
+
+    // ---- 1.100: sync_notes_version keeps the README Notes version line true ----
+    {
+        freshFixture();
+        std::string r = makeReadme(V, true, 4100);
+        const std::string good = "- Version: **" + V + "**";
+        const size_t pos = r.find(good);
+        CHECK(pos != std::string::npos);
+        r.replace(pos, good.size(), "- Version: **1.98**");
+        put("README.md", r);
+        const AgentObservation obs = agentObserve(opt);
+        CHECK(obs.readmeNotesVersion == "1.98");
+        CHECK(!checkOk(obs, "version_consistency"));
+        AgentMemory mem;
+        const std::vector<AgentCandidate> cands = agentDecide(obs, mem);
+        bool hasNotes = false;
+        for (const AgentCandidate& c : cands) {
+            if (c.kind == "sync_notes_version" && c.context == "README.md") {
+                hasNotes = true;
+                CHECK(c.base == 0.72);
+            }
+        }
+        CHECK(hasNotes);
+        AgentCandidate c; c.kind = "sync_notes_version"; c.context = "README.md";
+        AgentOptions dry = opt; dry.dryRun = true;
+        const AgentActResult rd = agentAct(c, dry);
+        CHECK(rd.ok && rd.changed && rd.detail.find("would") == 0);
+        CHECK(get("README.md").find("- Version: **1.98**") != std::string::npos);
+        const AgentActResult r1 = agentAct(c, opt);
+        CHECK(r1.ok && r1.changed);
+        CHECK(get("README.md").find("- Version: **" + V + "**") != std::string::npos);
+        CHECK(!agentAct(c, opt).changed);
+        CHECK(checkOk(agentObserve(opt), "version_consistency"));
+        // no Notes version line: the check fails and the action says so honestly
+        const std::string full = makeReadme(V, true, 4100);
+        put("README.md", full.substr(0, full.find("- Version:")));
+        const AgentObservation obs2 = agentObserve(opt);
+        CHECK(obs2.readmeNotesVersion.empty());
+        CHECK(!checkOk(obs2, "version_consistency"));
+        const AgentActResult r2 = agentAct(c, opt);
+        CHECK(!r2.ok && r2.detail.find("no Version line") != std::string::npos);
+    }
+
+    // ---- 1.100: compact_memory archives old history and keeps the newest 100 ----
+    {
+        freshFixture();
+        AgentMemory mem;
+        AgentCandidate k; k.kind = "k"; k.context = "c";
+        AgentActResult okr; okr.ok = true; okr.detail = "w";
+        for (int i = 0; i < 160; ++i) agentLearnInto(mem, k, okr, "t" + std::to_string(i));
+        std::string err;
+        CHECK(agentMemorySave(dir, mem, err));
+        const AgentObservation obs = agentObserve(opt);
+        CHECK(obs.memoryValid && obs.memoryHistoryCount == 160);
+        CHECK(!checkOk(obs, "memory_health"));
+        AgentMemory saved;
+        CHECK(agentMemoryLoad(dir, saved, err));
+        const std::vector<AgentCandidate> cands = agentDecide(obs, saved);
+        bool hasCompact = false;
+        for (const AgentCandidate& c : cands) {
+            if (c.kind == "compact_memory" && c.context == "agent-memory.json") hasCompact = true;
+        }
+        CHECK(hasCompact);
+        AgentCandidate c; c.kind = "compact_memory"; c.context = "agent-memory.json";
+        AgentOptions dry = opt; dry.dryRun = true;
+        const AgentActResult rd = agentAct(c, dry);
+        CHECK(rd.ok && rd.changed && rd.detail.find("would") == 0);
+        CHECK(agentMemoryLoad(dir, saved, err) && saved.history.size() == 160);
+        const AgentActResult r1 = agentAct(c, opt);
+        CHECK(r1.ok && r1.changed);
+        CHECK(r1.detail.find("archived 60 old history entries") != std::string::npos);
+        CHECK(agentMemoryLoad(dir, saved, err));
+        CHECK(saved.history.size() == 100);
+        CHECK(saved.history.front().ts == "t60");
+        CHECK(saved.history.back().ts == "t159");
+        CHECK(saved.stats["k"].tries == 160);
+        bool archived = false;
+        for (const auto& entry : std::filesystem::directory_iterator(base / ".agent", ec)) {
+            const std::string name = utf8(entry.path().filename().wstring());
+            if (name.rfind("memory-history-", 0) == 0) {
+                archived = true;
+                std::ifstream in(widen(utf8(entry.path().wstring())), std::ios::binary);
+                std::ostringstream ss;
+                ss << in.rdbuf();
+                const nlohmann::json arr = nlohmann::json::parse(ss.str());
+                CHECK(arr.is_array() && arr.size() == 60);
+                CHECK(arr[0].value("ts", std::string()) == "t0");
+                CHECK(arr[59].value("ts", std::string()) == "t59");
+            }
+        }
+        CHECK(archived);
+        CHECK(!agentAct(c, opt).changed);
+        const AgentObservation obs2 = agentObserve(opt);
+        CHECK(checkOk(obs2, "memory_health"));
+        CHECK(obs2.memoryHistoryCount == 100);
+    }
+
+    // ---- 1.100: decide ranks contexts by their learned rate ----
+    {
+        freshFixture();
+        put("docs\\FEATURE-COMPARISON.md", "# FEATURE-COMPARISON: spectre 1.98 vs popular HWID spoofers (2026-12)\n");
+        put("docs\\TRACE-RESEARCH.md", "# Trace research notes (round 28, version 1.98)\n");
+        put(".agent\\test-results.json", "{\"timestamp\":\"2026-12-29T20:00:00Z\",\"command\":\"tests.bat\",\"total\":4100,\"passed\":4100,\"failed\":0,\"skipped\":0}\n");
+        AgentMemory mem;
+        AgentCandidate feat; feat.kind = "sync_docs_version"; feat.context = "docs/FEATURE-COMPARISON.md";
+        AgentCandidate trace; trace.kind = "sync_docs_version"; trace.context = "docs/TRACE-RESEARCH.md";
+        AgentActResult okr; okr.ok = true; okr.detail = "win";
+        AgentActResult fail; fail.ok = false; fail.detail = "fail";
+        agentLearnInto(mem, feat, okr, "t1");
+        agentLearnInto(mem, feat, okr, "t2");
+        agentLearnInto(mem, trace, fail, "t3");
+        agentLearnInto(mem, trace, fail, "t4");
+        CHECK(closeEnough(agentRate(mem, "sync_docs_version"), 0.5));
+        CHECK(closeEnough(agentRateFor(mem, "sync_docs_version", "docs/FEATURE-COMPARISON.md"), 0.75));
+        CHECK(closeEnough(agentRateFor(mem, "sync_docs_version", "docs/TRACE-RESEARCH.md"), 0.25));
+        CHECK(agentIsBlocked(mem, "sync_docs_version", "docs/TRACE-RESEARCH.md"));
+        const AgentObservation obs = agentObserve(opt);
+        const std::vector<AgentCandidate> ranked = agentDecide(obs, mem);
+        CHECK(ranked.size() >= 3);
+        CHECK(ranked[0].kind == "sync_docs_version" && ranked[0].context == "docs/FEATURE-COMPARISON.md");
+        CHECK(closeEnough(ranked[0].score, agentScore(0.70, 0.75)));
+        CHECK(ranked[1].kind == "sync_docs_version" && ranked[1].context == "docs/TRACE-RESEARCH.md");
+        CHECK(closeEnough(ranked[1].score, agentScore(0.70, 0.25)));
+        CHECK(ranked[2].kind == "record_observation");
     }
 
     // ---- act: checksum format, memory repair, missing test exe, consistency snapshot, audit score ----
@@ -1211,14 +1572,16 @@ static void testAgent()
         const AgentObservation obs = agentObserve(ro);
         CHECK(obs.repoFound);
         CHECK(obs.version == V);
-        CHECK(obs.checks.size() >= 9);
+        CHECK(obs.checks.size() >= 10);
         CHECK(checkOk(obs, "version_consistency"));
         CHECK(checkOk(obs, "readme_truth"));
         CHECK(checkOk(obs, "docs_index"));
         CHECK(checkOk(obs, "english_check"));
         CHECK(checkOk(obs, "checksums"));
         CHECK(checkOk(obs, "memory_valid"));
+        CHECK(checkOk(obs, "memory_health"));
         CHECK(checkOk(obs, "deps"));
+        CHECK(obs.testsSource == (obs.testStampExists ? "saved" : "none"));
         CHECK(obs.englishHits == 0);
         CHECK(obs.unlinkedDocs.empty());
         CHECK(obs.brokenLinks.empty());
@@ -2117,7 +2480,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.99");
+    CHECK(std::string(versionString()) == "1.100");
 
     // 1.23: backup integrity (pure helpers).
     {

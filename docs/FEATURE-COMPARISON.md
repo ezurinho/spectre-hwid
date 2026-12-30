@@ -1,6 +1,6 @@
-# FEATURE-COMPARISON: spectre 1.99 vs popular HWID spoofers (2026-12)
+# FEATURE-COMPARISON: spectre 1.100 vs popular HWID spoofers (2026-12)
 
-Research snapshot (GitHub API + READMEs, Dec 2026; updated for 1.99 on 2026-12-29).
+Research snapshot (GitHub API + READMEs, Dec 2026; updated for 1.100 on 2026-12-29).
 Stars and licenses as read from the GitHub API on 2026-12-19. Goal: list every
 feature the popular open-source tools cover and show which ones spectre covers in
 user mode (no driver, no kernel).

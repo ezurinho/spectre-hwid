@@ -1,0 +1,76 @@
+{
+  "timestamp": "2026-12-30T00:43:50Z",
+  "date": "2026-12-30",
+  "version": "1.100",
+  "checks_ok": 10,
+  "checks_total": 11,
+  "failed_checks": [
+    "consistency_report"
+  ],
+  "tests_total": 4444,
+  "tests_failed": 0,
+  "ci": "windows: success @16002d8",
+  "errors": [
+    "refresh_test_results: tests failed: 4444 checks, 1 failures"
+  ],
+  "summary": {
+    "checks": [
+      {
+        "detail": "all 8 places say 1.100",
+        "name": "version_consistency",
+        "ok": true
+      },
+      {
+        "detail": "every docs/*.md is linked from README.md",
+        "name": "docs_index",
+        "ok": true
+      },
+      {
+        "detail": "links ok, agent section present, test count matches saved tests (4444)",
+        "name": "readme_truth",
+        "ok": true
+      },
+      {
+        "detail": "no Spanish leftovers in 67 files",
+        "name": "english_check",
+        "ok": true
+      },
+      {
+        "detail": "valid sha256 line for spectre.exe",
+        "name": "checksums",
+        "ok": true
+      },
+      {
+        "detail": "2 pinned, 0 floating, 0 missing",
+        "name": "deps",
+        "ok": true
+      },
+      {
+        "detail": "5 issue(s), 2 note(s) (106 checks)",
+        "name": "consistency_report",
+        "ok": false
+      },
+      {
+        "detail": "232 entries, present 180, missing 52, realism 70/100 (mixed)",
+        "name": "audit_report",
+        "ok": true
+      }
+    ],
+    "ci": "windows: success @16002d8",
+    "deps": {
+      "missing": 0,
+      "outdated": 0,
+      "pinned": 2
+    },
+    "errors": [
+      "refresh_test_results: tests failed: 4444 checks, 1 failures"
+    ],
+    "tests": {
+      "failed": 0,
+      "passed": 4444,
+      "skipped": 0,
+      "total": 4444
+    },
+    "version": "1.100"
+  }
+}

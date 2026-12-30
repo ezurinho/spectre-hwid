@@ -1,8 +1,47 @@
 # spectre
 
-[![Download spectre 1.99](https://img.shields.io/badge/Download-v1.99-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
+[![Download spectre 1.100](https://img.shields.io/badge/Download-v1.100-2ea44f?style=for-the-badge&logo=github)](https://github.com/ezurinho/spectre-hwid/releases/latest)
 
 [Security](SECURITY.md) · [MIT License](LICENSE) · [CI](.github/workflows/windows.yml) · [Release](.github/workflows/release.yml) · [docs/renders](docs/renders)
+
+## What 1.100 changes
+
+- **Smarter repo agent learning.** The repo agent now uses context-aware
+  success rates: each action kind has its own rate and each kind + context
+  pair shrinks toward the kind rate (`agentRateFor`, prior 2 tries), so a fix
+  that works on one file is picked first for that file. The kind rate blends
+  the Laplace rate with the last 10 outcomes of that kind (recency weighting),
+  so it reacts faster after a long streak while starting at 0.5. Every kind
+  and context keeps a failure streak that resets on a win. A blocked action
+  now waits 6 hours (`agentBlockCooldownSeconds`) before one more try; a win
+  clears the block and a new failure restarts the cooldown.
+- **Status with confidence and retry time.** `spectre --agent-status` shows
+  per-kind confidence (`none`, `low`, `medium`, `high` from tries), the
+  failure streak, context rates, and whether a blocked action is ready to
+  retry or when it can retry. `--agent-json` adds `contexts`, `confidence`,
+  `confidence_label`, `fail_streak`, `ready_for_retry` and
+  `remaining_seconds`.
+- **Explore instead of sitting idle.** When the top action is blocked,
+  `run_cycle` explores the next ranked action (`explored` in the JSON) and
+  retries a blocked action after its cooldown (`retried_after_cooldown`).
+  When nothing is broken the agent still records the cycle in
+  `.agent/last-cycle.json` (`record_observation`, once per UTC day or when a
+  repo signal changes); a second cycle with the same signals reports
+  `nothing to do` honestly.
+- **New actions and checks.** `sync_notes_version` keeps the
+  `- Version: **1.100**` line in README Notes in sync (now part of
+  `version_consistency`), `compact_memory` archives the oldest history
+  entries to `.agent/memory-history-<stamp>.json` and keeps the newest 100
+  when the history passes 150 entries, and `record_observation` saves the
+  observation summary. The new `memory_health` check covers history length,
+  blocked count and hit rate. `agent-memory.json` adds `contexts` and
+  `fail_streak`; memory from 1.99 still loads.
+- **Faster observe.** `agentObserve` reuses fresh saved test results
+  (`.agent/test-results.json`) and only runs `build\spectre-tests.exe` when
+  the stamp is missing or older than the sources. Observation JSON adds
+  `tests.source` (`live`, `saved` or `none`) and a memory summary.
+- **Agent run on this PC.** Ran 8 cycles on the 1.100 checkout: `refresh_test_results` failed once (4444 checks, 1 failure while the saved stamp was missing), then `refresh_test_results` (4444 checks, 0 failures) and `record_observation` (10/11 checks ok, saved tests), and the last cycle says `nothing to do`. Hit rate 89% (8/9), 0 blocked; the failed try lowered the kind rate and the next win reset the failure streak. Observe on this PC: version 1.100, tests 4444/4444 (live on the first cycles, saved after the refresh), 10/11 checks ok (failed: `consistency_report` with 5 read-only machine issues, codes in `.agent/consistency.json`), CI windows: success @16002d8.
+- **Tests.** 4444 checks, 0 failures. Renders at docs/renders/spectre-1.100-*.png.
 
 ## What 1.99 changes
 
@@ -48,19 +87,28 @@
 
 spectre has a small self-learning agent (no LLM, rules only). It runs a loop:
 
-- **OBSERVE**: reads the repo signals: version places, README truth, docs
-  links, checksum format, English check, saved test results, memory health,
-  dependency pins, CI state, and on this PC the read-only `--consistency` and
-  `--audit` reports. No full build runs inside a cycle.
+- **OBSERVE**: reads the repo signals: version places (including the README
+  Notes version line), README truth, docs links, checksum format, English
+  check, saved test results, memory health, dependency pins, CI state, the
+  saved cycle snapshot (`.agent/last-cycle.json`), and on this PC the
+  read-only `--consistency` and `--audit` reports. It reuses fresh saved test
+  results and only runs the test exe when the stamp is missing or stale. No
+  full build runs inside a cycle.
 - **DECIDE**: ranks safe actions with rules. `score = base * (0.25 + 0.75 * rate)`
-  where `rate = (wins + 1) / (wins + losses + 2)` is the learned success rate
-  of that action kind (0.5 at the start).
-- **ACT**: applies the best non-blocked action for real. Actions are safe,
-  idempotent and never touch the machine IDs.
+  where `rate` is the context-aware learned rate: the kind rate blends the
+  Laplace rate `(wins + 1) / (wins + losses + 2)` with the last 10 outcomes of
+  that kind (recency weighting), and the kind + context rate shrinks toward
+  the kind rate with a prior of 2 tries. Both start at 0.5.
+- **ACT**: applies the best non-blocked action for real (including
+  `sync_notes_version`, `compact_memory` and `record_observation`). Actions
+  are safe, idempotent and never touch the machine IDs. When the top action
+  is blocked the next ranked action is explored; a blocked action is retried
+  after a 6 hour cooldown.
 - **LEARN**: saves every decision and its outcome in `agent-memory.json`
-  (history capped at the 200 newest entries). An action that fails twice for
-  the same context is added to `blocked` and skipped; a success clears the
-  block. Hit rate = wins / tries.
+  (history capped at the 200 newest entries, `contexts` per kind + context,
+  `fail_streak` that resets on a win). An action that fails twice in a row
+  for the same kind + context is added to `blocked` and skipped until its
+  cooldown passes; a success clears the block. Hit rate = wins / tries.
 
 Commands:
 
@@ -73,8 +121,8 @@ Commands:
 
 Memory file: `agent-memory.json` at the repo root. Saved test results:
 `.agent/test-results.json`. Consistency snapshot: `.agent/consistency.json`
-(finding codes only). The GUI Advanced view "Repo agent" card shows the same
-one-line status:
+(finding codes only). Last cycle observation: `.agent/last-cycle.json`. The
+GUI Advanced view "Repo agent" card shows the same one-line status:
 
 ```text
 agent: <last decision> · hit rate NN% (wins/tries) · N blocked
@@ -1634,14 +1682,15 @@ identifier randomizer for testing, privacy and tooling, not as a guarantee.
   apply when the adapter restarts.
 - The SMBIOS path needs read/write on `mssmbios\Data` (elevated prompt).
 - Build: `build.bat` (MSVC, C++20, `/W4 /permissive-`). Output `build\spectre.exe`.
-- Version: **1.99** (repo agent: observe / decide / act / learn, `agent-memory.json`, agent CLI flags, GUI Repo agent card). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
+- Version: **1.100** (repo agent round 2: context-aware and recency-weighted rates, failure streaks, 6 hour cooldown retries, confidence in status, new actions `sync_notes_version`, `compact_memory`, `record_observation`, faster observe). `spectre --check-update` and `spectre --update` report the version; the dialog shows the update buttons.
 - Tests: `tests.bat` covers SMBIOS table patching (types 0/1/2/3/4/11/17), the validator,
   audit helpers, the HTML report, the auto-rotate task XML, the restore preview, the system
   volume guard, the CHID count parser, the hostname shape, UUID v4/v5 shape and vectors, MAC OUI
   helpers, CHID derivation, serial/product-id generators, hex encoding, and the repo agent
-  (rate math, blocking and unblocking, memory JSON, fixture cycles, every action).
+  (rate math, context and recency rates, confidence, failure streaks, cooldown retries,
+  blocking and unblocking, memory JSON, fixture cycles, every action).
   They do not touch the registry or the real `%ProgramData%\Spectre` folder: file-path tests run
   against a throwaway `SPECTRE_DATA_DIR` under `%TEMP%`.
 - `third_party/json` is nlohmann/json (MIT), used for the backup file.
 - Release assets are built by `.github/workflows/release.yml` on every `v*` tag: `spectre.exe`, `SHA256SUMS.txt` and the signed `SHA256SUMS.txt.sig`. The root `SHA256SUMS.txt` mirrors the current release assets (`spectre.exe`).
-- Test count: `build\spectre-tests.exe` prints `4283 checks, 0 failures`.
+- Test count: `build\spectre-tests.exe` prints `4444 checks, 0 failures`.

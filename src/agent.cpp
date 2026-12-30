@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -376,6 +377,49 @@ bool readJsonObject(const std::string& path, nlohmann::json& out)
         return false;
     }
     return out.is_object();
+}
+
+// 1.100: compact observation summary used by record_observation and its compare.
+// Memory counts change every cycle and the repo path differs per machine, so
+// those checks stay out of the compare.
+nlohmann::json observationSummaryJson(const AgentObservation& obs)
+{
+    nlohmann::json j;
+    j["version"] = obs.version;
+    nlohmann::json tests;
+    tests["total"] = obs.tests.total;
+    tests["passed"] = obs.tests.passed;
+    tests["failed"] = obs.tests.failed;
+    tests["skipped"] = obs.tests.skipped;
+    j["tests"] = tests;
+    nlohmann::json checks = nlohmann::json::array();
+    for (const AgentCheck& c : obs.checks) {
+        if (c.name == "memory_valid" || c.name == "memory_health" || c.name == "repo_root") continue;
+        nlohmann::json e;
+        e["name"] = c.name;
+        e["ok"] = c.ok;
+        e["detail"] = c.detail;
+        checks.push_back(e);
+    }
+    j["checks"] = checks;
+    j["ci"] = obs.ci;
+    j["errors"] = obs.errors;
+    nlohmann::json deps;
+    deps["missing"] = obs.deps.missing;
+    deps["outdated"] = obs.deps.outdated;
+    deps["pinned"] = obs.deps.pinned;
+    j["deps"] = deps;
+    return j;
+}
+
+std::string shortDuration(long long seconds)
+{
+    if (seconds < 0) seconds = 0;
+    const long long totalMins = (seconds + 59) / 60;
+    const long long hours = totalMins / 60;
+    const long long mins = totalMins % 60;
+    if (hours > 0) return std::to_string(hours) + "h " + std::to_string(mins) + "m";
+    return std::to_string(mins) + "m";
 }
 
 // Runs a command line without any window and captures stdout + stderr.
@@ -1090,6 +1134,112 @@ AgentActResult actRecordAuditScore(bool dryRun)
     return { true, true, "recorded realism " + std::to_string(score.score) + "/100 (" + score.verdict + ")" };
 }
 
+// 1.100: sync the "- Version: **X**" line in README Notes.
+AgentActResult actSyncNotesVersion(const std::string& root, const std::string& ver, bool dryRun)
+{
+    const std::string path = joinPath(root, "README.md");
+    std::string readme;
+    if (!readTextFile(path, readme)) return { false, false, "README.md not found" };
+    std::vector<std::string> lines = splitLines(readme);
+    bool found = false;
+    bool changed = false;
+    for (std::string& line : lines) {
+        if (line.find("- Version: **") == std::string::npos) continue;
+        found = true;
+        const std::string fixed = replaceVersionAfter(line, "- Version: **", ver);
+        if (fixed != line) {
+            line = fixed;
+            changed = true;
+        }
+        break;
+    }
+    if (!found) return { false, false, "README Notes has no Version line" };
+    if (!changed) return { true, false, "README Notes already says " + ver };
+    if (dryRun) return { true, true, "would set the README Notes version to " + ver };
+    std::string out;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        if (i) out += "\n";
+        out += lines[i];
+    }
+    std::string err;
+    if (!writeFileAtomic(path, out, err)) return { false, false, err };
+    return { true, true, "README Notes version set to " + ver };
+}
+
+// 1.100: memory health. Archive the oldest history entries and keep the newest 100.
+AgentActResult actCompactMemory(const std::string& root, bool dryRun)
+{
+    AgentMemory memory;
+    std::string err;
+    if (!agentMemoryLoad(root, memory, err)) return { false, false, err };
+    const size_t limit = 150;
+    const size_t keep = 100;
+    if (memory.history.size() <= limit)
+        return { true, false, "memory history already compact (" + std::to_string(memory.history.size()) + " entries)" };
+    const size_t drop = memory.history.size() - keep;
+    const std::string archiveRel = ".agent/memory-history-" + timestamp() + ".json";
+    if (dryRun)
+        return { true, true, "would archive " + std::to_string(drop) + " old history entries and keep " + std::to_string(keep) };
+    nlohmann::ordered_json arr = nlohmann::ordered_json::array();
+    for (size_t i = 0; i < drop; ++i) {
+        const AgentHistoryEntry& h = memory.history[i];
+        nlohmann::ordered_json e;
+        e["ts"] = h.ts;
+        e["kind"] = h.kind;
+        e["context"] = h.context;
+        e["score"] = h.score;
+        e["ok"] = h.ok;
+        e["detail"] = h.detail;
+        arr.push_back(e);
+    }
+    std::string werr;
+    if (!writeFileAtomic(joinPath(root, normalizeSlashes(archiveRel)), arr.dump(2) + "\n", werr))
+        return { false, false, werr };
+    memory.history.erase(memory.history.begin(), memory.history.begin() + static_cast<std::ptrdiff_t>(drop));
+    if (!agentMemorySave(root, memory, werr)) return { false, false, werr };
+    return { true, true, "archived " + std::to_string(drop) + " old history entries to " + archiveRel + ", kept " + std::to_string(keep) };
+}
+
+// 1.100: record the current observation in .agent/last-cycle.json (one per UTC day
+// or when the repo signals change). Keeps the agent working when nothing is broken.
+AgentActResult actRecordObservation(const std::string& root, const AgentObservation& obs, bool dryRun)
+{
+    const nlohmann::json summary = observationSummaryJson(obs);
+    const std::string path = joinPath(root, ".agent\\last-cycle.json");
+    const std::string date = obs.timestamp.size() >= 10 ? obs.timestamp.substr(0, 10) : std::string();
+    nlohmann::json old;
+    if (readJsonObject(path, old)) {
+        try {
+            if (old.contains("summary") && old["summary"] == summary && old.value("date", std::string()) == date)
+                return { true, false, "cycle observation already recorded for " + date };
+        } catch (...) {
+        }
+    }
+    int okCount = 0;
+    nlohmann::ordered_json failed = nlohmann::ordered_json::array();
+    for (const AgentCheck& c : obs.checks) {
+        if (c.ok) ++okCount;
+        else failed.push_back(c.name);
+    }
+    if (dryRun) return { true, true, "would record the cycle observation in .agent/last-cycle.json" };
+    nlohmann::ordered_json j;
+    j["timestamp"] = obs.timestamp;
+    j["date"] = date;
+    j["version"] = obs.version;
+    j["checks_ok"] = okCount;
+    j["checks_total"] = static_cast<int>(obs.checks.size());
+    j["failed_checks"] = failed;
+    j["tests_total"] = obs.tests.total;
+    j["tests_failed"] = obs.tests.failed;
+    j["ci"] = obs.ci;
+    j["errors"] = obs.errors;
+    j["summary"] = nlohmann::ordered_json::parse(summary.dump());
+    std::string err;
+    if (!writeFileAtomic(path, j.dump(2) + "\n", err)) return { false, false, err };
+    return { true, true, "recorded cycle observation: " + std::to_string(okCount) + "/" + std::to_string(obs.checks.size())
+        + " checks ok, tests " + std::to_string(obs.tests.passed) + "/" + std::to_string(obs.tests.total) };
+}
+
 } // namespace
 
 // ---- pure helpers ----------------------------------------------------------
@@ -1111,7 +1261,48 @@ double agentRate(const AgentMemory& memory, const std::string& kind)
     if (it == memory.stats.end()) return 0.5;
     const int wins = it->second.wins;
     const int losses = it->second.losses;
-    return static_cast<double>(wins + 1) / static_cast<double>(wins + losses + 2);
+    const double laplace = static_cast<double>(wins + 1) / static_cast<double>(wins + losses + 2);
+    // 1.100: recency weighting. The last 10 outcomes of this kind pull the rate
+    // faster after a long streak; with 10 or fewer tries it equals the Laplace rate.
+    int recentWins = 0;
+    int recentLosses = 0;
+    for (auto h = memory.history.rbegin(); h != memory.history.rend() && recentWins + recentLosses < 10; ++h) {
+        if (h->kind != kind) continue;
+        if (h->ok) ++recentWins;
+        else ++recentLosses;
+    }
+    if (recentWins + recentLosses == 0) return laplace;
+    const double recent = static_cast<double>(recentWins + 1) / static_cast<double>(recentWins + recentLosses + 2);
+    return 0.5 * (laplace + recent);
+}
+
+std::string agentContextKey(const std::string& kind, const std::string& context)
+{
+    return kind + "|" + context;
+}
+
+double agentRateFor(const AgentMemory& memory, const std::string& kind, const std::string& context)
+{
+    const double kindRate = agentRate(memory, kind);
+    const auto it = memory.contexts.find(agentContextKey(kind, context));
+    if (it == memory.contexts.end() || it->second.tries <= 0) return kindRate;
+    // 1.100: shrink the context rate toward the kind rate with a prior of 2 tries.
+    const double prior = 2.0;
+    return (static_cast<double>(it->second.wins) + prior * kindRate) / (static_cast<double>(it->second.tries) + prior);
+}
+
+double agentConfidence(int tries)
+{
+    if (tries <= 0) return 0.0;
+    return static_cast<double>(tries) / static_cast<double>(tries + 3);
+}
+
+std::string agentConfidenceLabel(double confidence)
+{
+    if (confidence < 0.2) return "none";
+    if (confidence < 0.45) return "low";
+    if (confidence < 0.75) return "medium";
+    return "high";
 }
 
 double agentHitRate(const AgentMemory& memory)
@@ -1135,6 +1326,70 @@ bool agentIsBlocked(const AgentMemory& memory, const std::string& kind, const st
         if (b.kind == kind && b.context == context) return true;
     }
     return false;
+}
+
+long long agentEpochFromIso(const std::string& iso)
+{
+    int y = 0, mo = 0, d = 0, h = 0, mi = 0, s = 0;
+    if (sscanf_s(iso.c_str(), "%4d-%2d-%2dT%2d:%2d:%2d", &y, &mo, &d, &h, &mi, &s) != 6) return 0;
+    if (y < 1970 || mo < 1 || mo > 12 || d < 1 || d > 31 || h < 0 || h > 23 || mi < 0 || mi > 59 || s < 0 || s > 60) return 0;
+    std::tm tm{};
+    tm.tm_year = y - 1900;
+    tm.tm_mon = mo - 1;
+    tm.tm_mday = d;
+    tm.tm_hour = h;
+    tm.tm_min = mi;
+    tm.tm_sec = s;
+    return static_cast<long long>(_mkgmtime(&tm));
+}
+
+long long agentBlockCooldownSeconds()
+{
+    return 6 * 3600;
+}
+
+bool agentIsBlockedAt(const AgentMemory& memory, const std::string& kind, const std::string& context, long long nowEpoch)
+{
+    const AgentBlocked* found = nullptr;
+    for (const AgentBlocked& b : memory.blocked) {
+        if (b.kind == kind && b.context == context) {
+            found = &b;
+            break;
+        }
+    }
+    if (!found) return false;
+    if (nowEpoch <= 0) return true;
+    const long long since = agentEpochFromIso(found->since);
+    if (since <= 0) return true;
+    if (nowEpoch < since) return true;
+    return nowEpoch - since < agentBlockCooldownSeconds();
+}
+
+long long agentBlockedRemainingSeconds(const AgentMemory& memory, const std::string& kind, const std::string& context, long long nowEpoch)
+{
+    const AgentBlocked* found = nullptr;
+    for (const AgentBlocked& b : memory.blocked) {
+        if (b.kind == kind && b.context == context) {
+            found = &b;
+            break;
+        }
+    }
+    if (!found) return 0;
+    const long long cooldown = agentBlockCooldownSeconds();
+    if (nowEpoch <= 0) return cooldown;
+    const long long since = agentEpochFromIso(found->since);
+    if (since <= 0) return cooldown;
+    const long long elapsed = nowEpoch - since;
+    if (elapsed < 0) return cooldown;
+    const long long remaining = cooldown - elapsed;
+    return remaining > 0 ? remaining : 0;
+}
+
+bool agentShouldRunLiveTests(const AgentOptions& options, bool stampOk, bool stampStale)
+{
+    if (!options.runTests) return false;
+    if (options.forceTests) return true;
+    return !stampOk || stampStale;
 }
 
 int agentConsecutiveFailures(const AgentMemory& memory, const std::string& kind, const std::string& context)
@@ -1190,6 +1445,7 @@ AgentMemorySummary agentSummarize(const AgentMemory& memory)
         s.tries += entry.second.tries;
     }
     s.hitRate = s.tries > 0 ? static_cast<double>(s.wins) / static_cast<double>(s.tries) : 0.0;
+    s.contexts = memory.contexts;
     s.blocked = memory.blocked;
     s.blockedCount = static_cast<int>(memory.blocked.size());
     if (!memory.history.empty()) {
@@ -1209,8 +1465,19 @@ std::string agentMemoryToJson(const AgentMemory& memory)
         s["wins"] = entry.second.wins;
         s["losses"] = entry.second.losses;
         s["tries"] = entry.second.tries;
+        s["fail_streak"] = entry.second.failStreak;
         s["last"] = entry.second.last;
         j["stats"][entry.first] = s;
+    }
+    j["contexts"] = nlohmann::ordered_json::object();
+    for (const auto& entry : memory.contexts) {
+        nlohmann::ordered_json s;
+        s["wins"] = entry.second.wins;
+        s["losses"] = entry.second.losses;
+        s["tries"] = entry.second.tries;
+        s["fail_streak"] = entry.second.failStreak;
+        s["last"] = entry.second.last;
+        j["contexts"][entry.first] = s;
     }
     j["blocked"] = nlohmann::ordered_json::array();
     for (const AgentBlocked& b : memory.blocked) {
@@ -1283,12 +1550,36 @@ bool agentMemoryFromJson(const std::string& text, AgentMemory& out, std::string&
             st.wins = it.value().value("wins", 0);
             st.losses = it.value().value("losses", 0);
             st.tries = it.value().value("tries", 0);
+            st.failStreak = it.value().value("fail_streak", 0);
             st.last = it.value().value("last", std::string());
-            if (st.wins < 0 || st.losses < 0 || st.tries < 0) {
+            if (st.wins < 0 || st.losses < 0 || st.tries < 0 || st.failStreak < 0) {
                 error = "negative stats for " + it.key();
                 return false;
             }
             mem.stats[it.key()] = st;
+        }
+        if (j.contains("contexts")) {
+            if (!j["contexts"].is_object()) {
+                error = "bad contexts object";
+                return false;
+            }
+            for (auto it = j["contexts"].begin(); it != j["contexts"].end(); ++it) {
+                if (!it.value().is_object()) {
+                    error = "bad context stats entry for " + it.key();
+                    return false;
+                }
+                AgentContextStats cs;
+                cs.wins = it.value().value("wins", 0);
+                cs.losses = it.value().value("losses", 0);
+                cs.tries = it.value().value("tries", 0);
+                cs.failStreak = it.value().value("fail_streak", 0);
+                cs.last = it.value().value("last", std::string());
+                if (cs.wins < 0 || cs.losses < 0 || cs.tries < 0 || cs.failStreak < 0) {
+                    error = "negative context stats for " + it.key();
+                    return false;
+                }
+                mem.contexts[it.key()] = cs;
+            }
         }
         for (const auto& b : j["blocked"]) {
             if (!b.is_object()) {
@@ -1342,6 +1633,12 @@ void agentLearnInto(AgentMemory& memory, const AgentCandidate& candidate, const 
     else st.losses += 1;
     st.last = ts;
 
+    AgentContextStats& cs = memory.contexts[agentContextKey(candidate.kind, candidate.context)];
+    cs.tries += 1;
+    if (result.ok) cs.wins += 1;
+    else cs.losses += 1;
+    cs.last = ts;
+
     AgentHistoryEntry h;
     h.ts = ts;
     h.kind = candidate.kind;
@@ -1352,17 +1649,30 @@ void agentLearnInto(AgentMemory& memory, const AgentCandidate& candidate, const 
     memory.history.push_back(h);
     while (memory.history.size() > 200) memory.history.erase(memory.history.begin());
 
+    // 1.100: failure streaks reset on success and are stored for status output.
+    const int streak = result.ok ? 0 : agentConsecutiveFailures(memory, candidate.kind, candidate.context);
+    cs.failStreak = streak;
+    int kindStreak = 0;
+    if (!result.ok) {
+        for (auto it = memory.history.rbegin(); it != memory.history.rend(); ++it) {
+            if (it->kind != candidate.kind) continue;
+            if (it->ok) break;
+            ++kindStreak;
+        }
+    }
+    st.failStreak = kindStreak;
+
     if (result.ok) {
         memory.blocked.erase(std::remove_if(memory.blocked.begin(), memory.blocked.end(),
             [&](const AgentBlocked& b) { return b.kind == candidate.kind && b.context == candidate.context; }),
             memory.blocked.end());
         return;
     }
-    const int streak = agentConsecutiveFailures(memory, candidate.kind, candidate.context);
     if (streak < 2) return;
     for (AgentBlocked& b : memory.blocked) {
         if (b.kind == candidate.kind && b.context == candidate.context) {
-            if (b.failures < streak) b.failures = streak;
+            b.failures = streak;
+            b.since = ts; // 1.100: the cooldown starts again from the latest failure
             return;
         }
     }
@@ -1456,7 +1766,7 @@ std::string agentFindRepoRoot(const std::string& hint)
 AgentObservation agentObserve(const AgentOptions& options)
 {
     AgentObservation obs;
-    obs.timestamp = agentNowIso();
+    obs.timestamp = options.nowIso.empty() ? agentNowIso() : options.nowIso;
     obs.version = versionString();
     obs.ci = "unknown";
     obs.tests.command = "tests.bat";
@@ -1479,6 +1789,7 @@ AgentObservation agentObserve(const AgentOptions& options)
     readTextFile(joinPath(root, "README.md"), readme);
     obs.readmeBadgeVersion = versionAfterMarker(readme, "Download-v");
     obs.readmeAltVersion = versionAfterMarker(readme, "![Download spectre ");
+    obs.readmeNotesVersion = versionAfterMarker(readme, "- Version: **"); // 1.100
     obs.readmeHasCurrentSection = readmeHasHeading(readme, "## What " + ver + " changes");
     obs.readmeHasAgentSection = readmeHasHeading(readme, "## Repo agent");
 
@@ -1532,6 +1843,8 @@ AgentObservation agentObserve(const AgentOptions& options)
         else { ++places; if (obs.featureComparisonVersion != ver) problems.push_back("FEATURE-COMPARISON title says " + obs.featureComparisonVersion); }
         if (obs.traceResearchVersion.empty()) problems.push_back("docs/TRACE-RESEARCH.md title has no version");
         else { ++places; if (obs.traceResearchVersion != ver) problems.push_back("TRACE-RESEARCH title says " + obs.traceResearchVersion); }
+        if (obs.readmeNotesVersion.empty()) problems.push_back("README Notes has no Version line");
+        else { ++places; if (obs.readmeNotesVersion != ver) problems.push_back("README Notes says " + obs.readmeNotesVersion); }
         obs.checks.push_back({ "version_consistency", problems.empty(),
             problems.empty() ? ("all " + std::to_string(places) + " places say " + ver) : joinList(problems, "; ") });
     }
@@ -1601,8 +1914,9 @@ AgentObservation agentObserve(const AgentOptions& options)
         }
     }
 
-    // live tests (light: runs the built test exe, never builds)
-    if (options.runTests) {
+    // live tests (light: runs the built test exe only when the saved results are
+    // missing or stale; 1.100 reuses a fresh stamp so observe stays fast)
+    if (agentShouldRunLiveTests(options, stampOk, obs.testStampStale)) {
         const std::string testExe = joinPath(root, "build\\spectre-tests.exe");
         if (fileExists(testExe)) {
             std::string out;
@@ -1627,6 +1941,7 @@ AgentObservation agentObserve(const AgentOptions& options)
         obs.tests.skipped = stampSkipped;
         obs.tests.command = stampCommand.empty() ? "tests.bat" : stampCommand;
     }
+    obs.testsSource = obs.testsRan ? "live" : (stampOk ? "saved" : "none");
     if (stampOk && obs.testsRan && (stampTotal != obs.tests.total || stampFailed != obs.tests.failed)) obs.testStampStale = true;
     if (obs.tests.failed > 0) obs.errors.push_back("tests: " + std::to_string(obs.tests.failed) + " failures");
 
@@ -1688,6 +2003,20 @@ AgentObservation agentObserve(const AgentOptions& options)
         obs.memoryError = memErr;
         obs.checks.push_back({ "memory_valid", false, memErr });
         obs.errors.push_back("memory: " + memErr);
+    }
+    if (obs.memoryValid) {
+        const AgentMemorySummary msum = agentSummarize(memory);
+        obs.memoryHistoryCount = static_cast<int>(memory.history.size());
+        obs.memoryBlockedCount = static_cast<int>(memory.blocked.size());
+        obs.memoryHitRate = msum.hitRate;
+        obs.memoryHealthOk = obs.memoryHistoryCount <= 150 && obs.memoryBlockedCount <= 20;
+        obs.checks.push_back({ "memory_health", obs.memoryHealthOk,
+            std::to_string(memory.stats.size()) + " kinds, " + std::to_string(obs.memoryHistoryCount) + " history, "
+                + std::to_string(obs.memoryBlockedCount) + " blocked, hit rate "
+                + agentHitRatePercent(msum.wins, msum.tries) + " (" + std::to_string(msum.wins) + "/" + std::to_string(msum.tries) + ")" });
+    } else {
+        obs.memoryHealthOk = false;
+        obs.checks.push_back({ "memory_health", false, "memory not loaded" });
     }
     if (obs.memoryValid) {
         for (auto it = memory.history.rbegin(); it != memory.history.rend() && obs.errors.size() < 10; ++it) {
@@ -1798,6 +2127,26 @@ AgentObservation agentObserve(const AgentOptions& options)
         obs.checks.push_back({ "audit_report", true, "skipped (machine reads off)" });
     }
 
+    // 1.100: compare this observation with .agent/last-cycle.json.
+    {
+        const nlohmann::json current = observationSummaryJson(obs);
+        obs.cycleSnapshotStale = true;
+        obs.cycleSnapshotDate.clear();
+        nlohmann::json saved;
+        if (readJsonObject(joinPath(root, ".agent\\last-cycle.json"), saved)) {
+            obs.cycleSnapshotDate = saved.value("date", std::string());
+            if (obs.cycleSnapshotDate.empty()) {
+                const std::string ts = saved.value("timestamp", std::string());
+                if (ts.size() >= 10) obs.cycleSnapshotDate = ts.substr(0, 10);
+            }
+            try {
+                if (saved.contains("summary") && saved["summary"] == current) obs.cycleSnapshotStale = false;
+            } catch (...) {
+                obs.cycleSnapshotStale = true;
+            }
+        }
+    }
+
     return obs;
 }
 
@@ -1815,7 +2164,7 @@ std::vector<AgentCandidate> agentDecide(const AgentObservation& obs, const Agent
         c.title = title;
         c.reason = reason;
         c.base = base;
-        c.score = agentScore(base, agentRate(memory, kind));
+        c.score = agentScore(base, agentRateFor(memory, kind, context)); // 1.100: context-aware rate
         c.expected = expected;
         out.push_back(c);
     };
@@ -1845,6 +2194,10 @@ std::vector<AgentCandidate> agentDecide(const AgentObservation& obs, const Agent
         add("sync_readme_tests", "README.md", "Update README test count",
             "README test count does not match .agent/test-results.json", 0.75, "README matches the saved test results");
     }
+    if (!obs.readmeNotesVersion.empty() && obs.readmeNotesVersion != ver) {
+        add("sync_notes_version", "README.md", "Sync README Notes version to " + ver,
+            "README Notes says " + obs.readmeNotesVersion + ", the exe is " + ver, 0.72, "README Notes says " + ver);
+    }
     if (!obs.readmeHasAgentSection) {
         add("add_readme_agent_section", "README.md", "Add Repo agent section to README",
             "README has no '## Repo agent' section", 0.60, "README documents the repo agent");
@@ -1871,6 +2224,19 @@ std::vector<AgentCandidate> agentDecide(const AgentObservation& obs, const Agent
         add("record_audit_score", "audit-history.txt", "Record realism score",
             "no audit score recorded in the last 24 hours", 0.40, "audit history has today's score");
     }
+    if (obs.memoryValid && obs.memoryHistoryCount > 150) {
+        add("compact_memory", "agent-memory.json", "Compact agent memory history",
+            "agent-memory.json has " + std::to_string(obs.memoryHistoryCount) + " history entries (limit 150)",
+            0.35, "history trimmed to 100, older entries archived in .agent/");
+    }
+    {
+        const std::string today = obs.timestamp.size() >= 10 ? obs.timestamp.substr(0, 10) : std::string();
+        if (obs.cycleSnapshotStale || obs.cycleSnapshotDate != today) {
+            add("record_observation", ".agent/last-cycle.json", "Record the cycle observation",
+                obs.cycleSnapshotStale ? "no saved observation matches this observe" : "no observation recorded today",
+                0.30, ".agent/last-cycle.json matches this observation");
+        }
+    }
 
     std::sort(out.begin(), out.end(), [](const AgentCandidate& a, const AgentCandidate& b) {
         if (a.score != b.score) return a.score > b.score;
@@ -1889,7 +2255,7 @@ std::vector<AgentCandidate> agentDecide(const AgentObservation& observation)
     return agentDecide(observation, memory);
 }
 
-AgentActResult agentAct(const AgentCandidate& candidate, const AgentOptions& options)
+AgentActResult agentAct(const AgentCandidate& candidate, const AgentOptions& options, const AgentObservation* observation)
 {
     const std::string root = agentFindRepoRoot(options.repoRoot);
     if (root.empty()) return { false, false, "repo root not found" };
@@ -1900,12 +2266,22 @@ AgentActResult agentAct(const AgentCandidate& candidate, const AgentOptions& opt
     if (candidate.kind == "create_release_notes") return actCreateReleaseNotes(root, ver, dry);
     if (candidate.kind == "sync_docs_version") return actSyncDocsVersion(root, candidate.context, ver, dry);
     if (candidate.kind == "sync_readme_tests") return actSyncReadmeTests(root, ver, dry);
+    if (candidate.kind == "sync_notes_version") return actSyncNotesVersion(root, ver, dry);
     if (candidate.kind == "add_readme_agent_section") return actAddReadmeAgentSection(root, dry);
     if (candidate.kind == "add_docs_index") return actAddDocsIndex(root, dry);
     if (candidate.kind == "fix_checksums_format") return actFixChecksumsFormat(root, dry);
     if (candidate.kind == "refresh_test_results") return actRefreshTestResults(root, dry);
     if (candidate.kind == "snapshot_consistency") return actSnapshotConsistency(root, dry);
     if (candidate.kind == "record_audit_score") return actRecordAuditScore(dry);
+    if (candidate.kind == "compact_memory") return actCompactMemory(root, dry);
+    if (candidate.kind == "record_observation") {
+        AgentObservation local;
+        if (!observation) {
+            local = agentObserve(options);
+            observation = &local;
+        }
+        return actRecordObservation(root, *observation, dry);
+    }
     return { false, false, "unknown action kind: " + candidate.kind };
 }
 
@@ -1948,27 +2324,33 @@ AgentCycleReport agentRunCycle(const AgentOptions& options)
     const bool loaded = !root.empty() && agentMemoryLoad(root, memory, loadErr);
     if (!loaded) memory = AgentMemory{};
 
+    const std::string now = options.nowIso.empty() ? agentNowIso() : options.nowIso;
+    const long long nowEp = agentEpochFromIso(now);
     rep.candidates = agentDecide(rep.observation, memory);
     for (const AgentCandidate& c : rep.candidates) {
-        if (agentIsBlocked(memory, c.kind, c.context)) {
+        if (agentIsBlockedAt(memory, c.kind, c.context, nowEp)) {
             ++rep.skippedBlocked;
             continue;
         }
         rep.hasChosen = true;
         rep.chosen = c;
+        if (agentIsBlocked(memory, c.kind, c.context)) rep.retriedAfterCooldown = true;
         break;
     }
+    // 1.100: exploring a lower-ranked action when the top one is blocked, or
+    // retrying a blocked action after its cooldown.
+    rep.explored = rep.hasChosen && (rep.skippedBlocked > 0 || rep.retriedAfterCooldown);
     if (!rep.hasChosen) {
         rep.result = { true, false, "nothing to do" };
     } else if (options.dryRun) {
         AgentOptions dryOpts = options;
         dryOpts.dryRun = true;
-        rep.result = agentAct(rep.chosen, dryOpts);
+        rep.result = agentAct(rep.chosen, dryOpts, &rep.observation);
     } else {
-        rep.result = agentAct(rep.chosen, options);
+        rep.result = agentAct(rep.chosen, options, &rep.observation);
     }
     if (!options.dryRun && rep.hasChosen && !root.empty()) {
-        rep.memory = agentLearn(rep.chosen, rep.result, root);
+        rep.memory = agentLearn(rep.chosen, rep.result, root, now);
         rep.memorySaved = rep.memory.loaded;
         rep.memoryError = rep.memory.error;
     } else {
@@ -2027,6 +2409,7 @@ std::string agentObservationJson(const AgentObservation& obs)
     tests["failed"] = obs.tests.failed;
     tests["skipped"] = obs.tests.skipped;
     tests["command"] = obs.tests.command;
+    tests["source"] = obs.testsSource;
     j["tests"] = tests;
     nlohmann::ordered_json checks = nlohmann::ordered_json::array();
     for (const AgentCheck& c : obs.checks) {
@@ -2044,6 +2427,12 @@ std::string agentObservationJson(const AgentObservation& obs)
     deps["outdated"] = obs.deps.outdated;
     deps["pinned"] = obs.deps.pinned;
     j["deps"] = deps;
+    nlohmann::ordered_json mem;
+    mem["valid"] = obs.memoryValid;
+    mem["history"] = obs.memoryHistoryCount;
+    mem["blocked"] = obs.memoryBlockedCount;
+    mem["hit_rate"] = obs.memoryHitRate;
+    j["memory"] = mem;
     j["timestamp"] = obs.timestamp;
     j["repo"] = obs.repoRoot;
     return j.dump(2);
@@ -2084,10 +2473,25 @@ static nlohmann::ordered_json memoryJson(const AgentMemorySummary& summary)
         s["tries"] = entry.second.tries;
         const auto rateIt = summary.perKindRate.find(entry.first);
         s["rate"] = rateIt != summary.perKindRate.end() ? rateIt->second : 0.5;
+        s["fail_streak"] = entry.second.failStreak;
+        const double conf = agentConfidence(entry.second.tries);
+        s["confidence"] = conf;
+        s["confidence_label"] = agentConfidenceLabel(conf);
         s["last"] = entry.second.last;
         perKind[entry.first] = s;
     }
     j["per_kind"] = perKind;
+    nlohmann::ordered_json contexts = nlohmann::ordered_json::object();
+    for (const auto& entry : summary.contexts) {
+        nlohmann::ordered_json c;
+        c["wins"] = entry.second.wins;
+        c["losses"] = entry.second.losses;
+        c["tries"] = entry.second.tries;
+        c["fail_streak"] = entry.second.failStreak;
+        c["last"] = entry.second.last;
+        contexts[entry.first] = c;
+    }
+    j["contexts"] = contexts;
     nlohmann::ordered_json blocked = nlohmann::ordered_json::array();
     for (const AgentBlocked& b : summary.blocked) {
         nlohmann::ordered_json e;
@@ -2122,6 +2526,8 @@ std::string agentCycleJson(const AgentCycleReport& rep)
     j["candidates"] = cands;
     j["chosen"] = rep.hasChosen ? candidateJson(rep.chosen) : nlohmann::ordered_json(nullptr);
     j["skipped_blocked"] = rep.skippedBlocked;
+    j["explored"] = rep.explored;
+    j["retried_after_cooldown"] = rep.retriedAfterCooldown;
     nlohmann::ordered_json res;
     res["ok"] = rep.result.ok;
     res["changed"] = rep.result.changed;
@@ -2144,9 +2550,40 @@ std::string agentStatusJson(const AgentMemorySummary& summary, const AgentMemory
     j["wins"] = summary.wins;
     j["tries"] = summary.tries;
     j["blocked_count"] = summary.blockedCount;
-    j["per_kind"] = memoryJson(summary)["per_kind"];
-    j["blocked"] = memoryJson(summary)["blocked"];
-    j["last"] = memoryJson(summary)["last"];
+    const nlohmann::ordered_json memJ = memoryJson(summary);
+    j["per_kind"] = memJ["per_kind"];
+    nlohmann::ordered_json contexts = nlohmann::ordered_json::object();
+    for (const auto& entry : summary.contexts) {
+        nlohmann::ordered_json c;
+        c["wins"] = entry.second.wins;
+        c["losses"] = entry.second.losses;
+        c["tries"] = entry.second.tries;
+        c["fail_streak"] = entry.second.failStreak;
+        c["last"] = entry.second.last;
+        const size_t bar = entry.first.find('|');
+        if (bar != std::string::npos) {
+            const std::string kind = entry.first.substr(0, bar);
+            const std::string ctx = entry.first.substr(bar + 1);
+            c["rate"] = agentRateFor(memory, kind, ctx);
+        }
+        contexts[entry.first] = c;
+    }
+    j["contexts"] = contexts;
+    const long long now = nowEpoch();
+    nlohmann::ordered_json blocked = nlohmann::ordered_json::array();
+    for (const AgentBlocked& b : summary.blocked) {
+        nlohmann::ordered_json e;
+        e["kind"] = b.kind;
+        e["context"] = b.context;
+        e["failures"] = b.failures;
+        e["since"] = b.since;
+        const long long remaining = agentBlockedRemainingSeconds(memory, b.kind, b.context, now);
+        e["ready_for_retry"] = remaining <= 0;
+        e["remaining_seconds"] = remaining;
+        blocked.push_back(e);
+    }
+    j["blocked"] = blocked;
+    j["last"] = memJ["last"];
     j["report_line"] = agentStatusLine(memory);
     j["memory_path"] = repoRoot.empty() ? std::string() : agentDefaultMemoryPath(repoRoot);
     j["loaded"] = summary.loaded;
@@ -2160,14 +2597,18 @@ std::string agentRunText(const AgentCycleReport& rep)
     std::string out;
     out += "[agent] " + rep.reportLine + "\n";
     out += "[agent] observe: version " + obs.version + ", tests " + std::to_string(obs.tests.total) + "/"
-        + std::to_string(obs.tests.passed) + ", " + agentChecksLine(obs) + ", ci " + obs.ci + "\n";
+        + std::to_string(obs.tests.passed) + " (" + (obs.testsSource.empty() ? std::string("none") : obs.testsSource) + "), "
+        + agentChecksLine(obs) + ", ci " + obs.ci + "\n";
     if (!rep.hasChosen) {
         if (rep.candidates.empty()) out += "[agent] decide: 0 candidates - nothing to do\n";
         else out += "[agent] decide: " + std::to_string(rep.candidates.size()) + " candidates, " + std::to_string(rep.skippedBlocked)
             + " blocked - nothing to do\n";
     } else {
+        std::string extra;
+        if (rep.skippedBlocked > 0) extra += ", explored lower-ranked";
+        if (rep.retriedAfterCooldown) extra += ", retried after cooldown";
         out += "[agent] decide: " + std::to_string(rep.candidates.size()) + " candidates, " + std::to_string(rep.skippedBlocked)
-            + " blocked, top " + rep.chosen.kind + " (" + rep.chosen.context + ") score " + std::to_string(rep.chosen.score)
+            + " blocked" + extra + ", top " + rep.chosen.kind + " (" + rep.chosen.context + ") score " + std::to_string(rep.chosen.score)
             + " (base " + std::to_string(rep.chosen.base) + ")\n";
         out += "[agent] act: " + rep.chosen.kind + " -> " + (rep.result.ok ? "ok" : "failed") + ", "
             + (rep.result.changed ? "changed" : "unchanged") + ": " + rep.result.detail + "\n";
@@ -2190,13 +2631,22 @@ std::string agentStatusText(const AgentMemorySummary& summary, const AgentMemory
         + std::to_string(summary.tries) + "), " + std::to_string(summary.perKind.size()) + " kinds, "
         + std::to_string(summary.blockedCount) + " blocked\n";
     for (const auto& entry : summary.perKind) {
+        const int tries = entry.second.wins + entry.second.losses;
+        const double conf = agentConfidence(tries);
+        std::string extra;
+        if (entry.second.failStreak > 0) extra = ", fail streak " + std::to_string(entry.second.failStreak);
         out += "  " + entry.first + ": " + std::to_string(entry.second.wins) + " wins, " + std::to_string(entry.second.losses)
-            + " losses, rate " + agentHitRatePercent(entry.second.wins, entry.second.wins + entry.second.losses) + "\n";
+            + " losses, rate " + agentHitRatePercent(entry.second.wins, tries) + ", confidence " + agentConfidenceLabel(conf)
+            + " (" + std::to_string(tries) + (tries == 1 ? " try)" : " tries)") + extra + "\n";
     }
     if (!summary.blocked.empty()) {
         out += "[agent] blocked:\n";
+        const long long now = nowEpoch();
         for (const AgentBlocked& b : summary.blocked) {
-            out += "  ! " + b.kind + " (" + b.context + "): " + std::to_string(b.failures) + " failures since " + b.since + "\n";
+            const long long remaining = agentBlockedRemainingSeconds(memory, b.kind, b.context, now);
+            const std::string wait = remaining > 0 ? ("retry in " + shortDuration(remaining)) : std::string("ready to retry");
+            out += "  ! " + b.kind + " (" + b.context + "): " + std::to_string(b.failures) + " failures since " + b.since
+                + ", " + wait + "\n";
         }
     }
     if (summary.hasLast) {
