@@ -1,23 +1,28 @@
 {
-  "timestamp": "2026-12-30T10:28:36Z",
-  "date": "2026-12-30",
-  "version": "1.101",
-  "checks_ok": 13,
-  "checks_total": 14,
+  "timestamp": "2026-12-31T01:23:12Z",
+  "date": "2026-12-31",
+  "version": "1.102",
+  "checks_ok": 15,
+  "checks_total": 16,
   "failed_checks": [
     "consistency_report"
   ],
-  "tests_total": 4547,
+  "tests_total": 4629,
   "tests_failed": 0,
-  "ci": "windows: success @e9c9b3a",
+  "ci": "windows: success @f90a463",
   "errors": [
     "refresh_test_results: tests failed: 4444 checks, 1 failures"
   ],
   "summary": {
     "checks": [
       {
-        "detail": "all 9 places say 1.101",
+        "detail": "all 9 places say 1.102",
         "name": "version_consistency",
+        "ok": true
+      },
+      {
+        "detail": "all 6 renders are valid PNG files",
+        "name": "renders_valid",
         "ok": true
       },
       {
@@ -31,17 +36,22 @@
         "ok": true
       },
       {
-        "detail": "links ok, agent section present, test count matches saved tests (4547)",
+        "detail": "README Repo agent section lists every agent command and the memory file",
+        "name": "agent_docs",
+        "ok": true
+      },
+      {
+        "detail": "links ok, agent section present, test count matches saved tests (4629)",
         "name": "readme_truth",
         "ok": true
       },
       {
-        "detail": "title and test count match v1.101 and saved tests (4547)",
+        "detail": "title and test count match v1.102 and saved tests (4629)",
         "name": "release_notes_truth",
         "ok": true
       },
       {
-        "detail": "no Spanish leftovers in 68 files",
+        "detail": "no Spanish leftovers in 69 files",
         "name": "english_check",
         "ok": true
       },
@@ -71,7 +81,7 @@
         "ok": true
       }
     ],
-    "ci": "windows: success @e9c9b3a",
+    "ci": "windows: success @f90a463",
     "deps": {
       "missing": 0,
       "outdated": 0,
@@ -82,10 +92,10 @@
     ],
     "tests": {
       "failed": 0,
-      "passed": 4547,
+      "passed": 4629,
       "skipped": 0,
-      "total": 4547
+      "total": 4629
     },
-    "version": "1.101"
+    "version": "1.102"
   }
 }

@@ -1000,49 +1000,129 @@ AgentActResult actSyncReadmeTests(const std::string& root, const std::string& ve
     return { true, true, "README test count set to " + std::to_string(total) + " checks, " + std::to_string(failed) + " failures" };
 }
 
+// 1.102: every command and name the README Repo agent section must mention.
+const char* const kAgentDocsMarkers[] = {
+    "--agent-run", "--agent-status", "--agent-dry-run", "--agent-json",
+    "--agent-reset-memory", "--agent-repo", "agent-memory.json", "hit rate"
+};
+
+std::vector<std::string> missingAgentDocs(const std::string& readme)
+{
+    std::vector<std::string> missing;
+    const size_t start = findLineStart(readme, "## Repo agent");
+    if (start == std::string::npos) return missing;
+    size_t end = readme.find("\n## ", start + 3);
+    if (end == std::string::npos) end = readme.size();
+    const std::string section = readme.substr(start, end - start);
+    for (const char* marker : kAgentDocsMarkers) {
+        if (section.find(marker) == std::string::npos) missing.push_back(marker);
+    }
+    return missing;
+}
+
+// 1.102: shared template for the README Repo agent section (add and refresh).
+std::string agentReadmeSectionText()
+{
+    return
+        "## Repo agent\n"
+        "\n"
+        "The repo has its own small agent (no LLM, rules only). It runs a loop:\n"
+        "\n"
+        "- OBSERVE: reads the repo signals: version places, README truth, docs, checksums, English check,\n"
+        "  saved tests, memory health, dependency pins, render files, agent docs, and (on this PC) the\n"
+        "  read-only `--consistency` and `--audit` reports.\n"
+        "- DECIDE: ranks safe actions with rules. Each score is `base * (0.25 + 0.75 * rate)`, where\n"
+        "  `rate` blends the kind Laplace rate with the last 10 outcomes and the kind + context rate\n"
+        "  shrinks toward it. A fresh failure lowers the score, and a blocked action whose cooldown has\n"
+        "  passed gets a 1.1 retry boost.\n"
+        "- ACT: applies the best action for real (fix the README badge, write or sync release notes, sync\n"
+        "  docs titles, README counts, README Notes, the SHA256SUMS.txt comment and the Repo agent\n"
+        "  section, fix checksum format, repair, compact or prune memory, save test results, save a\n"
+        "  consistency snapshot, record the audit score, record the cycle observation). Actions are\n"
+        "  safe, idempotent and never touch the machine IDs.\n"
+        "- LEARN: saves every decision and its outcome in `agent-memory.json`. An action that fails twice\n"
+        "  for the same context is blocked with a 6 hour cooldown that doubles to 24 hours on more\n"
+        "  failures; a success clears the block. Blocks ready for retry for 7 days are pruned. Hit rate\n"
+        "  = wins / tries.\n"
+        "\n"
+        "Commands:\n"
+        "\n"
+        "- `spectre --agent-run` - one cycle: observe, decide, act, learn (prints the one-line report)\n"
+        "- `spectre --agent-status` - memory summary: hit rate, per-kind and per-context stats, blocked list, last decision\n"
+        "- `spectre --agent-dry-run` - observe and decide only, write nothing\n"
+        "- `spectre --agent-json` - machine output for `--agent-run` and `--agent-status`\n"
+        "- `spectre --agent-reset-memory` - archive `agent-memory.json` to `.agent/` and start fresh\n"
+        "- `spectre --agent-repo DIR` - run against another checkout\n"
+        "\n"
+        "Memory file: `agent-memory.json` at the repo root (archive copies in `.agent/`). Saved test\n"
+        "results: `.agent/test-results.json`. Consistency snapshot: `.agent/consistency.json`.\n"
+        "\n"
+        "Report line: `agent: <chosen action or \"nothing to do\"> · hit rate NN% (wins/tries) · N blocked`\n";
+}
+
+// 1.102: a render file is valid when it starts with the PNG signature and is at
+// least 1 KB, so empty or corrupt placeholders fail the check.
+std::string pngFileProblem(const std::string& path)
+{
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(std::filesystem::path(widen(path)), ec);
+    if (ec) return "cannot read size";
+    if (size < 1024) return "too small (" + std::to_string(size) + " bytes)";
+    std::ifstream in(widen(path), std::ios::binary);
+    if (!in) return "cannot open";
+    char sig[8]{};
+    in.read(sig, 8);
+    static const unsigned char kPng[8] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
+    if (in.gcount() != 8 || std::memcmp(sig, kPng, 8) != 0) return "not a PNG";
+    return std::string();
+}
+
+// 1.102: a block is stale when its cooldown passed at least 7 days ago.
+bool agentBlockIsStale(const AgentBlocked& b, long long nowEpoch)
+{
+    if (nowEpoch <= 0) return false;
+    const long long since = agentEpochFromIso(b.since);
+    if (since <= 0 || nowEpoch < since) return false;
+    const long long elapsed = nowEpoch - since;
+    if (elapsed < agentBlockCooldownSecondsFor(b.failures)) return false;
+    return elapsed >= 7LL * 86400;
+}
+
 AgentActResult actAddReadmeAgentSection(const std::string& root, bool dryRun)
 {
     const std::string path = joinPath(root, "README.md");
     std::string readme;
     if (!readTextFile(path, readme)) return { false, false, "README.md not found" };
     if (readmeHasHeading(readme, "## Repo agent")) return { true, false, "README already has a Repo agent section" };
-    static const char* kSection =
-        "\n## Repo agent\n"
-        "\n"
-        "The repo has its own small agent (no LLM, rules only). It runs a loop:\n"
-        "\n"
-        "- OBSERVE: reads the repo signals: version places, README truth, docs, checksums, English check,\n"
-        "  saved tests, memory health, and (on this PC) the read-only `--consistency` and `--audit` reports.\n"
-        "- DECIDE: ranks safe actions with rules. Each score is `base * (0.25 + 0.75 * rate)`, where\n"
-        "  `rate` blends the kind Laplace rate with the last 10 outcomes and the kind + context rate\n"
-        "  shrinks toward it. A fresh failure lowers the score.\n"
-        "- ACT: applies the best action for real (fix the README badge, write or sync release notes, sync\n"
-        "  docs titles, README counts, README Notes and the SHA256SUMS.txt comment, fix checksum format,\n"
-        "  repair or compact memory, save test results, save a consistency snapshot, record the audit\n"
-        "  score, record the cycle observation). Actions are safe, idempotent and never touch the machine IDs.\n"
-        "- LEARN: saves every decision and its outcome in `agent-memory.json`. An action that fails twice\n"
-        "  for the same context is blocked with a 6 hour cooldown that doubles to 24 hours on more\n"
-        "  failures; a success clears the block. Hit rate = wins / tries.\n"
-        "\n"
-        "Commands:\n"
-        "\n"
-        "- `spectre --agent-run` - one cycle: observe, decide, act, learn (prints the one-line report)\n"
-        "- `spectre --agent-status` - memory summary: hit rate, per-kind stats, blocked list, last decision\n"
-        "- `spectre --agent-dry-run` - observe and decide only, write nothing\n"
-        "- `spectre --agent-json` - machine output for `--agent-run` and `--agent-status`\n"
-        "- `spectre --agent-reset-memory` - archive `agent-memory.json` to `.agent/` and start fresh\n"
-        "\n"
-        "Memory file: `agent-memory.json` at the repo root (archive copies in `.agent/`). Saved test\n"
-        "results: `.agent/test-results.json`. Consistency snapshot: `.agent/consistency.json`.\n"
-        "\n"
-        "Report line: `agent: <chosen action or \"nothing to do\"> · hit rate NN% (wins/tries) · N blocked`\n";
     if (dryRun) return { true, true, "would add a Repo agent section to README.md" };
     std::string out = readme;
     if (!out.empty() && out.back() != '\n') out += "\n";
-    out += kSection;
+    out += "\n" + agentReadmeSectionText();
     std::string err;
     if (!writeFileAtomic(path, out, err)) return { false, false, err };
     return { true, true, "added a Repo agent section to README.md" };
+}
+
+// 1.102: rewrite the README Repo agent section from the current template when
+// it is missing CLI flags or key names.
+AgentActResult actRefreshAgentDocs(const std::string& root, bool dryRun)
+{
+    const std::string path = joinPath(root, "README.md");
+    std::string readme;
+    if (!readTextFile(path, readme)) return { false, false, "README.md not found" };
+    const size_t start = findLineStart(readme, "## Repo agent");
+    if (start == std::string::npos) return { false, false, "README has no '## Repo agent' section" };
+    size_t end = readme.find("\n## ", start + 3);
+    if (end == std::string::npos) end = readme.size();
+    const std::string section = readme.substr(start, end - start);
+    const std::string fresh = agentReadmeSectionText();
+    if (section == fresh) return { true, false, "README Repo agent section is already current" };
+    if (dryRun) return { true, true, "would refresh the README Repo agent section" };
+    std::string out = readme;
+    out.replace(start, end - start, fresh);
+    std::string err;
+    if (!writeFileAtomic(path, out, err)) return { false, false, err };
+    return { true, true, "refreshed the README Repo agent section" };
 }
 
 AgentActResult actAddDocsIndex(const std::string& root, bool dryRun)
@@ -1376,6 +1456,26 @@ AgentActResult actCompactMemory(const std::string& root, bool dryRun)
     return { true, true, "archived " + std::to_string(drop) + " old history entries to " + archiveRel + ", kept " + std::to_string(keep) };
 }
 
+// 1.102: prune blocked entries that have been ready for retry for 7+ days.
+AgentActResult actPruneStaleBlocks(const std::string& root, bool dryRun)
+{
+    AgentMemory memory;
+    std::string err;
+    if (!agentMemoryLoad(root, memory, err)) return { false, false, err };
+    const long long now = nowEpoch();
+    std::vector<AgentBlocked> kept;
+    int removed = 0;
+    for (const AgentBlocked& b : memory.blocked) {
+        if (agentBlockIsStale(b, now)) ++removed;
+        else kept.push_back(b);
+    }
+    if (removed == 0) return { true, false, "no stale blocked entries to prune" };
+    if (dryRun) return { true, true, "would prune " + std::to_string(removed) + " stale blocked entries" };
+    memory.blocked = kept;
+    if (!agentMemorySave(root, memory, err)) return { false, false, err };
+    return { true, true, "pruned " + std::to_string(removed) + " stale blocked entries" };
+}
+
 // 1.100: record the current observation in .agent/last-cycle.json (one per UTC day
 // or when the repo signals change). Keeps the agent working when nothing is broken.
 AgentActResult actRecordObservation(const std::string& root, const AgentObservation& obs, bool dryRun)
@@ -1625,6 +1725,39 @@ long long agentBlockedRemainingSeconds(const AgentMemory& memory, const std::str
     return remaining > 0 ? remaining : 0;
 }
 
+double agentRetryBoost(const AgentMemory& memory, const std::string& kind, const std::string& context, long long nowEpoch)
+{
+    if (nowEpoch <= 0) return 1.0;
+    for (const AgentBlocked& b : memory.blocked) {
+        if (b.kind != kind || b.context != context) continue;
+        const long long since = agentEpochFromIso(b.since);
+        if (since <= 0 || nowEpoch < since) return 1.0;
+        if (nowEpoch - since < agentBlockCooldownSecondsFor(b.failures)) return 1.0;
+        return 1.1;
+    }
+    return 1.0;
+}
+
+int agentBlockedReadyCount(const AgentMemory& memory, long long nowEpoch)
+{
+    if (nowEpoch <= 0) return 0;
+    int ready = 0;
+    for (const AgentBlocked& b : memory.blocked) {
+        if (!agentIsBlockedAt(memory, b.kind, b.context, nowEpoch)) ++ready;
+    }
+    return ready;
+}
+
+int agentStaleBlockedCount(const AgentMemory& memory, long long nowEpoch)
+{
+    if (nowEpoch <= 0) return 0;
+    int stale = 0;
+    for (const AgentBlocked& b : memory.blocked) {
+        if (agentBlockIsStale(b, nowEpoch)) ++stale;
+    }
+    return stale;
+}
+
 bool agentShouldRunLiveTests(const AgentOptions& options, bool stampOk, bool stampStale)
 {
     return agentShouldRunLiveTests(options, stampOk, stampStale, true);
@@ -1694,6 +1827,7 @@ AgentMemorySummary agentSummarize(const AgentMemory& memory)
     s.contexts = memory.contexts;
     s.blocked = memory.blocked;
     s.blockedCount = static_cast<int>(memory.blocked.size());
+    s.readyBlockedCount = agentBlockedReadyCount(memory, nowEpoch()); // 1.102
     // 1.101: hit rate over the last 10 outcomes, so the status shows the trend.
     for (auto h = memory.history.rbegin(); h != memory.history.rend() && s.recentCount < 10; ++h) {
         ++s.recentCount;
@@ -2044,6 +2178,7 @@ AgentObservation agentObserve(const AgentOptions& options)
     obs.readmeNotesVersion = notesVersionFromReadme(readme); // 1.100, 1.101 line-start match
     obs.readmeHasCurrentSection = readmeHasHeading(readme, "## What " + ver + " changes");
     obs.readmeHasAgentSection = readmeHasHeading(readme, "## Repo agent");
+    if (obs.readmeHasAgentSection) obs.agentDocsMissing = missingAgentDocs(readme); // 1.102
 
     // version places
     const std::string releaseNotesRel = "docs/releases/v" + ver + ".md";
@@ -2060,6 +2195,17 @@ AgentObservation agentObserve(const AgentOptions& options)
     const std::vector<std::string> haveRenders = listDir(joinPath(root, "docs\\renders"), ".png");
     for (const std::string& name : expectedRenders) {
         if (std::find(haveRenders.begin(), haveRenders.end(), name) != haveRenders.end()) ++obs.rendersForVersion;
+    }
+    // 1.102: render files must be real PNGs of at least 1 KB.
+    obs.rendersInvalid.clear();
+    for (const std::string& name : expectedRenders) {
+        const std::string renderPath = joinPath(root, "docs\\renders\\" + name);
+        if (!fileExists(renderPath)) {
+            obs.rendersInvalid.push_back(name + " (missing)");
+            continue;
+        }
+        const std::string problem = pngFileProblem(renderPath);
+        if (!problem.empty()) obs.rendersInvalid.push_back(name + " (" + problem + ")");
     }
     {
         std::string text;
@@ -2120,6 +2266,10 @@ AgentObservation agentObserve(const AgentOptions& options)
         obs.checks.push_back({ "version_consistency", problems.empty(),
             problems.empty() ? ("all " + std::to_string(places) + " places say " + ver) : joinList(problems, "; ") });
     }
+    obs.checks.push_back({ "renders_valid", obs.rendersInvalid.empty(),
+        obs.rendersInvalid.empty()
+            ? ("all " + std::to_string(expectedRenders.size()) + " renders are valid PNG files")
+            : ("bad renders: " + joinList(obs.rendersInvalid, "; ")) });
 
     // docs index
     obs.unlinkedDocs = unlinkedDocs(root, readme);
@@ -2143,6 +2293,16 @@ AgentObservation agentObserve(const AgentOptions& options)
         obs.docsBrokenLinks = broken;
         obs.checks.push_back({ "docs_links", broken.empty(),
             broken.empty() ? "local links in docs resolve" : ("broken docs links: " + joinList(broken, "; ")) });
+    }
+
+    // 1.102: the Repo agent section must document every agent command and the memory file.
+    {
+        std::vector<std::string> problems;
+        if (!obs.readmeHasAgentSection) problems.push_back("README has no '## Repo agent' section");
+        else if (!obs.agentDocsMissing.empty()) problems.push_back("missing: " + joinList(obs.agentDocsMissing, ", "));
+        obs.checks.push_back({ "agent_docs", problems.empty(),
+            problems.empty() ? "README Repo agent section lists every agent command and the memory file"
+                : joinList(problems, "; ") });
     }
 
     // README links + test count line
@@ -2348,10 +2508,14 @@ AgentObservation agentObserve(const AgentOptions& options)
         obs.memoryHitRate = msum.hitRate;
         obs.memoryContextCount = static_cast<int>(memory.contexts.size()); // 1.101
         obs.memoryRecentHitRate = msum.recentHitRate; // 1.101
+        const long long memNow = agentEpochFromIso(obs.timestamp); // 1.102
+        obs.memoryReadyBlocks = agentBlockedReadyCount(memory, memNow);
+        obs.memoryStaleBlocks = agentStaleBlockedCount(memory, memNow);
         obs.memoryHealthOk = obs.memoryHistoryCount <= 150 && obs.memoryBlockedCount <= 20;
         obs.checks.push_back({ "memory_health", obs.memoryHealthOk,
             std::to_string(memory.stats.size()) + " kinds, " + std::to_string(obs.memoryHistoryCount) + " history, "
-                + std::to_string(obs.memoryBlockedCount) + " blocked, hit rate "
+                + std::to_string(obs.memoryBlockedCount) + " blocked (" + std::to_string(obs.memoryReadyBlocks)
+                + " ready, " + std::to_string(obs.memoryStaleBlocks) + " stale), hit rate "
                 + agentHitRatePercent(msum.wins, msum.tries) + " (" + std::to_string(msum.wins) + "/" + std::to_string(msum.tries) + ")" });
     } else {
         obs.memoryHealthOk = false;
@@ -2375,7 +2539,8 @@ AgentObservation agentObserve(const AgentOptions& options)
             if (!fileExists(joinPath(root, rel))) ++obs.deps.missing;
         }
         scanWorkflowDeps(root, obs.deps);
-        obs.checks.push_back({ "deps", obs.deps.missing == 0,
+        // 1.102: a floating workflow action pin fails the check, not only a missing file.
+        obs.checks.push_back({ "deps", obs.deps.missing == 0 && obs.deps.outdated == 0,
             std::to_string(obs.deps.pinned) + " pinned, " + std::to_string(obs.deps.outdated) + " floating, "
                 + std::to_string(obs.deps.missing) + " missing" });
     }
@@ -2494,6 +2659,7 @@ std::vector<AgentCandidate> agentDecide(const AgentObservation& obs, const Agent
     std::vector<AgentCandidate> out;
     if (!obs.repoFound) return out;
     const std::string ver = obs.version;
+    const long long nowEp = agentEpochFromIso(obs.timestamp); // 1.102
     auto add = [&](const std::string& kind, const std::string& context, const std::string& title,
         const std::string& reason, double base, const std::string& expected) {
         AgentCandidate c;
@@ -2504,12 +2670,14 @@ std::vector<AgentCandidate> agentDecide(const AgentObservation& obs, const Agent
         c.reason = reason;
         c.base = base;
         // 1.100: context-aware rate. 1.101: a fresh failure lowers the score.
+        // 1.102: a block whose cooldown passed gets a 1.1 retry boost.
         int streak = 0;
         const auto sit = memory.stats.find(kind);
         if (sit != memory.stats.end()) streak = std::max(streak, sit->second.failStreak);
         const auto cit = memory.contexts.find(agentContextKey(kind, context));
         if (cit != memory.contexts.end()) streak = std::max(streak, cit->second.failStreak);
-        c.score = agentScoreWithStreak(base, agentRateFor(memory, kind, context), streak);
+        c.score = agentScoreWithStreak(base, agentRateFor(memory, kind, context), streak)
+            * agentRetryBoost(memory, kind, context, nowEp);
         c.expected = expected;
         out.push_back(c);
     };
@@ -2556,6 +2724,11 @@ std::vector<AgentCandidate> agentDecide(const AgentObservation& obs, const Agent
         add("add_readme_agent_section", "README.md", "Add Repo agent section to README",
             "README has no '## Repo agent' section", 0.60, "README documents the repo agent");
     }
+    if (obs.readmeHasAgentSection && !obs.agentDocsMissing.empty()) {
+        add("refresh_agent_docs", "README.md", "Refresh the README Repo agent section",
+            "Repo agent section is missing: " + joinList(obs.agentDocsMissing, ", "), 0.58,
+            "README Repo agent section lists every agent command and the memory file");
+    }
     if (!obs.unlinkedDocs.empty()) {
         add("add_docs_index", "README.md", "Link docs from README",
             std::to_string(obs.unlinkedDocs.size()) + " docs are not linked from README: " + joinList(obs.unlinkedDocs, ", "),
@@ -2588,6 +2761,12 @@ std::vector<AgentCandidate> agentDecide(const AgentObservation& obs, const Agent
         add("compact_memory", "agent-memory.json", "Compact agent memory history",
             "agent-memory.json has " + std::to_string(obs.memoryHistoryCount) + " history entries (limit 150)",
             0.35, "history trimmed to 100, older entries archived in .agent/");
+    }
+    if (obs.memoryValid && obs.memoryStaleBlocks > 0) {
+        add("prune_stale_blocks", "agent-memory.json", "Prune stale blocked actions",
+            "agent-memory.json has " + std::to_string(obs.memoryStaleBlocks)
+                + " blocked entries ready for retry for 7+ days",
+            0.32, "stale blocked entries removed from agent-memory.json");
     }
     {
         const std::string today = obs.timestamp.size() >= 10 ? obs.timestamp.substr(0, 10) : std::string();
@@ -2630,12 +2809,14 @@ AgentActResult agentAct(const AgentCandidate& candidate, const AgentOptions& opt
     if (candidate.kind == "sync_release_notes") return actSyncReleaseNotes(root, ver, dry);
     if (candidate.kind == "sync_sums_comment") return actSyncSumsComment(root, ver, dry);
     if (candidate.kind == "add_readme_agent_section") return actAddReadmeAgentSection(root, dry);
+    if (candidate.kind == "refresh_agent_docs") return actRefreshAgentDocs(root, dry);
     if (candidate.kind == "add_docs_index") return actAddDocsIndex(root, dry);
     if (candidate.kind == "fix_checksums_format") return actFixChecksumsFormat(root, dry);
     if (candidate.kind == "refresh_test_results") return actRefreshTestResults(root, dry);
     if (candidate.kind == "snapshot_consistency") return actSnapshotConsistency(root, dry);
     if (candidate.kind == "record_audit_score") return actRecordAuditScore(dry);
     if (candidate.kind == "compact_memory") return actCompactMemory(root, dry);
+    if (candidate.kind == "prune_stale_blocks") return actPruneStaleBlocks(root, dry);
     if (candidate.kind == "record_observation") {
         AgentObservation local;
         if (!observation) {
@@ -2797,6 +2978,8 @@ std::string agentObservationJson(const AgentObservation& obs)
     mem["hit_rate"] = obs.memoryHitRate;
     mem["recent_hit_rate"] = obs.memoryRecentHitRate; // 1.101
     mem["contexts"] = obs.memoryContextCount; // 1.101
+    mem["ready_blocks"] = obs.memoryReadyBlocks; // 1.102
+    mem["stale_blocks"] = obs.memoryStaleBlocks; // 1.102
     j["memory"] = mem;
     j["timestamp"] = obs.timestamp;
     j["repo"] = obs.repoRoot;
@@ -2833,6 +3016,7 @@ static nlohmann::ordered_json memoryJson(const AgentMemorySummary& summary)
     j["recent_hit_rate"] = summary.recentHitRate; // 1.101
     j["recent_wins"] = summary.recentWins;
     j["recent_count"] = summary.recentCount;
+    j["ready_blocked_count"] = summary.readyBlockedCount; // 1.102
     nlohmann::ordered_json perKind = nlohmann::ordered_json::object();
     for (const auto& entry : summary.perKind) {
         nlohmann::ordered_json s;
@@ -2856,6 +3040,9 @@ static nlohmann::ordered_json memoryJson(const AgentMemorySummary& summary)
         c["losses"] = entry.second.losses;
         c["tries"] = entry.second.tries;
         c["fail_streak"] = entry.second.failStreak;
+        const double conf = agentConfidence(entry.second.tries); // 1.102
+        c["confidence"] = conf;
+        c["confidence_label"] = agentConfidenceLabel(conf);
         c["last"] = entry.second.last;
         contexts[entry.first] = c;
     }
@@ -2922,6 +3109,7 @@ std::string agentStatusJson(const AgentMemorySummary& summary, const AgentMemory
     j["recent_wins"] = summary.recentWins;
     j["recent_count"] = summary.recentCount;
     j["blocked_count"] = summary.blockedCount;
+    j["ready_blocked_count"] = summary.readyBlockedCount; // 1.102
     const nlohmann::ordered_json memJ = memoryJson(summary);
     j["per_kind"] = memJ["per_kind"];
     nlohmann::ordered_json contexts = nlohmann::ordered_json::object();
@@ -2931,6 +3119,9 @@ std::string agentStatusJson(const AgentMemorySummary& summary, const AgentMemory
         c["losses"] = entry.second.losses;
         c["tries"] = entry.second.tries;
         c["fail_streak"] = entry.second.failStreak;
+        const double conf = agentConfidence(entry.second.tries); // 1.102
+        c["confidence"] = conf;
+        c["confidence_label"] = agentConfidenceLabel(conf);
         c["last"] = entry.second.last;
         const size_t bar = entry.first.find('|');
         if (bar != std::string::npos) {
@@ -3002,8 +3193,20 @@ std::string agentStatusText(const AgentMemorySummary& summary, const AgentMemory
     out += "[agent] hit rate " + agentHitRatePercent(summary.wins, summary.tries) + " (" + std::to_string(summary.wins) + "/"
         + std::to_string(summary.tries) + "), recent " + agentHitRatePercent(summary.recentWins, summary.recentCount)
         + " (" + std::to_string(summary.recentWins) + "/" + std::to_string(summary.recentCount) + "), "
-        + std::to_string(summary.perKind.size()) + " kinds, " + std::to_string(summary.blockedCount) + " blocked\n";
+        + std::to_string(summary.perKind.size()) + " kinds, " + std::to_string(summary.blockedCount) + " blocked";
+    if (summary.readyBlockedCount > 0) out += " (" + std::to_string(summary.readyBlockedCount) + " ready)"; // 1.102
+    out += "\n";
     for (const auto& entry : summary.perKind) {
+        const int tries = entry.second.wins + entry.second.losses;
+        const double conf = agentConfidence(tries);
+        std::string extra;
+        if (entry.second.failStreak > 0) extra = ", fail streak " + std::to_string(entry.second.failStreak);
+        out += "  " + entry.first + ": " + std::to_string(entry.second.wins) + " wins, " + std::to_string(entry.second.losses)
+            + " losses, rate " + agentHitRatePercent(entry.second.wins, tries) + ", confidence " + agentConfidenceLabel(conf)
+            + " (" + std::to_string(tries) + (tries == 1 ? " try)" : " tries)") + extra + "\n";
+    }
+    // 1.102: per-context lines so the status shows where an action wins or fails.
+    for (const auto& entry : summary.contexts) {
         const int tries = entry.second.wins + entry.second.losses;
         const double conf = agentConfidence(tries);
         std::string extra;

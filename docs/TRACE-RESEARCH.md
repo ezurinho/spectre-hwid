@@ -1,10 +1,50 @@
-# Trace research notes (round 31, version 1.101)
+# Trace research notes (round 32, version 1.102)
 
 Date: 2026-12-30
 
-This file lists the public sources read for the 1.84 to 1.101 rounds, what
+This file lists the public sources read for the 1.84 to 1.102 rounds, what
 spectre now rotates or clears, and what is left out on purpose.
 All checks on this PC were read-only (key and folder counts only).
+
+## 1.102 round (round 32)
+
+Sources read for 1.102: the repo code (`src/agent.cpp`, `src/agent.hpp`,
+`tests.cpp`), the 1.101 agent memory and docs, and the read-only local checks
+on this PC. No new web sources this round because the work is the fourth round
+of the repo agent. No new spoof targets this round.
+
+What 1.102 adds to the repo agent:
+
+- Retry boost: `agentRetryBoost` returns `1.1` for a blocked action whose
+  cooldown has passed and `1.0` while it is cooling or unknown, and
+  `agentDecide` multiplies the candidate score by it so a cooled-down action
+  is retried instead of being skipped forever.
+- Ready and stale blocks: `agentBlockedReadyCount` counts blocks whose cooldown
+  passed, `agentStaleBlockedCount` counts blocks ready for retry for 7 days or
+  more. `agentSummarize` adds `readyBlockedCount`; the observation adds
+  `memoryReadyBlocks` and `memoryStaleBlocks`; `memory_health` detail shows
+  both counts; the observation JSON adds `memory.ready_blocks` and
+  `memory.stale_blocks`.
+- Status detail: `--agent-status` prints per-context lines (wins, losses,
+  rate, confidence, fail streak), adds `(N ready)` to the summary line when a
+  block is ready to retry, and `--agent-json` adds `ready_blocked_count` and
+  context `confidence` and `confidence_label` fields.
+- New actions: `refresh_agent_docs` rewrites the README `## Repo agent`
+  section from the shared template when it is missing CLI flags or names;
+  `prune_stale_blocks` removes blocked entries ready for retry for 7+ days.
+- New checks: `agent_docs` (the README Repo agent section lists every agent
+  command, `agent-memory.json` and `hit rate`), `renders_valid` (all 6 render
+  PNGs exist, start with the PNG signature and are at least 1 KB). `deps` now
+  fails when a workflow action is floating, not only when a file is missing.
+- On this PC: Ran 3 cycles on the 1.102 checkout: `record_audit_score` (realism 70/100 mixed), `record_observation` (15/16 checks ok, tests 4629/4629, saved) -> `nothing to do`. Hit rate 92% (11/12), 0 blocked; exact last line `agent: nothing to do · hit rate 92% (11/12) · 0 blocked`. Observe: version 1.102, tests 4629/4629 (saved), 15/16 checks ok (failed: `consistency_report`, 5 read-only issues on this PC, codes in `.agent/consistency.json`), CI windows: success @f90a463; audit report 232 entries, present 180, missing 52, realism 70/100 (mixed).
+
+Left out on purpose for 1.102:
+
+- No automatic release, tag or push from the agent.
+- No automatic spoof: the agent reads `--consistency` and `--audit` only and
+  never writes machine IDs.
+- No auto-fix for broken docs links or floating workflow pins: those checks
+  report them, because the right target is a human choice.
 
 ## 1.101 round (round 31)
 

@@ -14,6 +14,9 @@
 // cooldown backoff, recent hit rate), new actions (sync_release_notes,
 // sync_sums_comment), new checks (docs_links, release_notes_truth, verify_repo)
 // and a stale test exe guard.
+// 1.102: retry boost after a cooldown, stale block pruning, per-context status
+// lines, new check agent_docs + action refresh_agent_docs, new check
+// renders_valid (PNG signature and size), and deps fails on floating pins.
 // Shared names -> C++ names in this repo:
 //   observe()   -> agentObserve()
 //   decide()    -> agentDecide()
@@ -60,6 +63,7 @@ struct AgentObservation {
     std::string readmeNotesVersion; // 1.100: "- Version: **1.100**" in README Notes
     bool readmeHasCurrentSection = false;
     bool readmeHasAgentSection = false;
+    std::vector<std::string> agentDocsMissing; // 1.102: CLI flags or names missing from the Repo agent section
     std::vector<std::string> brokenLinks;
     bool hasTestLine = false;
     int readmeTestChecks = 0;
@@ -76,6 +80,7 @@ struct AgentObservation {
     bool releaseNotesTestMismatch = false; // 1.101: release notes count differs from saved tests
     int rendersForVersion = 0;
     int rendersExpected = 0; // 1.101: 6 renders per version (all 6 must exist)
+    std::vector<std::string> rendersInvalid; // 1.102: renders that are missing, not PNG or under 1 KB
     std::string featureComparisonVersion;
     std::string traceResearchVersion;
     std::string sumsCommentVersion;
@@ -93,6 +98,8 @@ struct AgentObservation {
     double memoryHitRate = 0.0;
     int memoryContextCount = 0; // 1.101
     double memoryRecentHitRate = 0.0; // 1.101
+    int memoryReadyBlocks = 0; // 1.102: blocked entries whose cooldown has passed
+    int memoryStaleBlocks = 0; // 1.102: blocked entries ready for retry for 7+ days
     bool testStampExists = false;
     bool testStampStale = false;
     bool testExeStale = false; // 1.101: build\spectre-tests.exe is older than the sources
@@ -196,6 +203,7 @@ struct AgentMemorySummary {
     double recentHitRate = 0.0; // 1.101: hit rate over the last 10 history entries
     int recentWins = 0;
     int recentCount = 0;
+    int readyBlockedCount = 0; // 1.102: blocked entries whose cooldown has passed
     bool hasLast = false;
     AgentHistoryEntry last;
     bool loaded = false;
@@ -249,6 +257,12 @@ long long agentBlockCooldownSeconds();
 long long agentBlockCooldownSecondsFor(int failures);
 bool agentIsBlockedAt(const AgentMemory& memory, const std::string& kind, const std::string& context, long long nowEpoch);
 long long agentBlockedRemainingSeconds(const AgentMemory& memory, const std::string& kind, const std::string& context, long long nowEpoch);
+// 1.102: 1.1 score boost when a blocked action's cooldown has passed, so it gets
+// retried instead of being skipped forever. 1.0 for fresh or unknown blocks.
+double agentRetryBoost(const AgentMemory& memory, const std::string& kind, const std::string& context, long long nowEpoch);
+// 1.102: counts for blocked entries: ready = cooldown passed, stale = ready for 7+ days.
+int agentBlockedReadyCount(const AgentMemory& memory, long long nowEpoch);
+int agentStaleBlockedCount(const AgentMemory& memory, long long nowEpoch);
 // 1.100: run the test exe only when the saved results are missing, stale or forced.
 // 1.101: also skip the live run when the built test exe is older than the sources.
 bool agentShouldRunLiveTests(const AgentOptions& options, bool stampOk, bool stampStale);

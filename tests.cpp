@@ -995,14 +995,43 @@ static void testAgent()
 
     // ---- 1.101: the 6 expected renders per version ----
     {
-        const std::vector<std::string> names = agentExpectedRenderNames("1.101");
+        const std::vector<std::string> names = agentExpectedRenderNames("1.102");
         CHECK(names.size() == 6);
         bool allOk = true;
         for (const std::string& n : names) {
-            if (n.rfind("spectre-1.101-", 0) != 0) allOk = false;
+            if (n.rfind("spectre-1.102-", 0) != 0) allOk = false;
             if (n.size() < 4 || n.compare(n.size() - 4, 4, ".png") != 0) allOk = false;
         }
         CHECK(allOk);
+    }
+
+    // ---- 1.102: retry boost after cooldown, ready and stale block counts ----
+    {
+        const long long t1 = agentEpochFromIso("2026-12-29T01:00:00Z");
+        const long long t7 = agentEpochFromIso("2026-12-29T07:00:00Z");
+        CHECK(agentRetryBoost(AgentMemory{}, "k", "c", t7) == 1.0);
+        AgentMemory mem;
+        AgentCandidate c; c.kind = "k"; c.context = "c";
+        AgentActResult fail; fail.ok = false; fail.detail = "f";
+        agentLearnInto(mem, c, fail, "2026-12-29T00:00:00Z");
+        agentLearnInto(mem, c, fail, "2026-12-29T00:00:00Z");
+        CHECK(agentRetryBoost(mem, "k", "c", t1) == 1.0); // cooling: no boost
+        CHECK(agentRetryBoost(mem, "k", "c", t7) == 1.1); // cooldown passed: retry boost
+        CHECK(agentRetryBoost(mem, "k", "c", 0) == 1.0);  // unknown clock: no boost
+        CHECK(agentRetryBoost(mem, "other", "c", t7) == 1.0);
+        CHECK(agentBlockedReadyCount(mem, t1) == 0);
+        CHECK(agentBlockedReadyCount(mem, t7) == 1);
+        CHECK(agentBlockedReadyCount(mem, 0) == 0);
+        CHECK(agentStaleBlockedCount(mem, t7) == 0); // 7 hours: ready but not stale
+        CHECK(agentStaleBlockedCount(mem, t7 + 6LL * 86400) == 0);
+        CHECK(agentStaleBlockedCount(mem, t7 + 7LL * 86400) == 1);
+        CHECK(agentStaleBlockedCount(mem, 0) == 0);
+        AgentMemory bad;
+        AgentBlocked b; b.kind = "x"; b.context = "y"; b.failures = 2; b.since = "not-a-date";
+        bad.blocked.push_back(b);
+        CHECK(agentStaleBlockedCount(bad, t7) == 0);
+        CHECK(agentBlockedReadyCount(bad, t7) == 0);
+        CHECK(agentRetryBoost(bad, "x", "y", t7) == 1.0);
     }
 
     // ---- fixture repo for observe / decide / act / learn / run_cycle ----
@@ -1035,7 +1064,13 @@ static void testAgent()
         r += "## What " + V + " changes\n\n";
         r += "- **Repo agent.** New agent.\n";
         r += "- **Tests.** " + std::to_string(checks) + " checks, 0 failures. Renders at docs/renders/spectre-" + V + "-*.png.\n\n";
-        if (withAgent) r += "## Repo agent\n\nSee docs/TRACE-RESEARCH.md, docs/FEATURE-COMPARISON.md and docs/EXTRA.md.\n\n";
+        if (withAgent) {
+            r += "## Repo agent\n\n";
+            r += "The repo has a small agent (no LLM, rules only). Commands: `spectre --agent-run`, `spectre --agent-status`, ";
+            r += "`spectre --agent-dry-run`, `spectre --agent-json`, `spectre --agent-reset-memory` and `spectre --agent-repo DIR`.\n\n";
+            r += "Memory file: `agent-memory.json`. Report line: `agent: <last> · hit rate NN% (wins/tries) · N blocked`.\n";
+            r += "See docs/TRACE-RESEARCH.md, docs/FEATURE-COMPARISON.md and docs/EXTRA.md.\n\n";
+        }
         r += "## Notes\n\n- Version: **" + V + "**.\n";
         r += "- Test count: `build\\spectre-tests.exe` prints `" + std::to_string(checks) + " checks, 0 failures`.\n";
         return r;
@@ -1051,7 +1086,9 @@ static void testAgent()
         put("docs\\TRACE-RESEARCH.md", "# Trace research notes (round 29, version " + V + ")\n");
         put("docs\\EXTRA.md", "# Extra notes\n");
         put("docs\\releases\\v" + V + ".md", "# spectre " + V + " - release notes\n\n- Tests: 4100 checks, 0 failures.\n");
-        for (const std::string& render : agentExpectedRenderNames(V)) put("docs\\renders\\" + render, "png");
+        std::string fakePng("\x89PNG\r\n\x1a\n", 8);
+        fakePng.append(1200, 'x');
+        for (const std::string& render : agentExpectedRenderNames(V)) put("docs\\renders\\" + render, fakePng);
         put("src\\selfupdate.cpp", "// fixture source for the repo agent tests\nconst char* versionString() { return \"" + V + "\"; }\n");
         put("src\\agent.cpp", "// fixture agent source\n");
         put("src\\agent.hpp", "// fixture agent header\n");
@@ -1856,6 +1893,210 @@ static void testAgent()
         CHECK(rep.reportLine.find("0 blocked") != std::string::npos);
     }
 
+    // ---- 1.102: a ready block gets the retry boost in the candidate score ----
+    {
+        freshFixture();
+        put("README.md", makeReadme("1.98", true, 4100));
+        AgentMemory mem;
+        AgentCandidate badge; badge.kind = "sync_readme_badge"; badge.context = "README.md"; badge.base = 0.85;
+        AgentActResult fail; fail.ok = false; fail.detail = "fail";
+        agentLearnInto(mem, badge, fail, "2026-12-29T00:00:00Z");
+        agentLearnInto(mem, badge, fail, "2026-12-29T00:00:00Z");
+        std::string err;
+        CHECK(agentMemorySave(dir, mem, err));
+        AgentOptions cooling = opt;
+        cooling.nowIso = "2026-12-29T01:00:00Z";
+        const AgentObservation obsCool = agentObserve(cooling);
+        CHECK(obsCool.memoryReadyBlocks == 0 && obsCool.memoryStaleBlocks == 0);
+        const std::vector<AgentCandidate> coolCands = agentDecide(obsCool, mem);
+        bool foundCool = false;
+        for (const AgentCandidate& c : coolCands) {
+            if (c.kind == "sync_readme_badge") {
+                foundCool = true;
+                CHECK(closeEnough(c.score, agentScoreWithStreak(0.85, agentRateFor(mem, "sync_readme_badge", "README.md"), 2)));
+            }
+        }
+        CHECK(foundCool);
+        AgentOptions later = opt;
+        later.nowIso = "2026-12-29T07:00:00Z";
+        const AgentObservation obsLater = agentObserve(later);
+        CHECK(obsLater.memoryReadyBlocks == 1 && obsLater.memoryStaleBlocks == 0);
+        const std::vector<AgentCandidate> readyCands = agentDecide(obsLater, mem);
+        bool foundReady = false;
+        for (const AgentCandidate& c : readyCands) {
+            if (c.kind == "sync_readme_badge") {
+                foundReady = true;
+                const double baseScore = agentScoreWithStreak(0.85, agentRateFor(mem, "sync_readme_badge", "README.md"), 2);
+                CHECK(closeEnough(c.score, baseScore * 1.1));
+            }
+        }
+        CHECK(foundReady);
+        const std::string obsJson = agentObservationJson(obsLater);
+        CHECK(obsJson.find("\"ready_blocks\": 1") != std::string::npos);
+        CHECK(obsJson.find("\"stale_blocks\": 0") != std::string::npos);
+    }
+
+    // ---- 1.102: prune_stale_blocks removes blocks ready for retry for 7+ days ----
+    {
+        freshFixture();
+        AgentMemory mem;
+        AgentBlocked oldB; oldB.kind = "old_kind"; oldB.context = "old_ctx"; oldB.failures = 2; oldB.since = "2026-01-01T00:00:00Z";
+        AgentBlocked newB; newB.kind = "new_kind"; newB.context = "new_ctx"; newB.failures = 2; newB.since = "2026-12-29T00:00:00Z";
+        mem.blocked.push_back(oldB);
+        mem.blocked.push_back(newB);
+        std::string err;
+        CHECK(agentMemorySave(dir, mem, err));
+        const AgentObservation obs = agentObserve(opt);
+        CHECK(obs.memoryValid && obs.memoryReadyBlocks == 2 && obs.memoryStaleBlocks == 1);
+        bool memoryDetail = false;
+        for (const AgentCheck& c : obs.checks) {
+            if (c.name == "memory_health" && c.detail.find("2 ready, 1 stale") != std::string::npos) memoryDetail = true;
+        }
+        CHECK(memoryDetail);
+        const std::vector<AgentCandidate> cands = agentDecide(obs, mem);
+        bool hasPrune = false;
+        for (const AgentCandidate& c : cands) {
+            if (c.kind == "prune_stale_blocks" && c.context == "agent-memory.json") {
+                hasPrune = true;
+                CHECK(c.base == 0.32);
+            }
+        }
+        CHECK(hasPrune);
+        CHECK(cands[0].kind == "prune_stale_blocks");
+        AgentCandidate c; c.kind = "prune_stale_blocks"; c.context = "agent-memory.json";
+        AgentOptions dry = opt; dry.dryRun = true;
+        const AgentActResult rd = agentAct(c, dry);
+        CHECK(rd.ok && rd.changed && rd.detail.find("would prune 1") != std::string::npos);
+        AgentMemory loaded;
+        CHECK(agentMemoryLoad(dir, loaded, err) && loaded.blocked.size() == 2);
+        const AgentActResult r1 = agentAct(c, opt);
+        CHECK(r1.ok && r1.changed);
+        CHECK(r1.detail.find("pruned 1 stale blocked entries") != std::string::npos);
+        CHECK(agentMemoryLoad(dir, loaded, err));
+        CHECK(loaded.blocked.size() == 1 && loaded.blocked[0].kind == "new_kind");
+        const AgentActResult r2 = agentAct(c, opt);
+        CHECK(r2.ok && !r2.changed);
+        const AgentObservation obs2 = agentObserve(opt);
+        CHECK(obs2.memoryStaleBlocks == 0 && obs2.memoryReadyBlocks == 1);
+    }
+
+    // ---- 1.102: agent_docs and refresh_agent_docs keep the README section current ----
+    {
+        freshFixture();
+        CHECK(checkOk(agentObserve(opt), "agent_docs"));
+        const std::string full = get("README.md");
+        const size_t start = full.find("## Repo agent");
+        const size_t end = full.find("\n## Notes");
+        CHECK(start != std::string::npos && end != std::string::npos && end > start);
+        put("README.md", full.substr(0, start) + "## Repo agent\n\nOld text without the commands.\n\n" + full.substr(end + 1));
+        const AgentObservation obs = agentObserve(opt);
+        CHECK(!checkOk(obs, "agent_docs"));
+        CHECK(obs.agentDocsMissing.size() >= 6);
+        CHECK(checkOk(obs, "readme_truth"));
+        AgentMemory mem;
+        const std::vector<AgentCandidate> cands = agentDecide(obs, mem);
+        bool hasRefresh = false;
+        for (const AgentCandidate& c : cands) {
+            if (c.kind == "refresh_agent_docs" && c.context == "README.md") {
+                hasRefresh = true;
+                CHECK(c.base == 0.58);
+            }
+        }
+        CHECK(hasRefresh);
+        AgentCandidate c; c.kind = "refresh_agent_docs"; c.context = "README.md";
+        AgentOptions dry = opt; dry.dryRun = true;
+        const AgentActResult rd = agentAct(c, dry);
+        CHECK(rd.ok && rd.changed && rd.detail.find("would refresh") == 0);
+        CHECK(get("README.md").find("Old text without the commands.") != std::string::npos);
+        const AgentActResult r1 = agentAct(c, opt);
+        CHECK(r1.ok && r1.changed);
+        const std::string refreshed = get("README.md");
+        CHECK(refreshed.find("Old text without the commands.") == std::string::npos);
+        CHECK(refreshed.find("--agent-run") != std::string::npos);
+        CHECK(refreshed.find("--agent-repo DIR") != std::string::npos);
+        CHECK(refreshed.find("agent-memory.json") != std::string::npos);
+        CHECK(refreshed.find("hit rate") != std::string::npos);
+        CHECK(refreshed.find("## Notes") != std::string::npos);
+        const AgentActResult r2 = agentAct(c, opt);
+        CHECK(r2.ok && !r2.changed);
+        CHECK(checkOk(agentObserve(opt), "agent_docs"));
+        put("README.md", makeReadme(V, false, 4100));
+        const AgentObservation obs2 = agentObserve(opt);
+        CHECK(!checkOk(obs2, "agent_docs"));
+        CHECK(obs2.agentDocsMissing.empty());
+        AgentMemory mem2;
+        const std::vector<AgentCandidate> cands2 = agentDecide(obs2, mem2);
+        bool hasAdd = false;
+        for (const AgentCandidate& cand : cands2) if (cand.kind == "add_readme_agent_section") hasAdd = true;
+        CHECK(hasAdd);
+        const AgentActResult r3 = agentAct(c, opt);
+        CHECK(!r3.ok && r3.detail.find("no '## Repo agent' section") != std::string::npos);
+    }
+
+    // ---- 1.102: renders_valid checks PNG signature and size ----
+    {
+        freshFixture();
+        CHECK(checkOk(agentObserve(opt), "renders_valid"));
+        const std::string renderRel = "docs\\renders\\" + agentExpectedRenderNames(V)[2];
+        put(renderRel, std::string(1200, 'x'));
+        const AgentObservation obs1 = agentObserve(opt);
+        CHECK(!checkOk(obs1, "renders_valid"));
+        CHECK(obs1.rendersInvalid.size() == 1 && obs1.rendersInvalid[0].find("not a PNG") != std::string::npos);
+        put(renderRel, std::string("\x89PNG\r\n\x1a\n", 8));
+        const AgentObservation obs2 = agentObserve(opt);
+        CHECK(!checkOk(obs2, "renders_valid"));
+        CHECK(obs2.rendersInvalid.size() == 1 && obs2.rendersInvalid[0].find("too small") != std::string::npos);
+        std::filesystem::remove(base / "docs" / "renders" / agentExpectedRenderNames(V)[2], ec);
+        const AgentObservation obs3 = agentObserve(opt);
+        CHECK(!checkOk(obs3, "renders_valid"));
+        CHECK(obs3.rendersInvalid.size() == 1 && obs3.rendersInvalid[0].find("missing") != std::string::npos);
+        std::string fakePng("\x89PNG\r\n\x1a\n", 8);
+        fakePng.append(1200, 'x');
+        put(renderRel, fakePng);
+        CHECK(checkOk(agentObserve(opt), "renders_valid"));
+    }
+
+    // ---- 1.102: deps fails when a workflow action is not pinned to a commit ----
+    {
+        freshFixture();
+        CHECK(checkOk(agentObserve(opt), "deps"));
+        put(".github\\workflows\\extra.yml",
+            "name: extra\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n");
+        const AgentObservation obs = agentObserve(opt);
+        CHECK(obs.deps.outdated == 1);
+        CHECK(!checkOk(obs, "deps"));
+        bool mentionsFloating = false;
+        for (const AgentCheck& c : obs.checks) {
+            if (c.name == "deps" && c.detail.find("1 floating") != std::string::npos) mentionsFloating = true;
+        }
+        CHECK(mentionsFloating);
+    }
+
+    // ---- 1.102: status shows per-context lines and ready block counts ----
+    {
+        AgentMemory mem;
+        AgentCandidate c; c.kind = "k"; c.context = "ctx";
+        AgentActResult okr; okr.ok = true; okr.detail = "win";
+        AgentActResult fail; fail.ok = false; fail.detail = "fail";
+        for (int i = 0; i < 3; ++i) agentLearnInto(mem, c, okr, "w" + std::to_string(i));
+        const AgentMemorySummary sum = agentSummarize(mem);
+        const std::string statusText = agentStatusText(sum, mem, "");
+        CHECK(statusText.find("  k|ctx: 3 wins, 0 losses, rate 100%, confidence medium (3 tries)") != std::string::npos);
+        CHECK(statusText.find("0 blocked") != std::string::npos);
+        const std::string statusJson = agentStatusJson(sum, mem, "");
+        CHECK(statusJson.find("\"confidence_label\": \"medium\"") != std::string::npos);
+        CHECK(statusJson.find("\"ready_blocked_count\": 0") != std::string::npos);
+        AgentCandidate b; b.kind = "bad"; b.context = "x";
+        agentLearnInto(mem, b, fail, "2026-01-01T00:00:00Z");
+        agentLearnInto(mem, b, fail, "2026-01-01T00:00:00Z");
+        const AgentMemorySummary sum2 = agentSummarize(mem);
+        CHECK(sum2.readyBlockedCount == 1);
+        const std::string text2 = agentStatusText(sum2, mem, "");
+        CHECK(text2.find("1 blocked (1 ready)") != std::string::npos);
+        CHECK(text2.find("  bad|x: 0 wins, 2 losses, rate 0%, confidence low (2 tries), fail streak 2") != std::string::npos);
+        CHECK(agentStatusJson(sum2, mem, "").find("\"ready_blocked_count\": 1") != std::string::npos);
+    }
+
     // ---- the real repo passes its own checks (read-only, no machine reads) ----
     {
         AgentOptions ro;
@@ -1865,8 +2106,10 @@ static void testAgent()
         const AgentObservation obs = agentObserve(ro);
         CHECK(obs.repoFound);
         CHECK(obs.version == V);
-        CHECK(obs.checks.size() >= 13);
+        CHECK(obs.checks.size() >= 16);
         CHECK(checkOk(obs, "version_consistency"));
+        CHECK(checkOk(obs, "renders_valid"));
+        CHECK(checkOk(obs, "agent_docs"));
         CHECK(checkOk(obs, "readme_truth"));
         CHECK(checkOk(obs, "docs_index"));
         CHECK(checkOk(obs, "docs_links"));
@@ -2776,7 +3019,7 @@ int main()
         CHECK(!verifyUpdate(noSums, updateMessage));
         CHECK(updateMessage.find("SHA256SUMS") != std::string::npos);
     }
-    CHECK(std::string(versionString()) == "1.101");
+    CHECK(std::string(versionString()) == "1.102");
 
     // 1.23: backup integrity (pure helpers).
     {
